@@ -12,8 +12,10 @@ que el esquema no tiene como columna se guarda así:
   extracción (fuente de lo que lee el resto del código).
 
 Cada cuenta de correo (``email``) es un renglón de ``cuentas_correo``. Si no existe se crea a nombre del usuario
-``sistema`` (inactivo, sin contraseña utilizable; el login lo maneja otra parte) con la credencial cifrada con
-Fernet.
+``sistema`` (inactivo, sin contraseña utilizable: nunca inicia sesión) con la credencial cifrada con Fernet.
+
+Login (Alembic 0003): ``UsuariosDb`` y ``SesionesDb`` con el mismo formato que ``UsuariosJson`` y ``SesionesJson``.
+Cada evento queda a nombre de quien hizo la petición (``eventos.usuario_id``) o, sin login, del usuario ``sistema``.
 """
 
 from __future__ import annotations
@@ -25,25 +27,27 @@ import threading
 from datetime import datetime
 from typing import Any, Callable
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..db import CuentaCorreo, Documento, Envio, Evento, Usuario, a_iso, a_utc, ahora_utc
+from ..contexto_usuario import USUARIO_SISTEMA, usuario_actual
+from ..db import CuentaCorreo, Documento, Envio, Evento, Sesion, Usuario, a_iso, a_utc, ahora_utc
 from ..seguridad import Cifrador, hash_contrasena
 from .documentos import estado_y_motivo
-from .eventos import ETAPAS, MAX_LISTADO, MAX_MENSAJE
+from .eventos import CUENTA_ACCESO, ETAPAS, MAX_LISTADO, MAX_MENSAJE
+from .usuarios import CAMPOS_SESION, UsuarioDuplicado, usuario_vacio
 
 logger = logging.getLogger("nexora.repos.db")
-
-USUARIO_SISTEMA = "sistema"
 
 # Claves del registro JSON que tienen columna propia en ``documentos``; el resto va en la columna ``recepcion``.
 _CON_COLUMNA = {"message_id", "part_id", "nombre", "ruta", "sha256", "tamano", "recibido_en", "asunto", "remitente", "guardado_en", "actualizado"}
 
-CODIGOS_OK = {"ok", "exito"}
+CODIGOS_OK = {"ok", "exito", "login_ok", "logout", "login_habilitado", "usuario_creado", "usuario_editado", "contrasena_cambiada", "doble_factor_activado",
+              "cuenta_asignada", "perfil_editado"}
 CODIGOS_AVISO = {"pdf_escaneado", "descartado", "omitido", "incierto", "requiere_revision", "sin_savedata", "no_existe", "original_no_guardado",
-                 "reintento_programado", "reintento_en_espera", "estado_recuperado"}
+                 "reintento_programado", "reintento_en_espera", "estado_recuperado", "login_fallido", "login_deshabilitado", "configuracion_acceso",
+                 "doble_factor_quitado", "codigo_respaldo_usado", "contrasena_restablecida", "usuario_desactivado"}
 
 # resultado del intento (JSON) ↔ estado del renglón de envios (enviado | pendiente | error | incierto | no_enviado).
 ESTADO_ENVIO = {"exito": "enviado", "en_curso": "pendiente", "error": "error", "incierto": "incierto", "no_existe": "no_enviado"}
@@ -316,32 +320,40 @@ class EventosDb:
         """Inserta un evento con su fecha. Con ``omitir_repetido`` (importador) no inserta uno idéntico ya existente."""
         if etapa not in ETAPAS:
             raise ValueError(f"Etapa desconocida: {etapa}")
-        cuenta_id = self.cuentas.id_de(email)
+        # Eventos del login (sin cuenta de correo): cuenta_id NULL.
+        sin_cuenta = email in (None, "", CUENTA_ACCESO)
+        cuenta_id = None if sin_cuenta else self.cuentas.id_de(email)
         momento = a_utc(fecha) or ahora_utc()
         codigo_texto = str(codigo)[:50]
         mensaje_texto = str(mensaje or "")[:min(MAX_MENSAJE, 1000)]
-        cuenta_ids = self.cuentas.ids_de(email) or [cuenta_id]
+        cuenta_ids = [] if sin_cuenta else (self.cuentas.ids_de(email) or [cuenta_id])
         with self.sesiones.begin() as sesion:
-            documento_id = _id_documento(sesion, cuenta_ids, message_id, part_id) if message_id and part_id else None
+            usuario_id = _id_usuario_actual(sesion)
+            documento_id = _id_documento(sesion, cuenta_ids, message_id, part_id) if message_id and part_id and cuenta_ids else None
             if omitir_repetido:
                 repetido = sesion.scalars(select(Evento.id).where(Evento.cuenta_id == cuenta_id, Evento.documento_id.is_(None) if documento_id is None else Evento.documento_id == documento_id,
                                                                   Evento.etapa == etapa, Evento.codigo == codigo_texto, Evento.fecha == momento, Evento.mensaje == mensaje_texto)).first()
                 if repetido is not None:
                     return None
-            fila = Evento(documento_id=documento_id, cuenta_id=cuenta_id, usuario_id=None, etapa=etapa, resultado=resultado_de(codigo_texto),
+            fila = Evento(documento_id=documento_id, cuenta_id=cuenta_id, usuario_id=usuario_id, etapa=etapa, resultado=resultado_de(codigo_texto),
                           codigo=codigo_texto, mensaje=mensaje_texto, fecha=momento, origen=_texto(origen, 15), detalle=detalle or None)
             sesion.add(fila)
             sesion.flush()
             return {"id": str(fila.id), "fecha": a_iso(fila.fecha), "etapa": etapa, "codigo": codigo_texto, "mensaje": mensaje_texto,
-                    "message_id": message_id, "part_id": part_id, "origen": fila.origen, "detalle": fila.detalle, "resultado": fila.resultado}
+                    "message_id": message_id, "part_id": part_id, "origen": fila.origen, "detalle": fila.detalle, "resultado": fila.resultado,
+                    "usuario": usuario_actual().get("usuario")}
 
     def listar(self, email: str, *, message_id: str | None = None, part_id: str | None = None, etapa: str | None = None,
                desde: str | None = None, hasta: str | None = None, limite: int = 200) -> list[dict[str, Any]]:
-        cuenta_ids = self.cuentas.ids_de(email)
-        if not cuenta_ids:
-            return []
-        consulta = (select(Evento, Documento.message_id, Documento.part_id).outerjoin(Documento, Evento.documento_id == Documento.id)
-                    .where(Evento.cuenta_id.in_(cuenta_ids)))
+        consulta = (select(Evento, Documento.message_id, Documento.part_id, Usuario.usuario).outerjoin(Documento, Evento.documento_id == Documento.id)
+                    .outerjoin(Usuario, Evento.usuario_id == Usuario.id))
+        if email in (None, "", CUENTA_ACCESO):
+            consulta = consulta.where(Evento.cuenta_id.is_(None))
+        else:
+            cuenta_ids = self.cuentas.ids_de(email)
+            if not cuenta_ids:
+                return []
+            consulta = consulta.where(Evento.cuenta_id.in_(cuenta_ids))
         if message_id is not None:
             consulta = consulta.where(Documento.message_id == message_id)
         if part_id is not None:
@@ -355,8 +367,151 @@ class EventosDb:
         consulta = consulta.order_by(Evento.fecha.desc(), Evento.id.desc()).limit(max(1, min(limite, MAX_LISTADO)))
         with self.sesiones.begin() as sesion:
             return [{"id": str(fila.id), "fecha": a_iso(fila.fecha), "etapa": fila.etapa, "codigo": fila.codigo, "mensaje": fila.mensaje or "",
-                     "message_id": mid, "part_id": pid, "origen": fila.origen, "detalle": fila.detalle, "resultado": fila.resultado}
-                    for fila, mid, pid in sesion.execute(consulta)]
+                     "message_id": mid, "part_id": pid, "origen": fila.origen, "detalle": fila.detalle, "resultado": fila.resultado, "usuario": nombre_usuario}
+                    for fila, mid, pid, nombre_usuario in sesion.execute(consulta)]
+
+
+def _id_usuario_actual(sesion: Session) -> int:
+    """Id de quien hace la petición; sin login (o en el ciclo automático), el del usuario ``sistema``."""
+    actual = usuario_actual()
+    if not actual.get("sistema") and str(actual.get("id") or "").isdigit():
+        return int(actual["id"])
+    return CuentasDb._usuario_sistema(sesion)
+
+
+# --- Usuarios y sesiones del login ---------------------------------------------------------------
+
+_FECHAS_USUARIO = ("ultimo_acceso", "creado", "actualizado", "bloqueado_hasta")
+_COLUMNAS_USUARIO = {"usuario", "nombre", "correo", "rol", "activo", "hash_contrasena", "intentos_fallidos", "totp_secreto", "totp_activo", "totp_ultimo_paso",
+                     "codigos_respaldo", *_FECHAS_USUARIO}
+
+
+def _usuario_desde_fila(fila: Usuario) -> dict[str, Any]:
+    return {"id": str(fila.id), "usuario": fila.usuario, "nombre": fila.nombre, "correo": fila.correo, "rol": fila.rol, "activo": bool(fila.activo),
+            "hash_contrasena": fila.hash_contrasena, "ultimo_acceso": a_iso(fila.ultimo_acceso), "creado": a_iso(fila.creado), "actualizado": a_iso(fila.actualizado),
+            "intentos_fallidos": int(fila.intentos_fallidos or 0), "bloqueado_hasta": a_iso(fila.bloqueado_hasta), "totp_secreto": fila.totp_secreto,
+            "totp_activo": bool(fila.totp_activo), "totp_ultimo_paso": fila.totp_ultimo_paso,
+            "codigos_respaldo": list(fila.codigos_respaldo) if isinstance(fila.codigos_respaldo, list) else None}
+
+
+def _columnas_usuario(datos: dict[str, Any]) -> dict[str, Any]:
+    columnas = {clave: valor for clave, valor in datos.items() if clave in _COLUMNAS_USUARIO}
+    for clave in _FECHAS_USUARIO:
+        if clave in columnas:
+            columnas[clave] = a_utc(columnas[clave])
+    return columnas
+
+
+class UsuariosDb:
+    """Tabla ``usuarios``. El usuario ``sistema`` (dueño de las cuentas sin asignar) no se lista ni se puede editar."""
+
+    def __init__(self, sesiones: sessionmaker[Session]) -> None:
+        self.sesiones = sesiones
+
+    def listar(self) -> list[dict[str, Any]]:
+        with self.sesiones.begin() as sesion:
+            return [_usuario_desde_fila(fila) for fila in sesion.scalars(select(Usuario).where(Usuario.usuario != USUARIO_SISTEMA).order_by(Usuario.id))]
+
+    @staticmethod
+    def _fila(sesion: Session, usuario_id: str) -> Usuario | None:
+        if not str(usuario_id).isdigit():
+            return None
+        fila = sesion.get(Usuario, int(usuario_id))
+        return None if fila is None or fila.usuario == USUARIO_SISTEMA else fila
+
+    def obtener(self, usuario_id: str) -> dict[str, Any] | None:
+        with self.sesiones.begin() as sesion:
+            fila = self._fila(sesion, usuario_id)
+            return _usuario_desde_fila(fila) if fila else None
+
+    def por_usuario(self, usuario: str) -> dict[str, Any] | None:
+        buscado = usuario.strip().lower()
+        if not buscado or buscado == USUARIO_SISTEMA:
+            return None
+        with self.sesiones.begin() as sesion:
+            fila = sesion.scalars(select(Usuario).where(func.lower(Usuario.usuario) == buscado)).first()
+            return _usuario_desde_fila(fila) if fila else None
+
+    def crear(self, datos: dict[str, Any]) -> dict[str, Any]:
+        ahora = ahora_utc()
+        try:
+            with self.sesiones.begin() as sesion:
+                if sesion.scalars(select(Usuario.id).where(func.lower(Usuario.usuario) == str(datos["usuario"]).lower())).first() is not None:
+                    raise UsuarioDuplicado("Ya existe un usuario con ese nombre.")
+                fila = Usuario(**{"creado": ahora, "actualizado": ahora, **_columnas_usuario({**usuario_vacio(), **datos})})
+                sesion.add(fila)
+                sesion.flush()
+                return _usuario_desde_fila(fila)
+        except IntegrityError as error:
+            raise UsuarioDuplicado("Ya existe un usuario con ese nombre.") from error
+
+    def actualizar(self, usuario_id: str, cambios: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            with self.sesiones.begin() as sesion:
+                fila = self._fila(sesion, usuario_id)
+                if fila is None:
+                    return None
+                for columna, valor in _columnas_usuario(cambios).items():
+                    setattr(fila, columna, valor)
+                fila.actualizado = a_utc(cambios.get("actualizado")) or ahora_utc()
+                sesion.flush()
+                return _usuario_desde_fila(fila)
+        except IntegrityError as error:
+            raise UsuarioDuplicado("Ya existe un usuario con ese nombre.") from error
+
+
+def _sesion_desde_fila(fila: Sesion) -> dict[str, Any]:
+    return {"token_hash": fila.token_hash, "usuario_id": str(fila.usuario_id), "estado": fila.estado, "creada": a_iso(fila.creada),
+            "ultima_actividad": a_iso(fila.ultima_actividad), "ip": fila.ip, "agente": fila.agente}
+
+
+class SesionesDb:
+    def __init__(self, sesiones: sessionmaker[Session]) -> None:
+        self.sesiones = sesiones
+
+    def crear(self, sesion_nueva: dict[str, Any]) -> None:
+        with self.sesiones.begin() as sesion:
+            sesion.add(Sesion(token_hash=sesion_nueva["token_hash"], usuario_id=int(sesion_nueva["usuario_id"]), estado=sesion_nueva.get("estado") or "activa",
+                              creada=a_utc(sesion_nueva.get("creada")) or ahora_utc(), ultima_actividad=a_utc(sesion_nueva.get("ultima_actividad")) or ahora_utc(),
+                              ip=_texto(sesion_nueva.get("ip"), 45), agente=_texto(sesion_nueva.get("agente"), 255)))
+
+    def obtener(self, token_hash: str) -> dict[str, Any] | None:
+        with self.sesiones.begin() as sesion:
+            fila = sesion.scalars(select(Sesion).where(Sesion.token_hash == token_hash)).first()
+            return _sesion_desde_fila(fila) if fila else None
+
+    def actualizar(self, token_hash: str, cambios: dict[str, Any]) -> None:
+        with self.sesiones.begin() as sesion:
+            fila = sesion.scalars(select(Sesion).where(Sesion.token_hash == token_hash)).first()
+            if fila is None:
+                return
+            for clave, valor in cambios.items():
+                if clave == "estado":
+                    fila.estado = str(valor)
+                elif clave in {"ultima_actividad", "creada"}:
+                    setattr(fila, clave, a_utc(valor) or ahora_utc())
+                elif clave in CAMPOS_SESION and clave not in {"token_hash", "usuario_id"}:
+                    setattr(fila, clave, valor)
+
+    def borrar(self, token_hash: str) -> None:
+        with self.sesiones.begin() as sesion:
+            sesion.execute(delete(Sesion).where(Sesion.token_hash == token_hash))
+
+    def borrar_de_usuario(self, usuario_id: str, excepto: str | None = None) -> int:
+        if not str(usuario_id).isdigit():
+            return 0
+        consulta = delete(Sesion).where(Sesion.usuario_id == int(usuario_id))
+        if excepto is not None:
+            consulta = consulta.where(Sesion.token_hash != excepto)
+        with self.sesiones.begin() as sesion:
+            return int(sesion.execute(consulta).rowcount or 0)
+
+    def borrar_inactivas(self, antes_de: str) -> int:
+        limite = a_utc(antes_de)
+        if limite is None:
+            return 0
+        with self.sesiones.begin() as sesion:
+            return int(sesion.execute(delete(Sesion).where(Sesion.ultima_actividad < limite)).rowcount or 0)
 
 
 # --- Envíos ----------------------------------------------------------------------------------------

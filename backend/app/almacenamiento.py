@@ -37,11 +37,14 @@ class Repositorios:
     motor: "Engine | None" = None
     # Cuentas IMAP guardadas (json o cuentas_correo con proveedor='imap').
     cuentas_imap: Any = None
+    # Login: usuarios y sesiones (json o tablas usuarios y sesiones).
+    usuarios: Any = None
+    sesiones: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
                        llave_cifrado: str = "", credencial_de: Callable[[str], str | None] = lambda _email: None,
-                       imap_path: Path | None = None) -> Repositorios:
+                       imap_path: Path | None = None, acceso_path: Path | None = None) -> Repositorios:
     modo = (modo or "json").strip().lower()
     if modo not in MODOS:
         raise ConfiguracionAlmacenInvalida(f"NEXORA_ALMACEN debe ser 'json' o 'db' (se recibio '{modo}').")
@@ -50,11 +53,15 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
         from .seguridad import Cifrador
 
         # La llave se pide hasta que se guarda o se usa una cuenta IMAP (sin cuentas IMAP, el modo json no la necesita).
+        from .repos.usuarios import SesionesJson, UsuariosJson
+
         imap = CuentasImapJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
-        return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuentas_imap=imap)
+        acceso = acceso_path or documentos_path.parent / "acceso"
+        return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuentas_imap=imap,
+                            usuarios=UsuariosJson(acceso / "usuarios.json"), sesiones=SesionesJson(acceso / "sesiones.json"))
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
-    from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb
+    from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, SesionesDb, UsuariosDb
     from .seguridad import Cifrador, LlaveCifradoInvalida
 
     try:
@@ -68,7 +75,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .cuentas_imap import CuentasImapDb
 
     return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), EnviosDb(sesiones, cuentas), motor,
-                        cuentas_imap=CuentasImapDb(sesiones, cifrador))
+                        cuentas_imap=CuentasImapDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

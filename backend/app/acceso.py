@@ -1,0 +1,394 @@
+"""Acceso (login): interruptor "Habilitar login", usuarios, sesiones con cookie y bloqueo por intentos fallidos.
+
+- Apagado (por defecto): Nexora funciona como siempre; todo queda a nombre del usuario ``sistema``.
+- Encendido: sin sesión la API responde 401 (salvo la salud y el propio login; ver ``acceso_http``).
+- Para encenderlo debe existir un administrador activo. Solo un administrador lo apaga, y queda en la bitácora.
+- El ciclo automático no depende de ninguna sesión: sigue corriendo como ``sistema``.
+
+Las contraseñas se guardan con argon2 (``seguridad.hash_contrasena``). La cookie lleva un token aleatorio; en el
+almacén solo queda su sha256. La sesión vence tras ``horas_inactividad`` sin usarse (8 h por defecto).
+
+La configuración (encendido, horas de inactividad) va en ``backend/data/acceso/config.json`` en los dos modos, como
+el resto de la configuración de Nexora. Los usuarios y sesiones van en JSON o en la base según ``NEXORA_ALMACEN``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import secrets
+import threading
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .contexto_usuario import USUARIO_SISTEMA
+from .extracciones import escribir_atomico
+from .repos.usuarios import RepoSesiones, RepoUsuarios, UsuarioDuplicado
+from .seguridad import hash_contrasena, verificar_contrasena
+
+logger = logging.getLogger("nexora.acceso")
+
+ROLES = ("admin", "operador")
+MAX_INTENTOS = 5
+MINUTOS_BLOQUEO = 15
+HORAS_INACTIVIDAD = 8
+MIN_HORAS, MAX_HORAS = 1, 72
+MIN_CONTRASENA, MAX_CONTRASENA = 8, 128
+# La última actividad se escribe como mucho una vez por minuto por sesión (no en cada petición).
+SEGUNDOS_TOQUE = 60
+MENSAJE_CREDENCIALES = "Usuario o contraseña incorrectos."
+MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
+
+EstadoSesion = Literal["activa", "falta_codigo", "falta_configurar"]
+
+
+def _ahora() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def iso(valor: datetime) -> str:
+    return valor.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _desde_iso(valor: Any) -> datetime | None:
+    if not valor:
+        return None
+    try:
+        fecha = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return fecha if fecha.tzinfo else fecha.replace(tzinfo=timezone.utc)
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# --- Solicitudes -----------------------------------------------------------------------------------
+
+_PATRON_USUARIO = re.compile(r"[a-z0-9][a-z0-9._-]{1,79}")
+
+
+def validar_contrasena(contrasena: str, usuario: str = "") -> str:
+    if not MIN_CONTRASENA <= len(contrasena) <= MAX_CONTRASENA:
+        raise ValueError(f"La contraseña debe tener entre {MIN_CONTRASENA} y {MAX_CONTRASENA} caracteres.")
+    if usuario and contrasena.strip().lower() == usuario.strip().lower():
+        raise ValueError("La contraseña no puede ser igual al usuario.")
+    return contrasena
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    usuario: str = Field(min_length=1, max_length=80)
+    contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+
+
+class UsuarioNuevoRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    usuario: str = Field(min_length=2, max_length=80)
+    nombre: str = Field(min_length=1, max_length=150)
+    correo: str | None = Field(default=None, max_length=255)
+    rol: Literal["admin", "operador"] = "operador"
+    contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+
+    @field_validator("usuario")
+    @classmethod
+    def _usuario(cls, valor: str) -> str:
+        usuario = valor.strip().lower()
+        if not _PATRON_USUARIO.fullmatch(usuario):
+            raise ValueError("El usuario solo admite letras minúsculas, números, punto, guion y guion bajo (2 a 80).")
+        if usuario == USUARIO_SISTEMA:
+            raise ValueError("El usuario 'sistema' está reservado.")
+        return usuario
+
+    @field_validator("nombre")
+    @classmethod
+    def _nombre(cls, valor: str) -> str:
+        nombre = " ".join(valor.split())
+        if not nombre:
+            raise ValueError("Escribe el nombre.")
+        return nombre
+
+    @field_validator("correo")
+    @classmethod
+    def _correo(cls, valor: str | None) -> str | None:
+        return normalizar_correo(valor)
+
+
+def normalizar_correo(valor: str | None) -> str | None:
+    correo = (valor or "").strip().lower()
+    if not correo:
+        return None
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", correo):
+        raise ValueError("El correo no es válido.")
+    return correo
+
+
+class ConfigAccesoRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    habilitado: bool | None = None
+    horas_inactividad: int | None = Field(default=None, ge=MIN_HORAS, le=MAX_HORAS)
+
+
+# --- Errores ---------------------------------------------------------------------------------------
+
+class ErrorAcceso(Exception):
+    def __init__(self, mensaje: str, *, codigo: str, estado_http: int) -> None:
+        super().__init__(mensaje)
+        self.codigo = codigo
+        self.estado_http = estado_http
+
+
+class CredencialesInvalidas(ErrorAcceso):
+    def __init__(self) -> None:
+        super().__init__(MENSAJE_CREDENCIALES, codigo="credenciales_invalidas", estado_http=401)
+
+
+class UsuarioBloqueado(ErrorAcceso):
+    def __init__(self) -> None:
+        super().__init__(MENSAJE_BLOQUEO, codigo="bloqueado", estado_http=429)
+
+
+# --- Configuración ---------------------------------------------------------------------------------
+
+class ConfigAcceso:
+    """``config.json``: ``habilitado`` (apagado por defecto) y ``horas_inactividad`` (8 por defecto)."""
+
+    def __init__(self, ruta: Path) -> None:
+        self.ruta = ruta
+        self._lock = threading.Lock()
+
+    def leer(self) -> dict[str, Any]:
+        datos: dict[str, Any] = {}
+        if self.ruta.exists():
+            try:
+                datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                # Dañado: se usa el valor seguro (encendido) para no abrir Nexora sin querer. Para recuperar el
+                # acceso: scripts/acceso_emergencia.py.
+                logger.error("El archivo de configuracion del login esta danado: se trata como login encendido")
+                datos = {"habilitado": True}
+        horas = datos.get("horas_inactividad")
+        return {
+            "habilitado": bool(datos.get("habilitado", False)),
+            "horas_inactividad": horas if isinstance(horas, int) and MIN_HORAS <= horas <= MAX_HORAS else HORAS_INACTIVIDAD,
+            "exigir_doble_factor": bool(datos.get("exigir_doble_factor", False)),
+            "actualizado": datos.get("actualizado"),
+            "actualizado_por": datos.get("actualizado_por"),
+        }
+
+    def guardar(self, cambios: dict[str, Any], por: str) -> dict[str, Any]:
+        with self._lock:
+            actual = self.leer()
+            nuevo = {**actual, **{k: v for k, v in cambios.items() if v is not None}, "actualizado": iso(_ahora()), "actualizado_por": por}
+            escribir_atomico(self.ruta, {"schema": 1, **{k: nuevo[k] for k in ("habilitado", "horas_inactividad", "exigir_doble_factor", "actualizado", "actualizado_por")}})
+            return self.leer()
+
+
+# --- Servicio --------------------------------------------------------------------------------------
+
+def usuario_publico(usuario: dict[str, Any]) -> dict[str, Any]:
+    """Lo que ve la interfaz: nunca el hash, el secreto TOTP ni los códigos de respaldo."""
+    bloqueado = _desde_iso(usuario.get("bloqueado_hasta"))
+    return {
+        "id": str(usuario.get("id")),
+        "usuario": usuario.get("usuario"),
+        "nombre": usuario.get("nombre"),
+        "correo": usuario.get("correo"),
+        "rol": usuario.get("rol"),
+        "activo": bool(usuario.get("activo")),
+        "ultimo_acceso": usuario.get("ultimo_acceso"),
+        "creado": usuario.get("creado"),
+        "bloqueado_hasta": usuario.get("bloqueado_hasta") if bloqueado and bloqueado > _ahora() else None,
+        "doble_factor": bool(usuario.get("totp_activo")),
+    }
+
+
+RegistrarEvento = Callable[..., Any]
+
+
+class ServicioAcceso:
+    def __init__(self, usuarios: RepoUsuarios, sesiones: RepoSesiones, config: ConfigAcceso, registrar_evento: RegistrarEvento,
+                 reloj: Callable[[], datetime] = _ahora) -> None:
+        self.usuarios = usuarios
+        self.sesiones = sesiones
+        self.config = config
+        self._registrar = registrar_evento
+        self.reloj = reloj
+        # Intentos con usuarios que no existen: mismo bloqueo que con uno real (no se distingue si el usuario existe).
+        self._desconocidos: OrderedDict[str, tuple[int, datetime | None]] = OrderedDict()
+        self._lock = threading.Lock()
+        self._hash_falso: str | None = None
+
+    # --- Bitácora ------------------------------------------------------------------------------
+
+    def evento(self, codigo: str, mensaje: str, **detalle: Any) -> None:
+        try:
+            self._registrar(None, etapa="login", codigo=codigo, mensaje=mensaje, origen="manual", detalle={k: v for k, v in detalle.items() if v is not None} or None)
+        except Exception:
+            logger.exception("No se pudo registrar el evento de acceso %s", codigo)
+
+    # --- Configuración -------------------------------------------------------------------------
+
+    def hay_admin(self) -> bool:
+        return any(u.get("rol") == "admin" and u.get("activo") for u in self.usuarios.listar())
+
+    def leer_config(self) -> dict[str, Any]:
+        return {**self.config.leer(), "hay_admin": self.hay_admin()}
+
+    def guardar_config(self, solicitud: ConfigAccesoRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        if actor.get("rol") != "admin":
+            raise ErrorAcceso("Solo un administrador puede cambiar el acceso.", codigo="solo_admin", estado_http=403)
+        actual = self.config.leer()
+        if solicitud.habilitado and not actual["habilitado"] and not self.hay_admin():
+            raise ErrorAcceso("Crea primero un usuario administrador activo: sin él nadie podría entrar.", codigo="falta_admin", estado_http=409)
+        nuevo = self.config.guardar(solicitud.model_dump(), por=str(actor.get("usuario")))
+        if solicitud.habilitado is not None and solicitud.habilitado != actual["habilitado"]:
+            if solicitud.habilitado:
+                self.evento("login_habilitado", "Se habilitó el login.", usuario=actor.get("usuario"))
+            else:
+                self.evento("login_deshabilitado", "Se deshabilitó el login: Nexora ya no pide usuario y contraseña.", usuario=actor.get("usuario"))
+        if solicitud.horas_inactividad is not None and solicitud.horas_inactividad != actual["horas_inactividad"]:
+            self.evento("configuracion_acceso", f"Sesión por inactividad: {solicitud.horas_inactividad} h.", usuario=actor.get("usuario"))
+        return {**nuevo, "hay_admin": self.hay_admin()}
+
+    # --- Usuarios ------------------------------------------------------------------------------
+
+    def crear_usuario(self, solicitud: UsuarioNuevoRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        validar_contrasena(solicitud.contrasena, solicitud.usuario)
+        ahora = iso(self.reloj())
+        try:
+            usuario = self.usuarios.crear({"usuario": solicitud.usuario, "nombre": solicitud.nombre, "correo": solicitud.correo, "rol": solicitud.rol,
+                                           "activo": True, "hash_contrasena": hash_contrasena(solicitud.contrasena), "creado": ahora, "actualizado": ahora})
+        except UsuarioDuplicado as error:
+            raise ErrorAcceso(str(error), codigo="usuario_duplicado", estado_http=409) from error
+        self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({usuario['rol']}).", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        return usuario_publico(usuario)
+
+    # --- Inicio y cierre de sesión -------------------------------------------------------------
+
+    def _verificar_falso(self, contrasena: str) -> None:
+        """Mismo trabajo que con un usuario real (no se nota por el tiempo de respuesta si el usuario existe)."""
+        if self._hash_falso is None:
+            self._hash_falso = hash_contrasena(secrets.token_urlsafe(16))
+        verificar_contrasena(self._hash_falso, contrasena)
+
+    def _fallo_desconocido(self, clave: str, ahora: datetime) -> None:
+        with self._lock:
+            intentos, hasta = self._desconocidos.pop(clave, (0, None))
+            if hasta and hasta > ahora:
+                self._desconocidos[clave] = (intentos, hasta)
+                raise UsuarioBloqueado()
+            intentos += 1
+            bloquear = intentos >= MAX_INTENTOS
+            self._desconocidos[clave] = (0, ahora + timedelta(minutes=MINUTOS_BLOQUEO)) if bloquear else (intentos, None)
+            while len(self._desconocidos) > 1000:
+                self._desconocidos.popitem(last=False)
+        if bloquear:
+            self.evento("login_bloqueado", f"Bloqueo temporal de {MINUTOS_BLOQUEO} min tras {MAX_INTENTOS} intentos fallidos.", usuario="(desconocido)")
+            raise UsuarioBloqueado()
+
+    def _desconocido_bloqueado(self, clave: str, ahora: datetime) -> bool:
+        with self._lock:
+            _intentos, hasta = self._desconocidos.get(clave, (0, None))
+            return bool(hasta and hasta > ahora)
+
+    def registrar_fallo(self, usuario: dict[str, Any], motivo: str = "contrasena") -> None:
+        """Un intento fallido más (contraseña o código). Al quinto: bloqueo temporal y se cierran sus sesiones."""
+        ahora = self.reloj()
+        intentos = int(usuario.get("intentos_fallidos") or 0) + 1
+        if intentos >= MAX_INTENTOS:
+            self.usuarios.actualizar(usuario["id"], {"intentos_fallidos": 0, "bloqueado_hasta": iso(ahora + timedelta(minutes=MINUTOS_BLOQUEO))})
+            self.sesiones.borrar_de_usuario(usuario["id"])
+            self.evento("login_bloqueado", f"Bloqueo temporal de {MINUTOS_BLOQUEO} min tras {MAX_INTENTOS} intentos fallidos.", usuario=usuario["usuario"], motivo=motivo)
+            raise UsuarioBloqueado()
+        self.usuarios.actualizar(usuario["id"], {"intentos_fallidos": intentos})
+        self.evento("login_fallido", "Intento de inicio de sesión fallido.", usuario=usuario["usuario"], intento=intentos, motivo=motivo)
+
+    def esta_bloqueado(self, usuario: dict[str, Any]) -> bool:
+        hasta = _desde_iso(usuario.get("bloqueado_hasta"))
+        return bool(hasta and hasta > self.reloj())
+
+    def iniciar_sesion(self, solicitud: LoginRequest, *, ip: str | None = None, agente: str | None = None) -> tuple[str, dict[str, Any], str]:
+        """(token, usuario, estado de la sesión). El mensaje de error nunca dice si el usuario existe."""
+        ahora = self.reloj()
+        clave = solicitud.usuario.strip().lower()
+        usuario = self.usuarios.por_usuario(clave) if clave and clave != USUARIO_SISTEMA else None
+        if usuario is None:
+            if self._desconocido_bloqueado(clave, ahora):
+                self._verificar_falso(solicitud.contrasena)
+                raise UsuarioBloqueado()
+            self._verificar_falso(solicitud.contrasena)
+            self._fallo_desconocido(clave, ahora)
+            self.evento("login_fallido", "Intento de inicio de sesión fallido.", usuario="(desconocido)")
+            raise CredencialesInvalidas()
+        if self.esta_bloqueado(usuario):
+            self._verificar_falso(solicitud.contrasena)
+            raise UsuarioBloqueado()
+        if not verificar_contrasena(usuario.get("hash_contrasena") or "", solicitud.contrasena):
+            self.registrar_fallo(usuario)
+            raise CredencialesInvalidas()
+        if not usuario.get("activo"):
+            # Contraseña correcta pero desactivado: mismo mensaje genérico.
+            self.evento("login_fallido", "Intento de inicio de sesión de un usuario desactivado.", usuario=usuario["usuario"], motivo="desactivado")
+            raise CredencialesInvalidas()
+        estado = self.estado_inicial(usuario)
+        cambios: dict[str, Any] = {"intentos_fallidos": 0, "bloqueado_hasta": None}
+        if estado == "activa":
+            cambios["ultimo_acceso"] = iso(ahora)
+        usuario = self.usuarios.actualizar(usuario["id"], cambios) or usuario
+        token = secrets.token_urlsafe(32)
+        self.sesiones.crear({"token_hash": hash_token(token), "usuario_id": usuario["id"], "estado": estado, "creada": iso(ahora), "ultima_actividad": iso(ahora),
+                             "ip": (ip or "")[:45] or None, "agente": (agente or "")[:255] or None})
+        if estado == "activa":
+            self.evento("login_ok", "Inicio de sesión.", usuario=usuario["usuario"], ip=ip)
+        return token, usuario, estado
+
+    def estado_inicial(self, usuario: dict[str, Any]) -> str:
+        """Estado de una sesión recién abierta con la contraseña (el doble factor lo amplía)."""
+        return "activa"
+
+    def validar(self, token: str | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """(usuario, sesión) si la cookie es de una sesión vigente; si venció por inactividad, se borra."""
+        if not token or len(token) > 200:
+            return None
+        token_hash = hash_token(token)
+        sesion = self.sesiones.obtener(token_hash)
+        if sesion is None:
+            return None
+        ahora = self.reloj()
+        ultima = _desde_iso(sesion.get("ultima_actividad")) or ahora
+        if ahora - ultima > timedelta(hours=self.config.leer()["horas_inactividad"]):
+            self.sesiones.borrar(token_hash)
+            return None
+        usuario = self.usuarios.obtener(str(sesion.get("usuario_id")))
+        if usuario is None or not usuario.get("activo") or self.esta_bloqueado(usuario):
+            self.sesiones.borrar(token_hash)
+            return None
+        if (ahora - ultima).total_seconds() >= SEGUNDOS_TOQUE:
+            self.sesiones.actualizar(token_hash, {"ultima_actividad": iso(ahora)})
+        return usuario, sesion
+
+    def cerrar_sesion(self, token: str | None) -> None:
+        if not token:
+            return
+        token_hash = hash_token(token)
+        sesion = self.sesiones.obtener(token_hash)
+        if sesion is None:
+            return
+        self.sesiones.borrar(token_hash)
+        usuario = self.usuarios.obtener(str(sesion.get("usuario_id")))
+        self.evento("logout", "Cierre de sesión.", usuario=(usuario or {}).get("usuario"))
+
+    def limpiar_sesiones(self) -> int:
+        horas = self.config.leer()["horas_inactividad"]
+        return self.sesiones.borrar_inactivas(iso(self.reloj() - timedelta(hours=horas)))

@@ -34,6 +34,8 @@ class Settings:
     eventos_path: Path = PROJECT_ROOT / "backend" / "data" / "eventos"
     # Cuentas IMAP en modo json (en modo db van en cuentas_correo). Contraseñas cifradas con NEXORA_LLAVE_CIFRADO.
     imap_cuentas_path: Path = PROJECT_ROOT / "backend" / "data" / "imap" / "cuentas.json"
+    # Login: configuración (interruptor y horas de inactividad) y, en modo json, usuarios y sesiones.
+    acceso_path: Path = PROJECT_ROOT / "backend" / "data" / "acceso"
     # Archivos originales: storage/originales/<cuenta>/<aaaa>/<mm>/<sha256>.<ext> (fuera de git).
     originales_path: Path = PROJECT_ROOT / "storage" / "originales"
     # Opcional: minutos entre revisiones de la extracción automática (por defecto 20).

@@ -30,6 +30,7 @@ import { ComparacionIA } from './ComparacionIA'
 import { CuentasImapPage } from './CuentasImap'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
+import { SeccionAcceso, UsuarioEnSesion } from './Acceso'
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -51,6 +52,7 @@ import {
   Globe2,
   Inbox,
   ClipboardPen,
+  KeyRound,
   Server,
   Landmark,
   Mail,
@@ -138,7 +140,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         <nav className="mt-8 flex-1">
           {navSections.map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
         </nav>
-        <div className="border-t border-white/10 pt-4"><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
+        <div className="border-t border-white/10 pt-4"><UsuarioEnSesion onClose={onClose} /><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
       </aside>
     </>
   )
@@ -1789,6 +1791,7 @@ export function SettingsPageV3() {
     Promise.resolve().then(() => automaticoApi.estado()).then((valor) => { if (vivo && !recibioEvento && valor) setEstadoAuto(valor) }).catch(() => undefined)
     return () => { vivo = false; window.removeEventListener(EVENTO_ESTADO_AUTOMATICO, escuchar) }
   }, [])
+  const avisar = useCallback((texto: string) => { setNotice(texto); setError(null) }, [])
   const activa = SECCIONES_CONFIG.find((item) => item.id === seccion)
   if (!activa) return <Navigate to="/configuracion/conexiones" replace />
   const gmailConectado = Boolean(gmailStatus?.connected)
@@ -1797,6 +1800,7 @@ export function SettingsPageV3() {
     savedata: savedata ? (savedata.url ? { ok: true, texto: 'URL configurada' } : { ok: false, texto: 'URL sin configurar' }) : { ok: null, texto: 'Consultando' },
     'tipos-documento': null,
     automatizacion: estadoAuto ? (estadoAuto.activo ? { ok: true, texto: 'Activa' } : { ok: false, texto: 'En pausa' }) : { ok: null, texto: 'Consultando' },
+    acceso: null,
   }
   const sinGmail = gmailStatus !== null && !gmailConectado
   const avisoSinGmail = <div className="panel flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="flex items-center gap-2.5 text-sm text-slate-600"><CircleHelp size={17} className="shrink-0 text-amber-600" /><span>Conecta Gmail en Conexiones para ver esta sección</span></div><button type="button" onClick={() => navigate('/configuracion/conexiones')} className="btn-primary shrink-0"><Plug size={14} />Ir a Conexiones</button></div>
@@ -1805,6 +1809,7 @@ export function SettingsPageV3() {
     savedata: <section className="panel p-5 sm:p-6" aria-labelledby="titulo-config-savedata"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Send size={19} /></div><div><h3 id="titulo-config-savedata" className="font-display text-base font-bold text-ink">SaveData</h3><p className="mt-1 text-xs text-slate-500">Envío de extracciones revisadas. La URL se define en el backend con SAVEDATA_URL; el navegador nunca la llama directamente.</p></div></div><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal predeterminada</span><input type="text" inputMode="numeric" value={sucursalPredeterminada} onChange={(event) => setSucursalPredeterminada(event.target.value)} className="input" placeholder="Ej. 3102" /></label><SettingField label="URL de SaveData" value={savedata ? savedata.url ?? 'Sin configurar (SAVEDATA_URL)' : 'Consultando…'} /></div><div className="mt-4"><button type="button" onClick={() => void guardarSucursal()} className="btn-primary"><Check size={14} />Guardar sucursal</button></div></section>,
     'tipos-documento': gmailConectado ? <TiposDocumentoSeccion onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} editorEstadoDeCuenta={<TarjetaCamposConfigurados onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} />} /> : sinGmail ? avisoSinGmail : null,
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
+    acceso: activa.id === 'acceso' ? <SeccionAcceso onNotice={avisar} onError={setError} /> : null,
   }
   return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra Gmail y Gemini desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
     <MenuSeccionesConfig indicadores={indicadores} />
@@ -1818,13 +1823,14 @@ export function SettingsPageV3() {
   </div></>
 }
 
-type SeccionConfig = 'conexiones' | 'savedata' | 'tipos-documento' | 'automatizacion'
+type SeccionConfig = 'conexiones' | 'savedata' | 'tipos-documento' | 'automatizacion' | 'acceso'
 type IndicadorSeccion = { ok: boolean | null; texto: string }
 const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string; detalle: string; icon: Icon }[] = [
   { id: 'conexiones', label: 'Conexiones', descripcion: 'Gmail y Gemini', detalle: 'Cuentas y servicios que Nexora usa para leer los correos y extraer los datos.', icon: Plug },
   { id: 'savedata', label: 'SaveData', descripcion: 'URL y sucursal predeterminada', detalle: 'Destino de las extracciones revisadas.', icon: Send },
   { id: 'tipos-documento', label: 'Tipos de documento', descripcion: 'Tipos, reglas y campos', detalle: 'Cómo se reconoce cada documento que llega (pólizas, estados de cuenta…) y qué datos se capturan de cada tipo.', icon: FileStack },
   { id: 'automatizacion', label: 'Automatización', descripcion: 'Extracción y envío automáticos', detalle: 'Extracción y envío automáticos, estado del proceso, último ciclo, avisos y descartados.', icon: Workflow },
+  { id: 'acceso', label: 'Acceso', descripcion: 'Login y sesión', detalle: 'Quién puede entrar a Nexora: el interruptor «Habilitar login» y cuánto dura la sesión sin actividad.', icon: KeyRound },
 ]
 
 /** Menú de secciones de Configuración: columna a la izquierda en pantallas anchas; pestañas desplazables arriba en angostas. */

@@ -6,8 +6,12 @@ documento y por fecha).
 
 Evento::
 
-    id, fecha (ISO UTC), etapa (lectura | diagnostico | extraccion | envio), codigo, mensaje,
-    message_id, part_id, origen (automatico | manual | reprocesar | configurar), detalle (dict pequeño)
+    id, fecha (ISO UTC), etapa (lectura | diagnostico | extraccion | envio | login), codigo, mensaje,
+    message_id, part_id, origen (automatico | manual | reprocesar | configurar), detalle (dict pequeño),
+    usuario (quien hizo la acción; ``sistema`` sin login o en el ciclo automático)
+
+Los eventos del login (etapa ``login``) no son de ninguna cuenta de correo: se registran con ``email=None`` y van
+en ``<raiz>/_acceso.jsonl`` (en la base, ``cuenta_id`` NULL). Nunca llevan contraseñas ni códigos.
 """
 
 from __future__ import annotations
@@ -21,12 +25,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Protocol
 
+from ..contexto_usuario import usuario_actual
 from ..extracciones import cuenta_id
 
 logger = logging.getLogger("nexora.repos.eventos")
 
-Etapa = Literal["lectura", "diagnostico", "extraccion", "envio"]
-ETAPAS: tuple[str, ...] = ("lectura", "diagnostico", "extraccion", "envio")
+Etapa = Literal["lectura", "diagnostico", "extraccion", "envio", "login"]
+ETAPAS: tuple[str, ...] = ("lectura", "diagnostico", "extraccion", "envio", "login")
+# "Cuenta" de los eventos del login (no son de ninguna cuenta de correo).
+CUENTA_ACCESO = "_acceso"
 MAX_MENSAJE = 500
 MAX_LISTADO = 500
 
@@ -36,10 +43,10 @@ def _ahora() -> datetime:
 
 
 class RepoEventos(Protocol):
-    def registrar(self, email: str, *, etapa: str, codigo: str, mensaje: str, message_id: str | None = None, part_id: str | None = None,
+    def registrar(self, email: str | None, *, etapa: str, codigo: str, mensaje: str, message_id: str | None = None, part_id: str | None = None,
                   origen: str | None = None, detalle: dict[str, Any] | None = None) -> dict[str, Any]: ...
 
-    def listar(self, email: str, *, message_id: str | None = None, part_id: str | None = None, etapa: str | None = None,
+    def listar(self, email: str | None, *, message_id: str | None = None, part_id: str | None = None, etapa: str | None = None,
                desde: str | None = None, hasta: str | None = None, limite: int = 200) -> list[dict[str, Any]]: ...
 
 
@@ -49,10 +56,12 @@ class EventosJson:
         self.reloj = reloj
         self._lock = threading.Lock()
 
-    def _ruta(self, email: str) -> Path:
+    def _ruta(self, email: str | None) -> Path:
+        if email in (None, "", CUENTA_ACCESO):
+            return self.raiz / f"{CUENTA_ACCESO}.jsonl"
         return self.raiz / f"{cuenta_id(email)}.jsonl"
 
-    def registrar(self, email: str, *, etapa: str, codigo: str, mensaje: str, message_id: str | None = None, part_id: str | None = None,
+    def registrar(self, email: str | None, *, etapa: str, codigo: str, mensaje: str, message_id: str | None = None, part_id: str | None = None,
                   origen: str | None = None, detalle: dict[str, Any] | None = None) -> dict[str, Any]:
         if etapa not in ETAPAS:
             raise ValueError(f"Etapa desconocida: {etapa}")
@@ -66,6 +75,7 @@ class EventosJson:
             "part_id": part_id,
             "origen": origen,
             "detalle": detalle or None,
+            "usuario": usuario_actual().get("usuario"),
         }
         linea = json.dumps(evento, ensure_ascii=False) + "\n"
         ruta = self._ruta(email)
@@ -83,7 +93,7 @@ class EventosJson:
                 os.fsync(archivo.fileno())
         return evento
 
-    def listar(self, email: str, *, message_id: str | None = None, part_id: str | None = None, etapa: str | None = None,
+    def listar(self, email: str | None, *, message_id: str | None = None, part_id: str | None = None, etapa: str | None = None,
                desde: str | None = None, hasta: str | None = None, limite: int = 200) -> list[dict[str, Any]]:
         """Eventos que cumplen los filtros, del más reciente al más antiguo. ``desde``/``hasta``: fechas ISO."""
         ruta = self._ruta(email)

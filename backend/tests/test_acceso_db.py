@@ -1,0 +1,152 @@
+"""Login en modo db (SQLite en memoria): usuarios, sesiones, eventos a nombre del usuario y la migración 0003."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from cryptography.fernet import Fernet
+
+from backend.app import contexto_usuario
+from backend.app.acceso import ConfigAcceso, CredencialesInvalidas, LoginRequest, ServicioAcceso, UsuarioNuevoRequest, hash_token
+from backend.app.db import Evento, Sesion, Usuario, crear_motor, fabrica_sesiones
+from backend.app.repos.db import USUARIO_SISTEMA, CuentasDb, EventosDb, SesionesDb, UsuariosDb
+from backend.app.repos.usuarios import UsuarioDuplicado
+from backend.app.seguridad import Cifrador
+
+RAIZ = Path(__file__).resolve().parents[2]
+CONTRASENA = "clave-de-prueba-123"
+
+
+def configuracion_alembic(conexion: sa.Connection) -> Config:
+    config = Config(str(RAIZ / "backend" / "alembic.ini"))
+    config.attributes["connection"] = conexion
+    return config
+
+
+class AccesoEnBase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.motor = crear_motor("sqlite://")
+        with self.motor.begin() as conexion:
+            command.upgrade(configuracion_alembic(conexion), "head")
+        self.sesiones_db = fabrica_sesiones(self.motor)
+        self.cuentas = CuentasDb(self.sesiones_db, Cifrador(Fernet.generate_key().decode()))
+        self.eventos = EventosDb(self.sesiones_db, self.cuentas)
+        self.temporal = TemporaryDirectory()
+        self.servicio = ServicioAcceso(UsuariosDb(self.sesiones_db), SesionesDb(self.sesiones_db), ConfigAcceso(Path(self.temporal.name) / "config.json"),
+                                       registrar_evento=self.eventos.registrar)
+
+    def tearDown(self) -> None:
+        self.motor.dispose()
+        self.temporal.cleanup()
+
+    def crear(self, usuario: str = "admin", rol: str = "admin") -> dict:
+        return self.servicio.crear_usuario(UsuarioNuevoRequest(usuario=usuario, nombre=usuario.title(), rol=rol, contrasena=CONTRASENA), contexto_usuario.SISTEMA)
+
+    def test_crear_y_entrar_guarda_hash_argon2_y_sesion_con_sha256(self) -> None:
+        usuario = self.crear()
+        token, entrado, estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ADMIN", contrasena=CONTRASENA), ip="127.0.0.1", agente="pytest")
+        self.assertEqual((entrado["id"], estado), (usuario["id"], "activa"))
+        with self.sesiones_db.begin() as sesion:
+            fila = sesion.scalars(sa.select(Usuario).where(Usuario.usuario == "admin")).one()
+            self.assertTrue(fila.hash_contrasena.startswith("$argon2"))
+            self.assertIsNotNone(fila.ultimo_acceso)
+            guardada = sesion.scalars(sa.select(Sesion)).one()
+            self.assertEqual(guardada.token_hash, hash_token(token))
+            self.assertNotEqual(guardada.token_hash, token)
+        validada = self.servicio.validar(token)
+        assert validada is not None
+        self.assertEqual(validada[0]["usuario"], "admin")
+        self.servicio.cerrar_sesion(token)
+        self.assertIsNone(self.servicio.validar(token))
+
+    def test_duplicado_y_sistema_no_se_listan_ni_entran(self) -> None:
+        self.crear()
+        with self.assertRaises(Exception):
+            self.crear("Admin")
+        with self.assertRaises(UsuarioDuplicado):
+            UsuariosDb(self.sesiones_db).crear({"usuario": "admin", "nombre": "x", "hash_contrasena": "x"})
+        # El proceso crea el usuario "sistema" al registrar una cuenta: no se lista ni puede entrar.
+        self.cuentas.id_de("cuenta@example.com")
+        self.assertEqual([u["usuario"] for u in self.servicio.usuarios.listar()], ["admin"])
+        with self.assertRaises(CredencialesInvalidas):
+            self.servicio.iniciar_sesion(LoginRequest(usuario=USUARIO_SISTEMA, contrasena=CONTRASENA))
+
+    def test_eventos_del_login_sin_cuenta_y_a_nombre_del_usuario(self) -> None:
+        usuario = self.crear()
+        token = contexto_usuario.fijar({**usuario, "sistema": False})
+        try:
+            self.eventos.registrar("cuenta@example.com", etapa="lectura", codigo="ok", mensaje="leído")
+        finally:
+            contexto_usuario.restaurar(token)
+        self.eventos.registrar("cuenta@example.com", etapa="lectura", codigo="ok", mensaje="automático")
+        self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena=CONTRASENA))
+        with self.sesiones_db.begin() as sesion:
+            filas = {fila.mensaje: (fila.cuenta_id, fila.usuario_id, fila.etapa) for fila in sesion.scalars(sa.select(Evento))}
+            id_sistema = sesion.scalars(sa.select(Usuario.id).where(Usuario.usuario == USUARIO_SISTEMA)).one()
+        self.assertEqual(filas["leído"][1], int(usuario["id"]))
+        self.assertEqual(filas["automático"][1], id_sistema)
+        self.assertEqual(filas["Inicio de sesión."][0], None)
+        self.assertEqual(filas["Inicio de sesión."][2], "login")
+        login = self.eventos.listar(None, etapa="login")
+        self.assertEqual([e["codigo"] for e in login], ["login_ok", "usuario_creado"])
+        self.assertEqual(self.eventos.listar("cuenta@example.com")[0]["usuario"], USUARIO_SISTEMA)
+
+    def test_bloqueo_en_la_base(self) -> None:
+        self.crear()
+        for _ in range(4):
+            with self.assertRaises(CredencialesInvalidas):
+                self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena="mal-mal-mal"))
+        with self.assertRaises(Exception) as contexto:
+            self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena="mal-mal-mal"))
+        self.assertEqual(getattr(contexto.exception, "codigo", None), "bloqueado")
+        with self.sesiones_db.begin() as sesion:
+            fila = sesion.scalars(sa.select(Usuario).where(Usuario.usuario == "admin")).one()
+            self.assertIsNotNone(fila.bloqueado_hasta)
+            self.assertEqual(fila.intentos_fallidos, 0)
+
+    def test_borrar_inactivas(self) -> None:
+        self.crear()
+        token, _usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena=CONTRASENA))
+        self.assertEqual(self.servicio.sesiones.borrar_inactivas("2000-01-01T00:00:00+00:00"), 0)
+        self.assertEqual(self.servicio.sesiones.borrar_inactivas("2999-01-01T00:00:00+00:00"), 1)
+        self.assertIsNone(self.servicio.validar(token))
+
+
+class Migracion0003(unittest.TestCase):
+    """Base en la 0002 con el usuario sistema y una cuenta; upgrade head agrega lo del login sin tocar nada."""
+
+    def setUp(self) -> None:
+        self.motor = crear_motor("sqlite://")
+        with self.motor.begin() as conexion:
+            command.upgrade(configuracion_alembic(conexion), "0002_recepcion_origen_detalle")
+            conexion.execute(sa.text("INSERT INTO usuarios (id, usuario, nombre, hash_contrasena, rol, activo) VALUES (1, 'sistema', 'S', 'x', 'operador', 0)"))
+            conexion.execute(sa.text("INSERT INTO cuentas_correo (id, usuario_id, proveedor, correo, credencial_cifrada) VALUES (1, 1, 'gmail', 'a@example.com', 'c')"))
+
+    def tearDown(self) -> None:
+        self.motor.dispose()
+
+    def test_agrega_columnas_y_tabla_sin_tocar_lo_existente(self) -> None:
+        with self.motor.begin() as conexion:
+            command.upgrade(configuracion_alembic(conexion), "head")
+        with self.motor.connect() as conexion:
+            columnas = [c["name"] for c in sa.inspect(conexion).get_columns("usuarios")]
+            self.assertEqual(columnas[-6:], ["intentos_fallidos", "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo"])
+            self.assertIn("sesiones", sa.inspect(conexion).get_table_names())
+            fila = conexion.execute(sa.text("SELECT usuario, activo, intentos_fallidos, totp_activo FROM usuarios WHERE id = 1")).one()
+            self.assertEqual(tuple(fila), ("sistema", 0, 0, 0))
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM cuentas_correo")).scalar(), 1)
+
+    def test_downgrade_a_la_0002_quita_solo_lo_del_login(self) -> None:
+        with self.motor.begin() as conexion:
+            command.upgrade(configuracion_alembic(conexion), "head")
+        with self.motor.begin() as conexion:
+            command.downgrade(configuracion_alembic(conexion), "0002_recepcion_origen_detalle")
+        with self.motor.connect() as conexion:
+            self.assertNotIn("sesiones", sa.inspect(conexion).get_table_names())
+            self.assertNotIn("totp_secreto", [c["name"] for c in sa.inspect(conexion).get_columns("usuarios")])
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM usuarios")).scalar(), 1)

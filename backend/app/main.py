@@ -14,6 +14,9 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .adjuntos import content_disposition
+from .acceso import ConfigAcceso, ServicioAcceso
+from .acceso_http import MiddlewareAcceso, crear_rutas as crear_rutas_acceso
+from .contexto_usuario import es_admin
 from .originales import AlmacenOriginales
 from .recepcion import MOTIVOS_BANDEJA, ServicioRecepcion
 from .almacenamiento import crear_repositorios, salud_db
@@ -66,12 +69,17 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Nexora API", version="0.1.0", lifespan=lifespan)
+# Login: exige sesión (y rol) cuando está encendido. Va antes de CORS para que CORS quede por fuera y los 401 lleven
+# sus cabeceras.
+app.add_middleware(MiddlewareAcceso, servicio=lambda: servicio_acceso, rutas=lambda: app.router.routes)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list({settings.frontend_url, "http://localhost:5173", "http://127.0.0.1:5173"}),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # El frontend distingue "falta iniciar sesión" de otros 401 por esta cabecera.
+    expose_headers=["X-Nexora-Sesion"],
 )
 
 gmail = GmailClient()
@@ -120,7 +128,7 @@ def _credencial_gmail(_email: str) -> str | None:
 # NEXORA_ALMACEN=json|db (por defecto json): documentos, eventos y envíos en archivos o en la base de datos.
 repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_path=settings.documentos_path, eventos_path=settings.eventos_path,
                                   database_url=settings.database_url, llave_cifrado=settings.llave_cifrado, credencial_de=_credencial_gmail,
-                                  imap_path=settings.imap_cuentas_path)
+                                  imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
 recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path))
 # Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
@@ -131,6 +139,10 @@ envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lamb
 automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almacen, intervalo_desde_entorno(settings.intervalo_minutos), plantillas=plantillas, envios=envios, tipos=tipos,
                                  recepcion=recepcion)
 oauth_states: dict[str, datetime] = {}
+# Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
+servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
+                                 registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs))
+app.include_router(crear_rutas_acceso(lambda: servicio_acceso))
 
 
 class _ConfigCompartida:
@@ -955,9 +967,19 @@ def eventos_del_documento(message_id: str, part_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/eventos")
-def listar_eventos(etapa: str | None = Query(None, pattern="^(lectura|diagnostico|extraccion|envio)$"), desde: str | None = Query(None, max_length=40),
+def listar_eventos(etapa: str | None = Query(None, pattern="^(lectura|diagnostico|extraccion|envio|login)$"), desde: str | None = Query(None, max_length=40),
                    hasta: str | None = Query(None, max_length=40), limite: int = Query(200, ge=1, le=500)) -> dict[str, Any]:
-    eventos = [evento for email in _correos() for evento in recepcion.eventos.listar(email, etapa=etapa, desde=desde, hasta=hasta, limite=limite)]
+    """Bitácora de todas las cuentas visibles. Los administradores ven además los eventos del login (etapa ``login``)."""
+    correos: list[str] = []
+    if etapa != "login":
+        try:
+            correos = _correos()
+        except HTTPException:
+            if not es_admin():
+                raise
+    eventos = [evento for email in correos for evento in recepcion.eventos.listar(email, etapa=etapa, desde=desde, hasta=hasta, limite=limite)]
+    if es_admin() and etapa in (None, "login"):
+        eventos.extend(recepcion.eventos.listar(None, etapa=etapa, desde=desde, hasta=hasta, limite=limite))
     eventos.sort(key=lambda evento: str(evento.get("fecha") or ""), reverse=True)
     return {"eventos": eventos[:limite]}
 

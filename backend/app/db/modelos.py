@@ -1,4 +1,4 @@
-"""Modelos de las 5 tablas, idénticos a ``docs/db/nexora_esquema_mysql.sql`` (nombres, tipos, nulos, índices y llaves).
+"""Modelos de las 6 tablas, idénticos a ``docs/db/nexora_esquema_mysql.sql`` (nombres, tipos, nulos, índices y llaves).
 
 Solo tipos genéricos de SQLAlchemy, para que el mismo modelo sirva en MySQL y en PostgreSQL:
 BIGINT → BigInteger (en SQLite de pruebas, Integer para que el id sea autoincremental), VARCHAR(n) → String(n),
@@ -6,7 +6,8 @@ CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime
 
 Las tablas ya existen (se crearon a mano con ese script): estos modelos no las crean ni las cambian. La migración
 ``baseline`` de Alembic solo se marca con ``alembic stamp``; la ``0002`` agrega ``documentos.recepcion``,
-``eventos.origen`` y ``eventos.detalle`` (ver ``backend/migraciones``).
+``eventos.origen`` y ``eventos.detalle``; la ``0003`` agrega el login: columnas de bloqueo y doble factor en
+``usuarios`` y la tabla ``sesiones`` (ver ``backend/migraciones``).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -40,7 +41,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-NOMBRES_TABLAS: tuple[str, ...] = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
+NOMBRES_TABLAS: tuple[str, ...] = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos", "sesiones")
 
 
 class Base(DeclarativeBase):
@@ -61,6 +62,15 @@ class Usuario(Base):
     ultimo_acceso: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
     actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now())
+    # Alembic 0003 (login): intentos fallidos seguidos y bloqueo temporal.
+    intentos_fallidos: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    bloqueado_hasta: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Doble factor (TOTP): secreto cifrado con NEXORA_LLAVE_CIFRADO, último paso usado (contra repetición) y
+    # códigos de respaldo (solo su sha256; cada uno sirve una vez).
+    totp_secreto: Mapped[str | None] = mapped_column(Text, nullable=True)
+    totp_activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    totp_ultimo_paso: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    codigos_respaldo: Mapped[Any] = mapped_column(JSON, nullable=True)
 
 
 class CuentaCorreo(Base):
@@ -154,3 +164,24 @@ class Evento(Base):
     # Alembic 0002.
     origen: Mapped[str | None] = mapped_column(String(15), nullable=True)
     detalle: Mapped[Any] = mapped_column(JSON, nullable=True)
+
+
+class Sesion(Base):
+    """Alembic 0003: sesiones del login. El navegador guarda el token en una cookie HttpOnly; aquí solo su sha256."""
+
+    __tablename__ = "sesiones"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_sesiones_token"),
+        Index("ix_sesiones_usuario", "usuario_id"),
+        Index("ix_sesiones_actividad", "ultima_actividad"),
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey("usuarios.id", name="fk_sesiones_usuario"), nullable=False)
+    # activa | falta_codigo (falta el código de doble factor) | falta_configurar (debe activar el doble factor)
+    estado: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'activa'"))
+    creada: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
+    ultima_actividad: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
+    ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
+    agente: Mapped[str | None] = mapped_column(String(255), nullable=True)

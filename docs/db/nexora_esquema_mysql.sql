@@ -3,6 +3,7 @@
 -- Tipos, estructuras y versiones siguen en JSON en disco (fase actual).
 -- Fechas en UTC. Juego de caracteres utf8mb4 para acentos y ñ.
 -- Alembic 0002 agregó: documentos.recepcion, eventos.origen y eventos.detalle.
+-- Alembic 0003 agregó (login): usuarios.intentos_fallidos, bloqueado_hasta, totp_* y codigos_respaldo, y la tabla sesiones.
 
 CREATE DATABASE IF NOT EXISTS nexora
   CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
@@ -20,6 +21,12 @@ CREATE TABLE usuarios (
   ultimo_acceso   DATETIME     NULL,                     -- PG: TIMESTAMPTZ
   creado          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  intentos_fallidos INT        NOT NULL DEFAULT 0,       -- intentos fallidos seguidos (Alembic 0003)
+  bloqueado_hasta DATETIME     NULL,                     -- bloqueo temporal tras 5 intentos (Alembic 0003)
+  totp_secreto    TEXT         NULL,                     -- secreto TOTP cifrado con NEXORA_LLAVE_CIFRADO (Alembic 0003)
+  totp_activo     BOOLEAN      NOT NULL DEFAULT FALSE,   -- doble factor activado (Alembic 0003)
+  totp_ultimo_paso BIGINT      NULL,                     -- último código usado: no se acepta dos veces (Alembic 0003)
+  codigos_respaldo JSON        NULL,                     -- PG: JSONB. sha256 de los códigos de respaldo sin usar (Alembic 0003)
   CONSTRAINT uq_usuarios_usuario UNIQUE (usuario)
 );
 
@@ -110,3 +117,19 @@ CREATE TABLE eventos (
 CREATE INDEX ix_eventos_documento ON eventos (documento_id, fecha);
 CREATE INDEX ix_eventos_fecha     ON eventos (fecha);
 CREATE INDEX ix_eventos_codigo    ON eventos (codigo);
+
+-- 6. SESIONES: sesiones del login (Alembic 0003). La cookie lleva el token; aquí solo su sha256.
+CREATE TABLE sesiones (
+  id               BIGINT AUTO_INCREMENT PRIMARY KEY,
+  token_hash       CHAR(64)     NOT NULL,                -- sha256 del token de la cookie
+  usuario_id       BIGINT       NOT NULL,
+  estado           VARCHAR(20)  NOT NULL DEFAULT 'activa', -- activa | falta_codigo | falta_configurar
+  creada           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  ultima_actividad DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP, -- vence por inactividad (8 h por defecto)
+  ip               VARCHAR(45)  NULL,
+  agente           VARCHAR(255) NULL,
+  CONSTRAINT uq_sesiones_token   UNIQUE (token_hash),
+  CONSTRAINT fk_sesiones_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
+);
+CREATE INDEX ix_sesiones_usuario   ON sesiones (usuario_id);
+CREATE INDEX ix_sesiones_actividad ON sesiones (ultima_actividad);

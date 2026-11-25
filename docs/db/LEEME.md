@@ -38,6 +38,14 @@ La baseline (`0001`) solo se marca con `stamp`. Si alguien la ejecuta sobre una 
 .\.venv\Scripts\alembic -c backend\alembic.ini upgrade head     # solo agrega columnas; no toca las existentes
 ```
 
+## 3c. Login (0003: columnas de bloqueo y doble factor en `usuarios` y la tabla `sesiones`)
+
+```powershell
+.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head     # agrega columnas con DEFAULT o NULL y la tabla sesiones
+```
+
+Por qué: `usuarios` no tenía dónde contar los intentos fallidos (bloqueo de 15 minutos tras 5), ni dónde guardar el doble factor (secreto TOTP cifrado con `NEXORA_LLAVE_CIFRADO`, último código usado y códigos de respaldo). Las sesiones van en su propia tabla: la cookie solo lleva un token aleatorio y la tabla guarda su sha256, el usuario y la última actividad. El `downgrade` a la 0002 quita solo esto (y todos vuelven a iniciar sesión).
+
 ## 4. Importar lo que hay en JSON
 
 ```powershell
@@ -56,7 +64,8 @@ Para volver a JSON, pon `NEXORA_ALMACEN=json`: los archivos de `backend/data` si
 
 | Tabla | Qué se guarda |
 |---|---|
-| `usuarios` | Solo el usuario `sistema`: está inactivo y su contraseña es aleatoria. Es dueño de las cuentas hasta que exista el login. |
+| `usuarios` | El usuario `sistema` (inactivo, contraseña aleatoria: nunca inicia sesión; dueño de las cuentas sin asignar) y los usuarios del login (contraseña con argon2). |
+| `sesiones` | Una por sesión abierta: sha256 del token de la cookie, usuario, estado y última actividad (vence por inactividad). |
 | `cuentas_correo` | Una por correo. `credencial_cifrada` lleva el token de Gmail cifrado con Fernet. El importador la deja vacía, aunque cifrada. |
 | `documentos` | Un renglón por adjunto (cuenta + message_id + part_id). La recepción (`attachment_id`, `mime`, `diagnostico`, `bandeja`) va en la columna `recepcion`; `datos` queda para la extracción. |
 | `envios` | Un renglón por intento (`intento` = 1, 2, 3…). El detalle completo sigue en el JSON de la extracción. |

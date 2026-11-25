@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import main
 from backend.app.almacenamiento import ConfiguracionAlmacenInvalida, Repositorios, _sin_secretos, crear_repositorios, salud_db
-from backend.app.db import Base, Documento, Envio, Evento, Usuario, CuentaCorreo, crear_motor
+from backend.app.db import NOMBRES_TABLAS, Base, Documento, Envio, Evento, Usuario, CuentaCorreo, crear_motor
 from backend.app.extracciones import AlmacenExtracciones, cuenta_id
 from backend.app.repos import DocumentosJson, EnviosJson, EventosJson
 from backend.app.repos.db import DocumentosDb, EnviosDb, EventosDb
@@ -220,7 +220,7 @@ class SaludDb(unittest.TestCase):
         finally:
             motor.dispose()
         self.assertTrue(salud["conectado"])
-        self.assertEqual(salud["tablas"], {"usuarios": 1, "cuentas_correo": 0, "documentos": 0, "envios": 0, "eventos": 0})
+        self.assertEqual(salud["tablas"], {"usuarios": 1, "cuentas_correo": 0, "documentos": 0, "envios": 0, "eventos": 0, "sesiones": 0})
         self.assertEqual(salud["faltan_tablas"], [])
         self.assertTrue(salud["hora_base_utc"].endswith("+00:00"))
 
@@ -231,7 +231,7 @@ class SaludDb(unittest.TestCase):
         finally:
             motor.dispose()
         self.assertTrue(salud["conectado"])
-        self.assertEqual(len(salud["faltan_tablas"]), 5)
+        self.assertEqual(len(salud["faltan_tablas"]), len(NOMBRES_TABLAS))
 
     def test_no_conecta(self) -> None:
         salud = salud_db(None, "sqlite:///Z:/no/existe/carpeta/nexora.db")

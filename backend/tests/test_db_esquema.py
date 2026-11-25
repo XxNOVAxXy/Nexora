@@ -21,7 +21,9 @@ from backend.app.db import NOMBRES_TABLAS, Base, crear_motor
 
 RAIZ = Path(__file__).resolve().parents[2]
 ESQUEMA = RAIZ / "docs" / "db" / "nexora_esquema_mysql.sql"
-HEAD = "0002_recepcion_origen_detalle"
+HEAD = "0003_login"
+# Las tablas que creó el script a mano (baseline): ningún downgrade las borra. ``sesiones`` (0003) sí se quita al bajar de la 0003.
+TABLAS_BASELINE = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
 
 TIPOS = {"BIGINT": sa.BigInteger, "VARCHAR": sa.String, "CHAR": sa.CHAR, "TEXT": sa.Text, "BOOLEAN": sa.Boolean,
          "DATETIME": sa.DateTime, "INT": sa.Integer, "JSON": sa.JSON}
@@ -153,7 +155,7 @@ class MigracionBaseline(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "no se deshace"):
                 command.downgrade(configuracion_alembic(conexion), "base")
         with self.motor.connect() as conexion:
-            self.assertTrue(set(NOMBRES_TABLAS) <= set(sa.inspect(conexion).get_table_names()))
+            self.assertTrue(set(TABLAS_BASELINE) <= set(sa.inspect(conexion).get_table_names()))
 
 
 class Migracion0002(unittest.TestCase):
