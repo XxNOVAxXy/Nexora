@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { KeyRound, Loader2, Mail, RefreshCw, UserPlus, Users } from 'lucide-react'
 import { accesoApi, type CuentaCorreo, type Rol, type UsuarioAcceso } from './services/accesoApi'
-import { useAcceso } from './Acceso'
+import { SeccionDobleFactor, useAcceso } from './Acceso'
 import { formatoMexico } from './services/fechas'
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
@@ -100,6 +100,7 @@ export function UsuariosPage() {
                 <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => editar(usuario, { activo: !usuario.activo }, usuario.activo ? `${usuario.usuario} desactivado: ya no puede entrar.` : `${usuario.usuario} activado.`)}>{usuario.activo ? 'Desactivar' : 'Activar'}</button>
                 <button type="button" className="btn-soft py-1.5 text-xs" onClick={() => setEditando(enEdicion ? null : { id, nombre: usuario.nombre, correo: usuario.correo ?? '' })}>Editar</button>
                 <button type="button" className="btn-soft py-1.5 text-xs" onClick={() => setRestableciendo(restableciendo?.id === id ? null : { id, contrasena: '' })}><KeyRound size={13} />Restablecer contraseña</button>
+                {usuario.doble_factor && <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => void accion(`2fa-${id}`, async () => { await accesoApi.quitarDobleFactorDe(id); return `Doble factor de ${usuario.usuario} quitado (teléfono perdido): se cerraron sus sesiones.` })}>Quitar doble factor</button>}
               </div>
             </div>
             {enEdicion && editando && <div className="mt-3 flex flex-wrap items-end gap-2">
@@ -182,6 +183,7 @@ export function PerfilPage({ extra }: { extra?: ReactNode }) {
       </div>
       <button type="submit" className="btn-primary mt-4 py-2 text-xs" disabled={ocupado || !claves.actual || claves.nueva.length < 8}>Cambiar contraseña</button>
     </form>
+    <SeccionDobleFactor />
     {extra}
   </div>
 }

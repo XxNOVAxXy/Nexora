@@ -15,6 +15,7 @@ el resto de la configuración de Nexora. Los usuarios y sesiones van en JSON o e
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -25,12 +26,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
+import pyotp
+import segno
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .contexto_usuario import USUARIO_SISTEMA
 from .extracciones import escribir_atomico
 from .repos.usuarios import RepoSesiones, RepoUsuarios, UsuarioDuplicado
-from .seguridad import hash_contrasena, verificar_contrasena
+from .seguridad import Cifrador, LlaveCifradoInvalida, hash_contrasena, verificar_contrasena
 
 logger = logging.getLogger("nexora.acceso")
 
@@ -44,6 +47,10 @@ MIN_CONTRASENA, MAX_CONTRASENA = 8, 128
 SEGUNDOS_TOQUE = 60
 MENSAJE_CREDENCIALES = "Usuario o contraseña incorrectos."
 MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
+# Doble factor: nombre que muestra la app autenticadora y códigos de respaldo (10, de un solo uso, "abcd-efgh").
+EMISOR_TOTP = "Nexora"
+CODIGOS_RESPALDO = 10
+ALFABETO_RESPALDO = "abcdefghjkmnpqrstuvwxyz23456789"
 
 EstadoSesion = Literal["activa", "falta_codigo", "falta_configurar"]
 
@@ -68,6 +75,11 @@ def _desde_iso(valor: Any) -> datetime | None:
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def hash_codigo(codigo: str) -> str:
+    """sha256 de un código de respaldo sin guiones ni espacios y en minúsculas (así se escriba como se escriba)."""
+    return hashlib.sha256(re.sub(r"[\s-]", "", codigo or "").lower().encode("utf-8")).hexdigest()
 
 
 # --- Solicitudes -----------------------------------------------------------------------------------
@@ -186,6 +198,13 @@ class ConfigAccesoRequest(BaseModel):
 
     habilitado: bool | None = None
     horas_inactividad: int | None = Field(default=None, ge=MIN_HORAS, le=MAX_HORAS)
+    exigir_doble_factor: bool | None = None
+
+
+class CodigoRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    codigo: str = Field(min_length=1, max_length=20, repr=False)
 
 
 # --- Errores ---------------------------------------------------------------------------------------
@@ -267,8 +286,10 @@ RegistrarEvento = Callable[..., Any]
 
 class ServicioAcceso:
     def __init__(self, usuarios: RepoUsuarios, sesiones: RepoSesiones, config: ConfigAcceso, registrar_evento: RegistrarEvento,
-                 reloj: Callable[[], datetime] = _ahora) -> None:
+                 reloj: Callable[[], datetime] = _ahora, cifrador: Callable[[], Cifrador] | None = None) -> None:
         self.usuarios = usuarios
+        # Secreto TOTP cifrado con NEXORA_LLAVE_CIFRADO (se pide hasta que alguien activa el doble factor).
+        self.cifrador = cifrador or (lambda: Cifrador(""))
         self.sesiones = sesiones
         self.config = config
         self._registrar = registrar_evento
@@ -305,7 +326,12 @@ class ServicioAcceso:
             if solicitud.habilitado:
                 self.evento("login_habilitado", "Se habilitó el login.", usuario=actor.get("usuario"))
             else:
+                # Las sesiones abiertas se cierran: si se vuelve a encender, todos inician sesión otra vez.
+                self.sesiones.borrar_inactivas(iso(self.reloj() + timedelta(days=3650)))
                 self.evento("login_deshabilitado", "Se deshabilitó el login: Nexora ya no pide usuario y contraseña.", usuario=actor.get("usuario"))
+        if solicitud.exigir_doble_factor is not None and solicitud.exigir_doble_factor != actual["exigir_doble_factor"]:
+            texto = "Doble factor obligatorio para todos: quien no lo tenga lo activará al entrar." if solicitud.exigir_doble_factor else "El doble factor deja de ser obligatorio."
+            self.evento("configuracion_acceso", texto, usuario=actor.get("usuario"))
         if solicitud.horas_inactividad is not None and solicitud.horas_inactividad != actual["horas_inactividad"]:
             self.evento("configuracion_acceso", f"Sesión por inactividad: {solicitud.horas_inactividad} h.", usuario=actor.get("usuario"))
         return {**nuevo, "hay_admin": self.hay_admin()}
@@ -405,6 +431,131 @@ class ServicioAcceso:
         self.evento("contrasena_cambiada", "El usuario cambió su contraseña.", usuario=usuario["usuario"])
         return usuario_publico(actualizado)
 
+    # --- Doble factor (TOTP) -------------------------------------------------------------------
+
+    def _cifrador(self) -> Any:
+        try:
+            return self.cifrador()
+        except LlaveCifradoInvalida as error:
+            raise ErrorAcceso("Para el doble factor hace falta NEXORA_LLAVE_CIFRADO en el .env (el secreto se guarda cifrado).", codigo="sin_llave",
+                              estado_http=503) from error
+
+    def _paso_valido(self, usuario: dict[str, Any], secreto_cifrado: str | None, codigo: str) -> int | None:
+        """Paso de 30 s del código si es correcto (se acepta el anterior y el siguiente por desfase de reloj) y no se usó ya."""
+        limpio = re.sub(r"\s", "", codigo or "")
+        if not secreto_cifrado or not re.fullmatch(r"\d{6}", limpio):
+            return None
+        totp = pyotp.TOTP(self._cifrador().descifrar(secreto_cifrado))
+        ahora = self.reloj()
+        paso_actual = int(ahora.timestamp()) // totp.interval
+        ultimo = usuario.get("totp_ultimo_paso")
+        for paso in (paso_actual - 1, paso_actual, paso_actual + 1):
+            if (ultimo is None or paso > int(ultimo)) and hmac.compare_digest(totp.at(paso * totp.interval), limpio):
+                return paso
+        return None
+
+    @staticmethod
+    def _codigos_nuevos() -> tuple[list[str], list[str]]:
+        """(códigos para mostrar una sola vez, su sha256 para guardar)."""
+        codigos = ["-".join("".join(secrets.choice(ALFABETO_RESPALDO) for _ in range(4)) for _ in range(2)) for _ in range(CODIGOS_RESPALDO)]
+        return codigos, [hash_codigo(codigo) for codigo in codigos]
+
+    def verificar_codigo(self, actor: dict[str, Any], codigo: str) -> tuple[dict[str, Any], str]:
+        """Segundo paso del login: código de la app autenticadora o uno de respaldo (cada uno sirve una vez)."""
+        if actor.get("sesion_estado") != "falta_codigo" or not actor.get("token_hash"):
+            raise ErrorAcceso("Esta sesión no espera un código.", codigo="sin_codigo_pendiente", estado_http=409)
+        usuario = self._obtener(str(actor["id"]))
+        paso = self._paso_valido(usuario, usuario.get("totp_secreto"), codigo)
+        cambios: dict[str, Any] = {"intentos_fallidos": 0, "ultimo_acceso": iso(self.reloj())}
+        metodo = "app"
+        if paso is not None:
+            cambios["totp_ultimo_paso"] = paso
+        else:
+            restantes = list(usuario.get("codigos_respaldo") or [])
+            huella = hash_codigo(codigo)
+            if huella not in restantes:
+                self.registrar_fallo(usuario, motivo="codigo")
+                raise ErrorAcceso("Código incorrecto.", codigo="codigo_invalido", estado_http=401)
+            restantes.remove(huella)
+            cambios["codigos_respaldo"] = restantes
+            metodo = "respaldo"
+        self.usuarios.actualizar(usuario["id"], cambios)
+        self.sesiones.actualizar(actor["token_hash"], {"estado": "activa", "ultima_actividad": iso(self.reloj())})
+        if metodo == "respaldo":
+            self.evento("codigo_respaldo_usado", f"Entró con un código de respaldo (le quedan {len(cambios['codigos_respaldo'])}).", usuario=usuario["usuario"])
+        self.evento("login_ok", "Inicio de sesión con doble factor.", usuario=usuario["usuario"], doble_factor=metodo)
+        return self._obtener(usuario["id"]), "activa"
+
+    def iniciar_doble_factor(self, actor: dict[str, Any]) -> dict[str, Any]:
+        """Paso 1 de la activación: secreto nuevo (guardado cifrado, aún sin activar), su QR y el texto para escribirlo a mano."""
+        if actor.get("sesion_estado") == "falta_codigo":
+            raise ErrorAcceso("Primero escribe el código de tu app autenticadora.", codigo="falta_codigo", estado_http=401)
+        usuario = self._propio(actor)
+        if usuario.get("totp_activo"):
+            raise ErrorAcceso("El doble factor ya está activo. Quítalo primero si cambiaste de teléfono.", codigo="ya_activo", estado_http=409)
+        secreto = pyotp.random_base32()
+        self.usuarios.actualizar(usuario["id"], {"totp_secreto": self._cifrador().cifrar(secreto), "totp_activo": False, "totp_ultimo_paso": None})
+        uri = pyotp.TOTP(secreto).provisioning_uri(name=usuario["usuario"], issuer_name=EMISOR_TOTP)
+        return {"secreto": secreto, "uri": uri, "qr": segno.make(uri, error="m").svg_data_uri(scale=5, border=2)}
+
+    def activar_doble_factor(self, actor: dict[str, Any], codigo: str) -> tuple[dict[str, Any], list[str]]:
+        """Paso 2: con el primer código correcto queda activo. Devuelve los códigos de respaldo (se muestran una sola vez)."""
+        if actor.get("sesion_estado") == "falta_codigo":
+            raise ErrorAcceso("Primero escribe el código de tu app autenticadora.", codigo="falta_codigo", estado_http=401)
+        usuario = self._propio(actor)
+        if usuario.get("totp_activo"):
+            raise ErrorAcceso("El doble factor ya está activo.", codigo="ya_activo", estado_http=409)
+        if not usuario.get("totp_secreto"):
+            raise ErrorAcceso("Empieza de nuevo: genera el código QR.", codigo="sin_secreto", estado_http=409)
+        paso = self._paso_valido(usuario, usuario.get("totp_secreto"), codigo)
+        if paso is None:
+            raise ErrorAcceso("El código no coincide. Revisa la hora del teléfono y escribe el código que se ve ahora.", codigo="codigo_invalido", estado_http=422)
+        codigos, huellas = self._codigos_nuevos()
+        actualizado = self.usuarios.actualizar(usuario["id"], {"totp_activo": True, "totp_ultimo_paso": paso, "codigos_respaldo": huellas, "actualizado": iso(self.reloj())}) or usuario
+        self.sesiones.borrar_de_usuario(usuario["id"], excepto=actor.get("token_hash"))
+        if actor.get("sesion_estado") == "falta_configurar" and actor.get("token_hash"):
+            self.sesiones.actualizar(actor["token_hash"], {"estado": "activa"})
+            self.usuarios.actualizar(usuario["id"], {"ultimo_acceso": iso(self.reloj())})
+            self.evento("login_ok", "Inicio de sesión (activó el doble factor).", usuario=usuario["usuario"], doble_factor="activado")
+        self.evento("doble_factor_activado", "Doble factor activado.", usuario=usuario["usuario"])
+        return usuario_publico(actualizado), codigos
+
+    def _confirmar_contrasena(self, usuario: dict[str, Any], contrasena: str) -> None:
+        if not verificar_contrasena(usuario.get("hash_contrasena") or "", contrasena):
+            self.registrar_fallo(usuario, motivo="confirmar_contrasena")
+            raise ErrorAcceso("La contraseña no es correcta.", codigo="contrasena_actual", estado_http=422)
+
+    def regenerar_codigos(self, actor: dict[str, Any], contrasena: str) -> list[str]:
+        usuario = self._propio(actor)
+        if not usuario.get("totp_activo"):
+            raise ErrorAcceso("Activa primero el doble factor.", codigo="sin_doble_factor", estado_http=409)
+        self._confirmar_contrasena(usuario, contrasena)
+        codigos, huellas = self._codigos_nuevos()
+        self.usuarios.actualizar(usuario["id"], {"codigos_respaldo": huellas})
+        self.evento("doble_factor_codigos", "Códigos de respaldo nuevos (los anteriores ya no sirven).", usuario=usuario["usuario"])
+        return codigos
+
+    def _limpiar_doble_factor(self, usuario_id: str) -> dict[str, Any] | None:
+        return self.usuarios.actualizar(usuario_id, {"totp_secreto": None, "totp_activo": False, "totp_ultimo_paso": None, "codigos_respaldo": None,
+                                                     "actualizado": iso(self.reloj())})
+
+    def quitar_doble_factor(self, actor: dict[str, Any], contrasena: str) -> dict[str, Any]:
+        usuario = self._propio(actor)
+        if self.config.leer()["exigir_doble_factor"]:
+            raise ErrorAcceso("El administrador exige doble factor a todos: no se puede quitar.", codigo="exigido", estado_http=409)
+        self._confirmar_contrasena(usuario, contrasena)
+        actualizado = self._limpiar_doble_factor(usuario["id"]) or usuario
+        self.evento("doble_factor_quitado", "El usuario quitó su doble factor.", usuario=usuario["usuario"])
+        return usuario_publico(actualizado)
+
+    def quitar_doble_factor_de(self, usuario_id: str, actor: dict[str, Any]) -> dict[str, Any]:
+        """El administrador lo quita (teléfono perdido): se cierran sus sesiones; si es obligatorio, lo activará al entrar."""
+        usuario = self._obtener(usuario_id)
+        actualizado = self._limpiar_doble_factor(usuario_id) or usuario
+        self.sesiones.borrar_de_usuario(usuario_id)
+        self.evento("doble_factor_quitado", f"Doble factor de {usuario['usuario']} quitado por un administrador.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        return usuario_publico(actualizado)
+
     # --- Inicio y cierre de sesión -------------------------------------------------------------
 
     def _verificar_falso(self, contrasena: str) -> None:
@@ -485,7 +636,11 @@ class ServicioAcceso:
         return token, usuario, estado
 
     def estado_inicial(self, usuario: dict[str, Any]) -> str:
-        """Estado de una sesión recién abierta con la contraseña (el doble factor lo amplía)."""
+        """Tras la contraseña: falta el código si tiene doble factor; falta activarlo si el admin lo exige; si no, activa."""
+        if usuario.get("totp_activo"):
+            return "falta_codigo"
+        if self.config.leer()["exigir_doble_factor"]:
+            return "falta_configurar"
         return "activa"
 
     def validar(self, token: str | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -505,8 +660,18 @@ class ServicioAcceso:
         if usuario is None or not usuario.get("activo") or self.esta_bloqueado(usuario):
             self.sesiones.borrar(token_hash)
             return None
+        cambios: dict[str, Any] = {}
         if (ahora - ultima).total_seconds() >= SEGUNDOS_TOQUE:
-            self.sesiones.actualizar(token_hash, {"ultima_actividad": iso(ahora)})
+            cambios["ultima_actividad"] = iso(ahora)
+        # Si el admin enciende "exigir doble factor", quien ya estaba dentro sin él tiene que activarlo ya; si lo apaga, sigue.
+        exigir = self.config.leer()["exigir_doble_factor"]
+        if sesion.get("estado") == "activa" and exigir and not usuario.get("totp_activo"):
+            cambios["estado"] = "falta_configurar"
+        elif sesion.get("estado") == "falta_configurar" and (not exigir or usuario.get("totp_activo")):
+            cambios["estado"] = "activa"
+        if cambios:
+            self.sesiones.actualizar(token_hash, cambios)
+            sesion = {**sesion, **cambios}
         return usuario, sesion
 
     def cerrar_sesion(self, token: str | None) -> None:

@@ -22,7 +22,7 @@ from .recepcion import MOTIVOS_BANDEJA, ServicioRecepcion
 from .almacenamiento import crear_repositorios, salud_db
 from .cuentas_imap import CuentaImapRequest
 from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuenta_de_id, es_id_imap
-from .seguridad import LlaveCifradoInvalida
+from .seguridad import Cifrador, LlaveCifradoInvalida
 from .automatico import MAX_INTENTOS, ExtractorAutomatico, intervalo_desde_entorno
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
 from .config import settings
@@ -141,7 +141,8 @@ automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almace
 oauth_states: dict[str, datetime] = {}
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
-                                 registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs))
+                                 registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs),
+                                 cifrador=lambda: Cifrador(settings.llave_cifrado))
 app.include_router(crear_rutas_acceso(lambda: servicio_acceso, lambda: repositorios.propietarios, lambda: _cuentas_conocidas()))
 
 

@@ -14,6 +14,9 @@ PyMySQL>=1.1,<2
 alembic>=1.13,<2
 cryptography>=43
 argon2-cffi>=23,<26
+# Login con doble factor: códigos TOTP (pyotp, MIT) y el código QR para la app autenticadora (segno, BSD-3; Python puro).
+pyotp>=2.9,<3
+segno>=1.6,<2
 # OCR opcional (modo manual, PDFs escaneados): pytesseract (Apache-2.0) + el programa Tesseract instalado aparte.
 # Las páginas se dibujan con pypdfium2 (lo trae pdfplumber); nunca Poppler/pdf2image (GPL) ni PyMuPDF (AGPL).
 pytesseract>=0.3.10,<0.4

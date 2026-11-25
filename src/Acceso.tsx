@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { KeyRound, Loader2, LogIn, LogOut, ShieldCheck, UserPlus, Zap } from 'lucide-react'
-import { accesoApi, ESTADO_SIN_LOGIN, type ConfigAcceso, type EstadoAcceso } from './services/accesoApi'
+import { accesoApi, ESTADO_SIN_LOGIN, type ConfigAcceso, type EstadoAcceso, type InicioDobleFactor, type UsuarioAcceso } from './services/accesoApi'
 import { EVENTO_SESION } from './services/sesionFetch'
 
 type ContextoAcceso = {
@@ -44,7 +44,12 @@ export function ProveedorAcceso({ children }: { children: ReactNode }) {
   }, [recargar])
 
   if (estado === null) return <div className="flex min-h-screen items-center justify-center bg-paper text-sm text-slate-400"><Loader2 size={18} className="mr-2 animate-spin" />Cargando Nexora…</div>
-  if (estado.habilitado && !estado.autenticado) return <PantallaLogin onEntrar={setEstado} />
+  if (estado.habilitado && !estado.autenticado) {
+    // Sesión a medias (doble factor): sin el código o sin activarlo no se ve nada más.
+    if (estado.estado_sesion === 'falta_codigo') return <PantallaCodigo onListo={setEstado} onCancelar={() => void salir()} />
+    if (estado.estado_sesion === 'falta_configurar') return <PantallaActivar onListo={() => void recargar()} onCancelar={() => void salir()} />
+    return <PantallaLogin onEntrar={setEstado} />
+  }
   return <Contexto.Provider value={{ estado, recargar, salir }}>{children}</Contexto.Provider>
 }
 
@@ -75,15 +80,8 @@ export function PantallaLogin({ onEntrar }: { onEntrar: (estado: EstadoAcceso) =
       setError(mensaje(motivo, 'No se pudo iniciar sesión.'))
     } finally { setEnviando(false) }
   }
-  return <div className="flex min-h-screen items-center justify-center bg-paper px-5 py-10 text-ink">
-    <div className="grid w-full max-w-[880px] overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_10px_30px_rgba(29,38,53,0.08)] md:grid-cols-[1fr_1.1fr]">
-      <div className="hidden flex-col justify-between bg-ink p-8 text-slate-300 md:flex">
-        <Marca />
-        <div><div className="font-display text-2xl font-extrabold leading-tight tracking-tight text-white">Estados de cuenta y pólizas, del correo a SaveData.</div><p className="mt-3 text-xs leading-5 text-slate-400">Inicia sesión para ver los correos, revisar las extracciones y enviar a SaveData.</p></div>
-        <div className="flex items-center gap-2 text-[11px] text-slate-500"><ShieldCheck size={14} className="text-emerald-400" />Sesión protegida: cookie HttpOnly y cierre por inactividad.</div>
-      </div>
-      <form onSubmit={(evento) => void entrar(evento)} className="p-7 sm:p-10" aria-label="Iniciar sesión">
-        <div className="mb-6 md:hidden"><div className="inline-flex rounded-xl bg-ink px-3 py-2"><Marca /></div></div>
+  return <MarcoAcceso>
+      <form onSubmit={(evento) => void entrar(evento)} aria-label="Iniciar sesión">
         <div className="eyebrow mb-2">Acceso</div>
         <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Iniciar sesión</h1>
         <p className="mt-1.5 text-sm text-slate-500">Escribe el usuario y la contraseña que te dio el administrador.</p>
@@ -94,9 +92,144 @@ export function PantallaLogin({ onEntrar }: { onEntrar: (estado: EstadoAcceso) =
         {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         <button type="submit" disabled={enviando} className="btn-primary mt-6 w-full">{enviando ? <Loader2 size={15} className="animate-spin" /> : <LogIn size={15} />}Entrar</button>
       </form>
+  </MarcoAcceso>
+}
+
+/** Marco de las pantallas sin sesión (login, código, activar doble factor): mismo diseño de Nexora. */
+function MarcoAcceso({ children }: { children: ReactNode }) {
+  return <div className="flex min-h-screen items-center justify-center bg-paper px-5 py-10 text-ink">
+    <div className="grid w-full max-w-[880px] overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_10px_30px_rgba(29,38,53,0.08)] md:grid-cols-[1fr_1.1fr]">
+      <div className="hidden flex-col justify-between bg-ink p-8 text-slate-300 md:flex">
+        <Marca />
+        <div><div className="font-display text-2xl font-extrabold leading-tight tracking-tight text-white">Estados de cuenta y pólizas, del correo a SaveData.</div><p className="mt-3 text-xs leading-5 text-slate-400">Inicia sesión para ver los correos, revisar las extracciones y enviar a SaveData.</p></div>
+        <div className="flex items-center gap-2 text-[11px] text-slate-500"><ShieldCheck size={14} className="text-emerald-400" />Sesión protegida: cookie HttpOnly y cierre por inactividad.</div>
+      </div>
+      <div className="p-7 sm:p-10">
+        <div className="mb-6 md:hidden"><div className="inline-flex rounded-xl bg-ink px-3 py-2"><Marca /></div></div>
+        {children}
+      </div>
     </div>
   </div>
 }
+
+const AvisoError = ({ texto }: { texto: string | null }) => (texto ? <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{texto}</div> : null)
+
+/** Segundo paso del login: el código de 6 dígitos de la app autenticadora o un código de respaldo. */
+export function PantallaCodigo({ onListo, onCancelar }: { onListo: (estado: EstadoAcceso) => void; onCancelar: () => void }) {
+  const [codigo, setCodigo] = useState('')
+  const [respaldo, setRespaldo] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [enviando, setEnviando] = useState(false)
+  const enviar = async (evento: FormEvent) => {
+    evento.preventDefault()
+    if (!codigo.trim()) return
+    setEnviando(true)
+    setError(null)
+    try { onListo(await accesoApi.verificarCodigo(codigo.trim())) } catch (motivo) { setCodigo(''); setError(mensaje(motivo, 'No se pudo verificar el código.')) } finally { setEnviando(false) }
+  }
+  return <MarcoAcceso>
+    <form onSubmit={(evento) => void enviar(evento)} aria-label="Código de verificación">
+      <div className="eyebrow mb-2">Doble factor</div>
+      <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Escribe el código</h1>
+      <p className="mt-1.5 text-sm text-slate-500">{respaldo ? 'Escribe uno de tus códigos de respaldo (cada uno sirve una sola vez).' : 'Abre tu app autenticadora (Google Authenticator u otra) y escribe el código de 6 dígitos de Nexora.'}</p>
+      <label className="mt-7 block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">{respaldo ? 'Código de respaldo' : 'Código de 6 dígitos'}</span>
+        <input aria-label={respaldo ? 'Código de respaldo' : 'Código de 6 dígitos'} autoFocus autoComplete="one-time-code" inputMode={respaldo ? 'text' : 'numeric'} maxLength={respaldo ? 12 : 6} value={codigo} onChange={(e) => setCodigo(respaldo ? e.target.value : e.target.value.replace(/\D/g, ''))} className="input text-center font-mono text-lg tracking-[0.3em]" /></label>
+      <AvisoError texto={error} />
+      <button type="submit" disabled={enviando || (!respaldo && codigo.length !== 6) || !codigo} className="btn-primary mt-6 w-full">{enviando ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />}Verificar</button>
+      <div className="mt-4 flex items-center justify-between text-xs">
+        <button type="button" className="font-semibold text-slate-500 hover:text-ink" onClick={() => { setRespaldo(!respaldo); setCodigo(''); setError(null) }}>{respaldo ? 'Usar la app autenticadora' : 'Usar un código de respaldo'}</button>
+        <button type="button" className="font-semibold text-slate-500 hover:text-ink" onClick={onCancelar}>Cancelar</button>
+      </div>
+    </form>
+  </MarcoAcceso>
+}
+
+/** Códigos de respaldo: se muestran una sola vez, para guardarlos fuera de Nexora. */
+export function CodigosRespaldo({ codigos, onListo }: { codigos: string[]; onListo: () => void }) {
+  return <div aria-label="Códigos de respaldo" role="region" className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+    <div className="text-sm font-bold text-amber-900">Guarda tus códigos de respaldo</div>
+    <p className="mt-1 text-[11px] text-amber-900/80">Si pierdes el teléfono, cada uno te deja entrar una vez. No se vuelven a mostrar.</p>
+    <ul className="mt-3 grid grid-cols-2 gap-1.5 font-mono text-sm text-ink">{codigos.map((codigo) => <li key={codigo} className="rounded-md bg-white px-2 py-1 text-center">{codigo}</li>)}</ul>
+    <div className="mt-3 flex gap-2">
+      <button type="button" className="btn-soft py-1.5 text-xs" onClick={() => void navigator.clipboard?.writeText(codigos.join('\n')).catch(() => undefined)}>Copiar</button>
+      <button type="button" className="btn-primary py-1.5 text-xs" onClick={onListo}>Ya los guardé</button>
+    </div>
+  </div>
+}
+
+/** Activar el doble factor: QR (o el secreto para escribirlo a mano) y el primer código. */
+export function ActivarDobleFactor({ onActivado }: { onActivado: () => void }) {
+  const [inicio, setInicio] = useState<InicioDobleFactor | null>(null)
+  const [codigo, setCodigo] = useState('')
+  const [codigos, setCodigos] = useState<string[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [ocupado, setOcupado] = useState(false)
+  const generar = async () => {
+    setOcupado(true)
+    setError(null)
+    try { setInicio(await accesoApi.iniciarDobleFactor()); setCodigo('') } catch (motivo) { setError(mensaje(motivo, 'No se pudo generar el código QR.')) } finally { setOcupado(false) }
+  }
+  const activar = async (evento: FormEvent) => {
+    evento.preventDefault()
+    setOcupado(true)
+    setError(null)
+    try { const respuesta = await accesoApi.activarDobleFactor(codigo); setCodigos(respuesta.codigos_respaldo); setInicio(null) } catch (motivo) { setCodigo(''); setError(mensaje(motivo, 'No se pudo activar.')) } finally { setOcupado(false) }
+  }
+  if (codigos) return <CodigosRespaldo codigos={codigos} onListo={onActivado} />
+  if (!inicio) return <div><button type="button" className="btn-primary py-2 text-xs" disabled={ocupado} onClick={() => void generar()}>{ocupado ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}Activar doble factor</button><AvisoError texto={error} /></div>
+  return <form onSubmit={(evento) => void activar(evento)} aria-label="Activar doble factor" className="space-y-3">
+    <ol className="list-decimal space-y-1 pl-4 text-xs text-slate-600"><li>En tu app autenticadora, agrega una cuenta escaneando este código.</li><li>Escribe el código de 6 dígitos que muestra.</li></ol>
+    <img src={inicio.qr} alt="Código QR para la app autenticadora" className="h-44 w-44 rounded-lg border border-slate-200 bg-white p-1" />
+    <div className="text-[11px] text-slate-500">¿No puedes escanear? Escribe esta clave: <code className="select-all break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-ink">{inicio.secreto}</code></div>
+    <div className="flex flex-wrap items-end gap-2">
+      <label className="text-[11px] font-bold text-slate-500">Código de 6 dígitos<input aria-label="Código para activar" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={codigo} onChange={(e) => setCodigo(e.target.value.replace(/\D/g, ''))} className="input mt-1 w-36 py-1.5 text-center font-mono text-sm tracking-[0.25em]" /></label>
+      <button type="submit" className="btn-primary py-2 text-xs" disabled={ocupado || codigo.length !== 6}>Activar</button>
+    </div>
+    <AvisoError texto={error} />
+  </form>
+}
+
+/** El administrador exige doble factor y este usuario aún no lo tiene: lo activa antes de entrar. */
+export function PantallaActivar({ onListo, onCancelar }: { onListo: () => void; onCancelar: () => void }) {
+  return <MarcoAcceso>
+    <div className="eyebrow mb-2">Doble factor obligatorio</div>
+    <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Activa el doble factor</h1>
+    <p className="mb-6 mt-1.5 text-sm text-slate-500">El administrador pide un código del teléfono además de la contraseña. Actívalo para entrar.</p>
+    <ActivarDobleFactor onActivado={onListo} />
+    <button type="button" className="mt-5 text-xs font-semibold text-slate-500 hover:text-ink" onClick={onCancelar}>Cancelar y salir</button>
+  </MarcoAcceso>
+}
+
+/** Mi perfil → Doble factor: activarlo, regenerar los códigos de respaldo o quitarlo (piden la contraseña). */
+export function SeccionDobleFactor() {
+  const { estado, recargar } = useAcceso()
+  const [perfil, setPerfil] = useState<UsuarioAcceso | null>(null)
+  const [contrasena, setContrasena] = useState('')
+  const [codigos, setCodigos] = useState<string[] | null>(null)
+  const [aviso, setAviso] = useState<{ ok: boolean; texto: string } | null>(null)
+  const [ocupado, setOcupado] = useState(false)
+  const cargar = useCallback(() => { accesoApi.perfil().then(({ usuario }) => setPerfil(usuario)).catch(() => undefined) }, [])
+  useEffect(cargar, [cargar])
+  if (!estado.habilitado || !perfil) return null
+  const conContrasena = async (trabajo: () => Promise<string>) => {
+    setOcupado(true)
+    setAviso(null)
+    try { setAviso({ ok: true, texto: await trabajo() }) } catch (motivo) { setAviso({ ok: false, texto: mensaje(motivo, 'No se pudo completar.') }) } finally { setContrasena(''); setOcupado(false) }
+  }
+  return <section className="panel p-5" aria-label="Doble factor">
+    <div className="mb-1 flex items-center gap-2 text-sm font-bold text-ink"><ShieldCheck size={16} />Doble factor</div>
+    <p className="mb-4 text-[11px] text-slate-500">{perfil.doble_factor ? 'Activo: al entrar se pide un código de tu app autenticadora.' : 'Además de la contraseña, pide un código de 6 dígitos de una app autenticadora (Google Authenticator u otra).'}{estado.exigir_doble_factor ? ' El administrador lo exige a todos.' : ''}</p>
+    {aviso && <div role={aviso.ok ? 'status' : 'alert'} className={`mb-3 rounded-lg border px-3 py-2 text-xs ${aviso.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>{aviso.texto}</div>}
+    {codigos ? <CodigosRespaldo codigos={codigos} onListo={() => setCodigos(null)} />
+      : !perfil.doble_factor ? <ActivarDobleFactor onActivado={() => { cargar(); void recargar() }} />
+      : <div className="flex flex-wrap items-end gap-2">
+        <label className="text-[11px] font-bold text-slate-500">Tu contraseña<input aria-label="Contraseña para el doble factor" type="password" autoComplete="current-password" value={contrasena} onChange={(e) => setContrasena(e.target.value)} className="input mt-1 py-1.5 text-xs" /></label>
+        <button type="button" className="btn-soft py-2 text-xs" disabled={ocupado || !contrasena} onClick={() => void conContrasena(async () => { const respuesta = await accesoApi.regenerarCodigos(contrasena); setCodigos(respuesta.codigos_respaldo); return 'Códigos nuevos: los anteriores ya no sirven.' })}>Códigos de respaldo nuevos</button>
+        {!estado.exigir_doble_factor && <button type="button" className="btn-soft py-2 text-xs text-red-700" disabled={ocupado || !contrasena} onClick={() => void conContrasena(async () => { const respuesta = await accesoApi.quitarDobleFactor(contrasena); setPerfil(respuesta.usuario); await recargar(); return 'Doble factor quitado.' })}>Quitar doble factor</button>}
+      </div>}
+  </section>
+}
+
 
 /** Pie del menú lateral: quién está en la sesión y "Cerrar sesión" (solo con el login encendido). */
 export function UsuarioEnSesion({ onClose }: { onClose?: () => void }) {
@@ -177,6 +310,13 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
         {errorForma && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{errorForma}</div>}
         <div className="mt-4 flex gap-2"><button type="submit" disabled={ocupado || !forma.usuario.trim() || !forma.nombre.trim() || forma.contrasena.length < 8} className="btn-primary py-2 text-xs">Crear administrador y encender</button><button type="button" className="btn-soft py-2 text-xs" onClick={() => { setCrearAdmin(false); setForma(vacio); setErrorForma(null) }}>Cancelar</button></div>
       </form>}
+    </section>
+    <section className="panel p-5 sm:p-6" aria-labelledby="titulo-doble-factor">
+      <h3 id="titulo-doble-factor" className="font-display text-base font-bold text-ink">Doble factor</h3>
+      <div className="mt-3 flex items-start justify-between gap-4">
+        <div><div className="text-xs font-bold text-ink">Exigir doble factor a todos</div><p className="mt-0.5 text-[11px] leading-4 text-slate-500">Cada usuario lo activa en Mi perfil con una app autenticadora. Encendido, quien no lo tenga debe activarlo antes de seguir (tú también).</p></div>
+        <button type="button" role="switch" aria-checked={config.exigir_doble_factor} aria-label="Exigir doble factor a todos" disabled={ocupado} onClick={() => void guardar({ exigir_doble_factor: !config.exigir_doble_factor }, config.exigir_doble_factor ? 'El doble factor ya no es obligatorio.' : 'Doble factor obligatorio para todos.')} className="flex shrink-0 items-center gap-2 text-xs font-semibold text-slate-500 disabled:opacity-50"><span className={`relative h-5 w-9 rounded-full transition ${config.exigir_doble_factor ? 'bg-emerald-500' : 'bg-slate-200'}`}><span className={`absolute top-1 h-3 w-3 rounded-full bg-white shadow transition ${config.exigir_doble_factor ? 'left-5' : 'left-1'}`} /></span>{config.exigir_doble_factor ? 'Sí' : 'No'}</button>
+      </div>
     </section>
     <section className="panel p-5 sm:p-6" aria-labelledby="titulo-sesion">
       <h3 id="titulo-sesion" className="font-display text-base font-bold text-ink">Sesión</h3>

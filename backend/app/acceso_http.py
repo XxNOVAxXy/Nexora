@@ -27,7 +27,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import contexto_usuario
 from pydantic import BaseModel, ConfigDict, Field
 
-from .acceso import (CambioContrasenaRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
+from .acceso import (CambioContrasenaRequest, CodigoRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
                      UsuarioEdicionRequest, UsuarioNuevoRequest, usuario_publico)
 from .repos.usuarios import RepoPropietarios
 
@@ -45,6 +45,13 @@ PERMISOS: dict[tuple[str, str], Nivel] = {
     ("GET", "/api/acceso/estado"): "publico",
     ("POST", "/api/acceso/login"): "publico",
     ("POST", "/api/acceso/logout"): "publico",
+    # --- Doble factor con la sesión a medias (falta el código o activarlo); el servicio revisa el estado ---
+    ("POST", "/api/acceso/login/codigo"): "parcial",
+    ("POST", "/api/perfil/doble-factor/iniciar"): "parcial",
+    ("POST", "/api/perfil/doble-factor/activar"): "parcial",
+    ("POST", "/api/perfil/doble-factor/codigos"): "sesion",
+    ("POST", "/api/perfil/doble-factor/quitar"): "sesion",
+    ("DELETE", "/api/usuarios/{usuario_id}/doble-factor"): "admin",
     # --- Acceso y usuarios: solo administradores ---
     ("GET", "/api/acceso/config"): "admin",
     ("PUT", "/api/acceso/config"): "admin",
@@ -366,6 +373,51 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
             return {"usuario": servicio().cambiar_contrasena(payload, contexto_usuario.usuario_actual())}
         except ValueError as error:
             raise HTTPException(status_code=422, detail={"code": "datos_invalidos", "message": str(error)}) from error
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.post("/api/acceso/login/codigo")
+    def verificar_codigo(payload: CodigoRequest) -> dict[str, Any]:
+        """Segundo paso del login (sesión a medias): código de 6 dígitos o un código de respaldo."""
+        try:
+            usuario, estado = servicio().verificar_codigo(contexto_usuario.usuario_actual(), payload.codigo)
+        except ErrorAcceso as error:
+            raise _error(error) from error
+        return estado_para(usuario, estado)
+
+    @rutas.post("/api/perfil/doble-factor/iniciar")
+    def iniciar_doble_factor() -> dict[str, Any]:
+        try:
+            return servicio().iniciar_doble_factor(contexto_usuario.usuario_actual())
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.post("/api/perfil/doble-factor/activar")
+    def activar_doble_factor(payload: CodigoRequest) -> dict[str, Any]:
+        try:
+            usuario, codigos = servicio().activar_doble_factor(contexto_usuario.usuario_actual(), payload.codigo)
+        except ErrorAcceso as error:
+            raise _error(error) from error
+        return {"usuario": usuario, "codigos_respaldo": codigos}
+
+    @rutas.post("/api/perfil/doble-factor/codigos")
+    def regenerar_codigos(payload: ContrasenaRequest) -> dict[str, Any]:
+        try:
+            return {"codigos_respaldo": servicio().regenerar_codigos(contexto_usuario.usuario_actual(), payload.contrasena)}
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.post("/api/perfil/doble-factor/quitar")
+    def quitar_doble_factor(payload: ContrasenaRequest) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().quitar_doble_factor(contexto_usuario.usuario_actual(), payload.contrasena)}
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.delete("/api/usuarios/{usuario_id}/doble-factor")
+    def quitar_doble_factor_de(usuario_id: str) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().quitar_doble_factor_de(usuario_id, contexto_usuario.usuario_actual())}
         except ErrorAcceso as error:
             raise _error(error) from error
 

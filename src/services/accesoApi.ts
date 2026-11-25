@@ -34,6 +34,8 @@ export type ConfigAcceso = {
 export type UsuarioNuevo = { usuario: string; nombre: string; correo?: string | null; rol: Rol; contrasena: string }
 export type EdicionUsuario = Partial<{ nombre: string; correo: string | null; rol: Rol; activo: boolean }>
 export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
+/** Paso 1 del doble factor: el QR (imagen SVG) y el secreto para escribirlo a mano en la app autenticadora. */
+export type InicioDobleFactor = { secreto: string; uri: string; qr: string }
 
 /** Lo que el usuario sin sesión ve si no hay backend o el login está apagado: el usuario "sistema" con todos los permisos. */
 export const ESTADO_SIN_LOGIN: EstadoAcceso = {
@@ -59,4 +61,11 @@ export const accesoApi = {
   perfil: () => request<{ usuario: UsuarioAcceso }>('/perfil'),
   editarPerfil: (nombre: string, correo: string | null) => request<{ usuario: UsuarioAcceso }>('/perfil', { method: 'PUT', body: json({ nombre, correo }) }),
   cambiarContrasena: (actual: string, nueva: string) => request<{ usuario: UsuarioAcceso }>('/perfil/contrasena', { method: 'POST', body: json({ actual, nueva }) }),
+  // Doble factor (TOTP)
+  verificarCodigo: (codigo: string) => request<EstadoAcceso>('/acceso/login/codigo', { method: 'POST', body: json({ codigo }) }),
+  iniciarDobleFactor: () => request<InicioDobleFactor>('/perfil/doble-factor/iniciar', { method: 'POST' }),
+  activarDobleFactor: (codigo: string) => request<{ usuario: UsuarioAcceso; codigos_respaldo: string[] }>('/perfil/doble-factor/activar', { method: 'POST', body: json({ codigo }) }),
+  regenerarCodigos: (contrasena: string) => request<{ codigos_respaldo: string[] }>('/perfil/doble-factor/codigos', { method: 'POST', body: json({ contrasena }) }),
+  quitarDobleFactor: (contrasena: string) => request<{ usuario: UsuarioAcceso }>('/perfil/doble-factor/quitar', { method: 'POST', body: json({ contrasena }) }),
+  quitarDobleFactorDe: (id: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}/doble-factor`, { method: 'DELETE' }),
 }

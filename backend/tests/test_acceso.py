@@ -240,6 +240,9 @@ def test_solo_un_admin_lo_apaga_y_queda_en_la_bitacora(cliente: TestClient) -> N
     assert evento["usuario"] == "admin" and evento["detalle"]["usuario"] == "admin"
     # Ya apagado, todo vuelve a ser de "sistema".
     assert cliente.get("/api/acceso/estado").json()["usuario"]["usuario"] == "sistema"
+    # Al volver a encenderlo, la sesión de antes ya no sirve.
+    encender(cliente)
+    assert cliente.get("/api/savedata/config").status_code == 401
 
 
 def test_la_bitacora_muestra_los_eventos_del_login_al_admin(cliente: TestClient) -> None:

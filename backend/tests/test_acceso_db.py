@@ -132,6 +132,26 @@ class AccesoEnBase(unittest.TestCase):
             dueno = sesion.execute(sa.text("SELECT u.usuario FROM cuentas_correo c JOIN usuarios u ON u.id = c.usuario_id WHERE c.correo = 'cuenta@example.com'")).scalar()
         self.assertEqual(dueno, USUARIO_SISTEMA)
 
+    def test_doble_factor_en_la_base(self) -> None:
+        import pyotp
+
+        llave = Fernet.generate_key().decode()
+        self.servicio.cifrador = lambda: Cifrador(llave)
+        self.crear("ana", "operador")
+        token, usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        actor = {**usuario, "sistema": False, "sesion_estado": "activa", "token_hash": hash_token(token)}
+        datos = self.servicio.iniciar_doble_factor(actor)
+        _publico, codigos = self.servicio.activar_doble_factor(actor, pyotp.TOTP(datos["secreto"]).now())
+        with self.sesiones_db.begin() as sesion:
+            fila = sesion.scalars(sa.select(Usuario).where(Usuario.usuario == "ana")).one()
+            self.assertTrue(fila.totp_activo)
+            self.assertNotIn(datos["secreto"], fila.totp_secreto)
+            self.assertEqual(Cifrador(llave).descifrar(fila.totp_secreto), datos["secreto"])
+            self.assertEqual(len(fila.codigos_respaldo), len(codigos))
+            self.assertIsNotNone(fila.totp_ultimo_paso)
+        _token, _usuario, estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        self.assertEqual(estado, "falta_codigo")
+
 
 class Migracion0003(unittest.TestCase):
     """Base en la 0002 con el usuario sistema y una cuenta; upgrade head agrega lo del login sin tocar nada."""
