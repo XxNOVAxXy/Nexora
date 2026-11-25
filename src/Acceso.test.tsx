@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConfigAcceso, EstadoAcceso } from './services/accesoApi'
 import { ErrorApi } from './services/extraccionesApi'
@@ -61,7 +62,7 @@ describe('ProveedorAcceso', () => {
     api.salir.mockResolvedValue({ ok: true })
     const asignar = vi.fn()
     vi.stubGlobal('location', { ...window.location, assign: asignar })
-    render(<ProveedorAcceso><UsuarioEnSesion /></ProveedorAcceso>)
+    render(<MemoryRouter><ProveedorAcceso><UsuarioEnSesion /></ProveedorAcceso></MemoryRouter>)
     fireEvent.click(await screen.findByRole('button', { name: /Cerrar sesión/ }))
     await waitFor(() => expect(asignar).toHaveBeenCalledWith('/'))
     expect(api.salir).toHaveBeenCalled()

@@ -32,6 +32,8 @@ export type ConfigAcceso = {
   actualizado_por: string | null
 }
 export type UsuarioNuevo = { usuario: string; nombre: string; correo?: string | null; rol: Rol; contrasena: string }
+export type EdicionUsuario = Partial<{ nombre: string; correo: string | null; rol: Rol; activo: boolean }>
+export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
 
 /** Lo que el usuario sin sesión ve si no hay backend o el login está apagado: el usuario "sistema" con todos los permisos. */
 export const ESTADO_SIN_LOGIN: EstadoAcceso = {
@@ -49,4 +51,12 @@ export const accesoApi = {
   guardarConfig: (cambios: Partial<Pick<ConfigAcceso, 'habilitado' | 'horas_inactividad' | 'exigir_doble_factor'>>) =>
     request<ConfigAcceso>('/acceso/config', { method: 'PUT', body: json(cambios) }),
   crearUsuario: (usuario: UsuarioNuevo) => request<{ usuario: UsuarioAcceso }>('/usuarios', { method: 'POST', body: json(usuario) }),
+  usuarios: () => request<{ usuarios: UsuarioAcceso[] }>('/usuarios'),
+  editarUsuario: (id: string, cambios: EdicionUsuario) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}`, { method: 'PUT', body: json(cambios) }),
+  restablecerContrasena: (id: string, contrasena: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}/contrasena`, { method: 'POST', body: json({ contrasena }) }),
+  cuentas: () => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas'),
+  asignarCuenta: (correo: string, usuarioId: string | null) => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas', { method: 'PUT', body: json({ correo, usuario_id: usuarioId }) }),
+  perfil: () => request<{ usuario: UsuarioAcceso }>('/perfil'),
+  editarPerfil: (nombre: string, correo: string | null) => request<{ usuario: UsuarioAcceso }>('/perfil', { method: 'PUT', body: json({ nombre, correo }) }),
+  cambiarContrasena: (actual: string, nueva: string) => request<{ usuario: UsuarioAcceso }>('/perfil/contrasena', { method: 'POST', body: json({ actual, nueva }) }),
 }

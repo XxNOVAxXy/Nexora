@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import { KeyRound, Loader2, LogIn, LogOut, ShieldCheck, UserPlus, Zap } from 'lucide-react'
 import { accesoApi, ESTADO_SIN_LOGIN, type ConfigAcceso, type EstadoAcceso } from './services/accesoApi'
 import { EVENTO_SESION } from './services/sesionFetch'
@@ -16,6 +17,11 @@ const mensaje = (error: unknown, otro: string) => (error instanceof Error ? erro
 const Contexto = createContext<ContextoAcceso>({ estado: ESTADO_SIN_LOGIN, recargar: async () => undefined, salir: async () => undefined })
 
 export const useAcceso = () => useContext(Contexto)
+
+/** Un estado de acceso fijo (pruebas: ver la app como operador o como administrador). */
+export function ProveedorAccesoFijo({ estado, children }: { estado: EstadoAcceso; children: ReactNode }) {
+  return <Contexto.Provider value={{ estado, recargar: async () => undefined, salir: async () => undefined }}>{children}</Contexto.Provider>
+}
 export const esAdmin = (estado: EstadoAcceso) => estado.usuario?.rol === 'admin'
 
 /** Envuelve la app: con el login encendido y sin sesión no se muestra ninguna pantalla, solo el login. */
@@ -98,7 +104,7 @@ export function UsuarioEnSesion({ onClose }: { onClose?: () => void }) {
   if (!estado.habilitado || !estado.usuario) return null
   const { nombre, rol } = estado.usuario
   return <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-2">
-    <div className="min-w-0 flex-1"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="text-[10px] text-slate-500">{rol === 'admin' ? 'Administrador' : 'Operador'}</div></div>
+    <Link to="/perfil" onClick={onClose} title="Mi perfil" className="min-w-0 flex-1 rounded-md hover:bg-white/[.05]"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="text-[10px] text-slate-500">{rol === 'admin' ? 'Administrador' : 'Operador'} · Mi perfil</div></Link>
     <button type="button" onClick={() => { onClose?.(); void salir() }} className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white"><LogOut size={14} />Cerrar sesión</button>
   </div>
 }

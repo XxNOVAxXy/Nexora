@@ -30,7 +30,8 @@ import { ComparacionIA } from './ComparacionIA'
 import { CuentasImapPage } from './CuentasImap'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
-import { SeccionAcceso, UsuarioEnSesion } from './Acceso'
+import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
+import { PerfilPage, UsuariosPage } from './Usuarios'
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -70,6 +71,7 @@ import {
   Sparkles,
   Trash2,
   UserRound,
+  Users,
   X,
   Zap,
 } from 'lucide-react'
@@ -78,10 +80,17 @@ import { formatoMexico } from './services/fechas'
 type Icon = typeof Inbox
 type ExtractionMode = 'manual' | 'gemini'
 
-const navSections: { label: string; items: { to: string; label: string; icon: Icon }[] }[] = [
+// ``soloAdmin``: el operador no ve Configuración, Cuentas IMAP ni Usuarios (el backend también lo impide).
+const navSections: { label: string; items: { to: string; label: string; icon: Icon; soloAdmin?: boolean }[] }[] = [
   { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail }, { to: '/extraction', label: 'Extracción', icon: FileSearch }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen }, { to: '/envios', label: 'Envíos', icon: Send }] },
-  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon }, { to: '/imap', label: 'Cuentas IMAP', icon: Server }] },
+  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, soloAdmin: true }, { to: '/imap', label: 'Cuentas IMAP', icon: Server, soloAdmin: true }, { to: '/usuarios', label: 'Usuarios', icon: Users, soloAdmin: true }] },
 ]
+
+/** Pantallas solo para administradores: un operador que llega por la dirección vuelve a Correos. */
+function SoloAdmin({ children }: { children: React.ReactNode }) {
+  const { estado } = useAcceso()
+  return esAdmin(estado) ? <>{children}</> : <Navigate to="/emails" replace />
+}
 
 /** Campos de la configuración que se aplican a un resultado de Gemini: los de su tipo o, en un estado de cuenta, los de siempre. */
 const camposConfiguradosDe = (resultado: GeminiExtractionResponse) => (Array.isArray(resultado.campos_tipo) ? resultado.campos_tipo : plantillaVigente.actual())
@@ -104,10 +113,12 @@ function App() {
             <Route path="/extraction" element={<ExtractionWorkspace />} />
             <Route path="/envios" element={<HistorialEnviosPage />} />
             <Route path="/bandeja" element={<BandejaCapturaPage />} />
-            <Route path="/imap" element={<CuentasImapPage />} />
+            <Route path="/imap" element={<SoloAdmin><CuentasImapPage /></SoloAdmin>} />
+            <Route path="/usuarios" element={<SoloAdmin><UsuariosPage /></SoloAdmin>} />
+            <Route path="/perfil" element={<PerfilPage />} />
             <Route path="/settings" element={<Navigate to="/configuracion/conexiones" replace />} />
             <Route path="/configuracion" element={<Navigate to="/configuracion/conexiones" replace />} />
-            <Route path="/configuracion/:seccion" element={<SettingsPageV3 />} />
+            <Route path="/configuracion/:seccion" element={<SoloAdmin><SettingsPageV3 /></SoloAdmin>} />
           </Routes>
         </main>
       </div>
@@ -116,6 +127,8 @@ function App() {
 }
 
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { estado } = useAcceso()
+  const admin = esAdmin(estado)
   useSyncExternalStore(inboxStore.subscribe, inboxStore.version)
   useEffect(() => { void inboxStore.loadStatus().catch(() => undefined) }, [])
   const gmailStatus = inboxStore.cachedStatus()
@@ -138,9 +151,9 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           <div className="flex items-center gap-2.5"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-400/15 text-blue-300"><Landmark size={16} /></div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">Nexora</div><div className="text-[10px] text-slate-500">Espacio de trabajo</div></div></div>
         </div>
         <nav className="mt-8 flex-1">
-          {navSections.map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
+          {navSections.map((section) => ({ ...section, items: section.items.filter((item) => admin || !item.soloAdmin) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
         </nav>
-        <div className="border-t border-white/10 pt-4"><UsuarioEnSesion onClose={onClose} /><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
+        <div className="border-t border-white/10 pt-4"><UsuarioEnSesion onClose={onClose} /><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : gmailStatus?.sinAcceso ? <div className="rounded-lg bg-white/[.06] px-3 py-2 text-[10px] text-slate-400"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-slate-500" />Gmail no está asignado a tu usuario</div> : !admin ? <div className="rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Gmail sin conectar: avisa a un administrador</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
       </aside>
     </>
   )
@@ -148,7 +161,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
 
 function Topbar({ onMenu }: { onMenu: () => void }) {
   const location = useLocation()
-  const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción' }
+  const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción', '/usuarios': 'Usuarios', '/perfil': 'Mi perfil' }
   return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><div className="eyebrow">Workspace / {titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-400 md:flex"><Search size={15} /><span>Buscar en Nexora</span><kbd className="ml-8 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400">⌘ K</kbd></div><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" /><button className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">JD</span><ChevronDown size={14} className="hidden sm:block" /></button></div></header>
 }
 

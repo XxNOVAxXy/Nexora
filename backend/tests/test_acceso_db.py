@@ -14,7 +14,7 @@ from cryptography.fernet import Fernet
 from backend.app import contexto_usuario
 from backend.app.acceso import ConfigAcceso, CredencialesInvalidas, LoginRequest, ServicioAcceso, UsuarioNuevoRequest, hash_token
 from backend.app.db import Evento, Sesion, Usuario, crear_motor, fabrica_sesiones
-from backend.app.repos.db import USUARIO_SISTEMA, CuentasDb, EventosDb, SesionesDb, UsuariosDb
+from backend.app.repos.db import USUARIO_SISTEMA, CuentasDb, EventosDb, PropietariosDb, SesionesDb, UsuariosDb
 from backend.app.repos.usuarios import UsuarioDuplicado
 from backend.app.seguridad import Cifrador
 
@@ -115,6 +115,22 @@ class AccesoEnBase(unittest.TestCase):
         self.assertEqual(self.servicio.sesiones.borrar_inactivas("2000-01-01T00:00:00+00:00"), 0)
         self.assertEqual(self.servicio.sesiones.borrar_inactivas("2999-01-01T00:00:00+00:00"), 1)
         self.assertIsNone(self.servicio.validar(token))
+
+    def test_cada_cuenta_pertenece_a_un_usuario(self) -> None:
+        usuario = self.crear("ana", "operador")
+        propietarios = PropietariosDb(self.sesiones_db, self.cuentas)
+        self.cuentas.id_de("cuenta@example.com")
+        self.assertIsNone(propietarios.propietario("cuenta@example.com"))  # del usuario sistema = sin asignar
+        propietarios.asignar("Cuenta@Example.com", usuario["id"])
+        self.assertEqual(propietarios.propietario("cuenta@example.com"), usuario["id"])
+        # Una cuenta que aún no estaba en la base se registra al asignarla.
+        propietarios.asignar("nueva@example.com", usuario["id"])
+        self.assertEqual(propietarios.todos(), {"cuenta@example.com": usuario["id"], "nueva@example.com": usuario["id"]})
+        propietarios.asignar("cuenta@example.com", None)
+        self.assertIsNone(propietarios.propietario("cuenta@example.com"))
+        with self.sesiones_db.begin() as sesion:
+            dueno = sesion.execute(sa.text("SELECT u.usuario FROM cuentas_correo c JOIN usuarios u ON u.id = c.usuario_id WHERE c.correo = 'cuenta@example.com'")).scalar()
+        self.assertEqual(dueno, USUARIO_SISTEMA)
 
 
 class Migracion0003(unittest.TestCase):

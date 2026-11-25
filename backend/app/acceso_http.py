@@ -25,7 +25,11 @@ from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import contexto_usuario
-from .acceso import ConfigAccesoRequest, ErrorAcceso, LoginRequest, ServicioAcceso, UsuarioNuevoRequest, usuario_publico
+from pydantic import BaseModel, ConfigDict, Field
+
+from .acceso import (CambioContrasenaRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
+                     UsuarioEdicionRequest, UsuarioNuevoRequest, usuario_publico)
+from .repos.usuarios import RepoPropietarios
 
 logger = logging.getLogger("nexora.acceso")
 
@@ -35,80 +39,91 @@ CABECERA_SESION = "X-Nexora-Sesion"
 Nivel = Literal["publico", "parcial", "sesion", "admin"]
 
 PERMISOS: dict[tuple[str, str], Nivel] = {
-    # --- Públicos ---
+    # --- Públicos: salud y el propio login ---
     ("GET", "/api/health"): "publico",
     ("GET", "/api/salud/db"): "publico",
     ("GET", "/api/acceso/estado"): "publico",
     ("POST", "/api/acceso/login"): "publico",
     ("POST", "/api/acceso/logout"): "publico",
-    # --- Acceso (el servicio revisa además que sea administrador) ---
-    ("GET", "/api/acceso/config"): "sesion",
-    ("PUT", "/api/acceso/config"): "sesion",
-    ("POST", "/api/usuarios"): "sesion",
-    # --- Operación ---
-    ("GET", "/api/auth/gmail/start"): "sesion",
-    ("GET", "/api/auth/callback/google"): "sesion",
-    ("GET", "/api/gmail/status"): "sesion",
-    ("POST", "/api/gmail/disconnect"): "sesion",
+    # --- Acceso y usuarios: solo administradores ---
+    ("GET", "/api/acceso/config"): "admin",
+    ("PUT", "/api/acceso/config"): "admin",
+    ("GET", "/api/usuarios"): "admin",
+    ("POST", "/api/usuarios"): "admin",
+    ("PUT", "/api/usuarios/{usuario_id}"): "admin",
+    ("POST", "/api/usuarios/{usuario_id}/contrasena"): "admin",
+    ("GET", "/api/usuarios/cuentas"): "admin",
+    ("PUT", "/api/usuarios/cuentas"): "admin",
+    # --- Mi perfil: cada quien el suyo ---
+    ("GET", "/api/perfil"): "sesion",
+    ("PUT", "/api/perfil"): "sesion",
+    ("POST", "/api/perfil/contrasena"): "sesion",
+    # --- Configuración (pantalla Configuración): leer sí, cambiar solo admin ---
+    ("GET", "/api/auth/gmail/start"): "admin",
+    ("GET", "/api/auth/callback/google"): "admin",
+    ("POST", "/api/gmail/disconnect"): "admin",
     ("GET", "/api/gemini/status"): "sesion",
-    ("POST", "/api/gemini/config"): "sesion",
-    ("DELETE", "/api/gemini/config"): "sesion",
-    ("POST", "/api/gemini/extract"): "sesion",
-    ("POST", "/api/gemini/campos"): "sesion",
+    ("POST", "/api/gemini/config"): "admin",
+    ("DELETE", "/api/gemini/config"): "admin",
+    ("GET", "/api/savedata/config"): "sesion",
+    ("PUT", "/api/savedata/config"): "admin",
+    ("GET", "/api/configuracion/remitentes"): "sesion",
+    ("PUT", "/api/configuracion/remitentes"): "admin",
+    ("GET", "/api/configuracion/campos"): "sesion",
+    ("PUT", "/api/configuracion/campos"): "admin",
+    ("POST", "/api/configuracion/campos/sugerir"): "admin",
+    ("PUT", "/api/automatico"): "admin",
+    ("PUT", "/api/automatico/envio"): "admin",
+    ("GET", "/api/tipos"): "sesion",
+    ("POST", "/api/tipos"): "admin",
+    ("PUT", "/api/tipos/{tipo_id}"): "admin",
+    ("POST", "/api/tipos/{tipo_id}/versiones"): "admin",
+    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}/version-activa"): "admin",
+    ("POST", "/api/tipos/{tipo_id}/estructuras"): "admin",
+    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}"): "admin",
+    ("POST", "/api/tipos/{tipo_id}/restaurar-plantilla"): "admin",
+    ("POST", "/api/tipos/{tipo_id}/sugerencias/{accion}"): "admin",
+    ("GET", "/api/tipos/documentos"): "admin",
+    ("POST", "/api/tipos/sugerir"): "admin",
+    ("POST", "/api/tipos/configurar-documento"): "admin",
+    # --- Cuentas IMAP: solo administradores ---
+    ("GET", "/api/imap/cuentas"): "admin",
+    ("POST", "/api/imap/probar"): "admin",
+    ("POST", "/api/imap/cuentas"): "admin",
+    ("DELETE", "/api/imap/cuentas/{cuenta_id}"): "admin",
+    ("GET", "/api/imap/cuentas/{cuenta_id}/automatico"): "admin",
+    ("PUT", "/api/imap/cuentas/{cuenta_id}/automatico"): "admin",
+    ("POST", "/api/imap/cuentas/{cuenta_id}/revisar"): "admin",
+    # --- Operación: cualquier usuario, solo con las cuentas de correo que tiene asignadas (lo revisa main) ---
+    ("GET", "/api/gmail/status"): "sesion",
     ("GET", "/api/gmail/messages"): "sesion",
     ("GET", "/api/gmail/messages/{message_id}"): "sesion",
     ("GET", "/api/gmail/messages/{message_id}/attachments/{attachment_id}"): "sesion",
+    ("POST", "/api/gemini/extract"): "sesion",
+    ("POST", "/api/gemini/campos"): "sesion",
     ("GET", "/api/extracciones"): "sesion",
     ("GET", "/api/extracciones/{message_id}/{part_id}"): "sesion",
     ("PUT", "/api/extracciones/{message_id}/{part_id}"): "sesion",
-    ("GET", "/api/imap/cuentas"): "sesion",
-    ("POST", "/api/imap/probar"): "sesion",
-    ("POST", "/api/imap/cuentas"): "sesion",
-    ("DELETE", "/api/imap/cuentas/{cuenta_id}"): "sesion",
-    ("GET", "/api/imap/cuentas/{cuenta_id}/automatico"): "sesion",
-    ("PUT", "/api/imap/cuentas/{cuenta_id}/automatico"): "sesion",
-    ("POST", "/api/imap/cuentas/{cuenta_id}/revisar"): "sesion",
+    ("POST", "/api/extracciones/{message_id}/{part_id}/comparar"): "sesion",
+    ("POST", "/api/extracciones/{message_id}/{part_id}/reprocesar-version"): "sesion",
+    ("POST", "/api/extracciones/{message_id}/{part_id}/eliminar"): "sesion",
+    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar/vista-previa"): "sesion",
+    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar"): "sesion",
     ("GET", "/api/bandeja"): "sesion",
     ("POST", "/api/documentos/{message_id}/{part_id}/reintentar"): "sesion",
     ("POST", "/api/bandeja/{message_id}/{part_id}/reprocesar"): "sesion",
     ("POST", "/api/bandeja/{message_id}/{part_id}/descartar"): "sesion",
     ("GET", "/api/documentos/{message_id}/{part_id}/eventos"): "sesion",
-    ("GET", "/api/eventos"): "sesion",
     ("GET", "/api/documentos/{message_id}/{part_id}/original"): "sesion",
-    ("GET", "/api/savedata/config"): "sesion",
-    ("PUT", "/api/savedata/config"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/eliminar"): "sesion",
+    ("GET", "/api/eventos"): "sesion",
     ("GET", "/api/envios"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar/vista-previa"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar"): "sesion",
-    ("GET", "/api/configuracion/remitentes"): "sesion",
-    ("PUT", "/api/configuracion/remitentes"): "sesion",
     ("GET", "/api/clasificaciones"): "sesion",
     ("PUT", "/api/clasificaciones/{message_id}"): "sesion",
     ("DELETE", "/api/clasificaciones/{message_id}"): "sesion",
     ("POST", "/api/clasificaciones/migrar"): "sesion",
     ("GET", "/api/automatico/estado"): "sesion",
-    ("PUT", "/api/automatico"): "sesion",
-    ("PUT", "/api/automatico/envio"): "sesion",
     ("POST", "/api/automatico/revisar"): "sesion",
     ("POST", "/api/automatico/avisos/leidos"): "sesion",
-    ("GET", "/api/configuracion/campos"): "sesion",
-    ("PUT", "/api/configuracion/campos"): "sesion",
-    ("POST", "/api/configuracion/campos/sugerir"): "sesion",
-    ("GET", "/api/tipos"): "sesion",
-    ("POST", "/api/tipos"): "sesion",
-    ("PUT", "/api/tipos/{tipo_id}"): "sesion",
-    ("POST", "/api/tipos/{tipo_id}/versiones"): "sesion",
-    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}/version-activa"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/comparar"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/reprocesar-version"): "sesion",
-    ("POST", "/api/tipos/{tipo_id}/estructuras"): "sesion",
-    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}"): "sesion",
-    ("POST", "/api/tipos/{tipo_id}/restaurar-plantilla"): "sesion",
-    ("POST", "/api/tipos/{tipo_id}/sugerencias/{accion}"): "sesion",
-    ("GET", "/api/tipos/documentos"): "sesion",
-    ("POST", "/api/tipos/sugerir"): "sesion",
-    ("POST", "/api/tipos/configurar-documento"): "sesion",
 }
 
 # Estados de sesión a medias y qué rutas ``parcial`` puede usar cada uno.
@@ -221,7 +236,15 @@ def _ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
-def crear_rutas(servicio: Callable[[], ServicioAcceso]) -> APIRouter:
+class AsignarCuentaRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    correo: str = Field(min_length=3, max_length=254)
+    # Sin usuario: la cuenta queda sin asignar (solo la ven los administradores).
+    usuario_id: str | None = Field(default=None, max_length=40)
+
+
+def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[], RepoPropietarios], cuentas: Callable[[], list[dict[str, Any]]]) -> APIRouter:
     rutas = APIRouter()
 
     def estado_para(usuario: dict[str, Any], estado_sesion: str) -> dict[str, Any]:
@@ -263,8 +286,6 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso]) -> APIRouter:
 
     @rutas.get("/api/acceso/config")
     def leer_config() -> dict[str, Any]:
-        if not contexto_usuario.es_admin():
-            raise HTTPException(status_code=403, detail={"code": "solo_admin", "message": "Solo un administrador puede ver el acceso."})
         return servicio().leer_config()
 
     @rutas.put("/api/acceso/config")
@@ -276,10 +297,73 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso]) -> APIRouter:
 
     @rutas.post("/api/usuarios")
     def crear_usuario(payload: UsuarioNuevoRequest) -> dict[str, Any]:
-        if not contexto_usuario.es_admin():
-            raise HTTPException(status_code=403, detail={"code": "solo_admin", "message": "Solo un administrador puede crear usuarios."})
         try:
             return {"usuario": servicio().crear_usuario(payload, contexto_usuario.usuario_actual())}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail={"code": "datos_invalidos", "message": str(error)}) from error
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.get("/api/usuarios")
+    def listar_usuarios() -> dict[str, Any]:
+        return {"usuarios": servicio().listar_usuarios()}
+
+    # Antes de /api/usuarios/{usuario_id}: si no, "cuentas" se tomaría como un id.
+    @rutas.get("/api/usuarios/cuentas")
+    def listar_cuentas() -> dict[str, Any]:
+        """Cuentas de correo conocidas (Gmail e IMAP) y a qué usuario pertenece cada una (sin asignar: solo admins)."""
+        duenos = propietarios().todos()
+        return {"cuentas": [{**cuenta, "usuario_id": duenos.get(str(cuenta["correo"]).lower())} for cuenta in cuentas()]}
+
+    @rutas.put("/api/usuarios/cuentas")
+    def asignar_cuenta(payload: AsignarCuentaRequest) -> dict[str, Any]:
+        correo = payload.correo.strip().lower()
+        if correo not in {str(cuenta["correo"]).lower() for cuenta in cuentas()}:
+            raise HTTPException(status_code=404, detail={"code": "no_existe", "message": "Esa cuenta de correo no está conectada."})
+        destino = None
+        if payload.usuario_id:
+            destino = servicio().usuarios.obtener(payload.usuario_id)
+            if destino is None:
+                raise HTTPException(status_code=404, detail={"code": "no_existe", "message": "No existe ese usuario."})
+        propietarios().asignar(correo, payload.usuario_id)
+        servicio().evento("cuenta_asignada", f"Cuenta {correo} asignada a {destino['usuario'] if destino else 'nadie (solo administradores)'}.",
+                          usuario=contexto_usuario.usuario_actual().get("usuario"), cuenta=correo)
+        return listar_cuentas()
+
+    @rutas.put("/api/usuarios/{usuario_id}")
+    def editar_usuario(usuario_id: str, payload: UsuarioEdicionRequest) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().editar_usuario(usuario_id, payload, contexto_usuario.usuario_actual())}
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.post("/api/usuarios/{usuario_id}/contrasena")
+    def restablecer_contrasena(usuario_id: str, payload: ContrasenaRequest) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().restablecer_contrasena(usuario_id, payload, contexto_usuario.usuario_actual())}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail={"code": "datos_invalidos", "message": str(error)}) from error
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.get("/api/perfil")
+    def ver_perfil() -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().perfil(contexto_usuario.usuario_actual())}
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.put("/api/perfil")
+    def editar_perfil(payload: PerfilRequest) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().editar_perfil(payload, contexto_usuario.usuario_actual())}
+        except ErrorAcceso as error:
+            raise _error(error) from error
+
+    @rutas.post("/api/perfil/contrasena")
+    def cambiar_contrasena(payload: CambioContrasenaRequest) -> dict[str, Any]:
+        try:
+            return {"usuario": servicio().cambiar_contrasena(payload, contexto_usuario.usuario_actual())}
         except ValueError as error:
             raise HTTPException(status_code=422, detail={"code": "datos_invalidos", "message": str(error)}) from error
         except ErrorAcceso as error:

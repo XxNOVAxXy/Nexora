@@ -460,6 +460,45 @@ class UsuariosDb:
             raise UsuarioDuplicado("Ya existe un usuario con ese nombre.") from error
 
 
+class PropietariosDb:
+    """Dueño de cada cuenta: ``cuentas_correo.usuario_id`` del renglón principal de ese correo. El usuario
+    ``sistema`` significa "sin asignar" (solo la ven los administradores)."""
+
+    def __init__(self, sesiones: sessionmaker[Session], cuentas: CuentasDb) -> None:
+        self.sesiones = sesiones
+        self.cuentas = cuentas
+
+    def propietario(self, correo: str) -> str | None:
+        clave = correo.strip().lower()
+        with self.sesiones.begin() as sesion:
+            fila = sesion.execute(select(CuentaCorreo.usuario_id, Usuario.usuario).join(Usuario, CuentaCorreo.usuario_id == Usuario.id)
+                                  .where(func.lower(func.trim(CuentaCorreo.correo)) == clave).order_by(CuentaCorreo.activo.desc(), CuentaCorreo.id)).first()
+        if fila is None or fila[1] == USUARIO_SISTEMA:
+            return None
+        return str(fila[0])
+
+    def asignar(self, correo: str, usuario_id: str | None) -> None:
+        cuenta_id = self.cuentas.id_de(correo)
+        with self.sesiones.begin() as sesion:
+            fila = sesion.get(CuentaCorreo, cuenta_id)
+            assert fila is not None
+            fila.usuario_id = int(usuario_id) if usuario_id and str(usuario_id).isdigit() else CuentasDb._usuario_sistema(sesion)
+            fila.actualizado = ahora_utc()
+
+    def todos(self) -> dict[str, str]:
+        salida: dict[str, str] = {}
+        with self.sesiones.begin() as sesion:
+            for correo, usuario_id, nombre in sesion.execute(select(CuentaCorreo.correo, CuentaCorreo.usuario_id, Usuario.usuario).join(Usuario, CuentaCorreo.usuario_id == Usuario.id)
+                                                             .order_by(CuentaCorreo.activo, CuentaCorreo.id.desc())):
+                # El renglón principal (activo, el de id menor) queda al final y manda.
+                clave = str(correo).strip().lower()
+                if nombre == USUARIO_SISTEMA:
+                    salida.pop(clave, None)
+                else:
+                    salida[clave] = str(usuario_id)
+        return salida
+
+
 def _sesion_desde_fila(fila: Sesion) -> dict[str, Any]:
     return {"token_hash": fila.token_hash, "usuario_id": str(fila.usuario_id), "estado": fila.estado, "creada": a_iso(fila.creada),
             "ultima_actividad": a_iso(fila.ultima_actividad), "ip": fila.ip, "agente": fila.agente}

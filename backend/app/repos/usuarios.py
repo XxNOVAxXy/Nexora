@@ -162,3 +162,42 @@ class SesionesJson(_ArchivoJson):
             if len(restantes) != len(sesiones):
                 self._escribir(restantes)
             return len(sesiones) - len(restantes)
+
+
+# --- Dueño de cada cuenta de correo ------------------------------------------------------------------
+
+class RepoPropietarios(Protocol):
+    def propietario(self, correo: str) -> str | None: ...
+    def asignar(self, correo: str, usuario_id: str | None) -> None: ...
+    def todos(self) -> dict[str, str]: ...
+
+
+class PropietariosJson:
+    """``propietarios.json``: correo → id del usuario. Sin entrada, la cuenta no es de nadie (solo la ven los admins)."""
+
+    def __init__(self, ruta: Path) -> None:
+        self.ruta = ruta
+        self._lock = threading.Lock()
+
+    def _leer(self) -> dict[str, str]:
+        if not self.ruta.exists():
+            return {}
+        datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+        cuentas = datos.get("cuentas") if isinstance(datos, dict) else None
+        return {str(k): str(v) for k, v in (cuentas or {}).items() if v}
+
+    def propietario(self, correo: str) -> str | None:
+        return self._leer().get(correo.strip().lower())
+
+    def asignar(self, correo: str, usuario_id: str | None) -> None:
+        with self._lock:
+            cuentas = self._leer()
+            clave = correo.strip().lower()
+            if usuario_id:
+                cuentas[clave] = str(usuario_id)
+            else:
+                cuentas.pop(clave, None)
+            escribir_atomico(self.ruta, {"schema": 1, "cuentas": cuentas})
+
+    def todos(self) -> dict[str, str]:
+        return self._leer()

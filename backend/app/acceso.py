@@ -132,6 +132,55 @@ def normalizar_correo(valor: str | None) -> str | None:
     return correo
 
 
+class UsuarioEdicionRequest(BaseModel):
+    """Lo que el administrador cambia de un usuario (lo que no venga se queda igual)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    nombre: str | None = Field(default=None, min_length=1, max_length=150)
+    correo: str | None = Field(default=None, max_length=255)
+    rol: Literal["admin", "operador"] | None = None
+    activo: bool | None = None
+
+    @field_validator("nombre")
+    @classmethod
+    def _nombre(cls, valor: str | None) -> str | None:
+        return None if valor is None else (" ".join(valor.split()) or None)
+
+
+class ContrasenaRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+
+
+class PerfilRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    nombre: str = Field(min_length=1, max_length=150)
+    correo: str | None = Field(default=None, max_length=255)
+
+    @field_validator("nombre")
+    @classmethod
+    def _nombre(cls, valor: str) -> str:
+        nombre = " ".join(valor.split())
+        if not nombre:
+            raise ValueError("Escribe tu nombre.")
+        return nombre
+
+    @field_validator("correo")
+    @classmethod
+    def _correo(cls, valor: str | None) -> str | None:
+        return normalizar_correo(valor)
+
+
+class CambioContrasenaRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    actual: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+    nueva: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+
+
 class ConfigAccesoRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -273,6 +322,88 @@ class ServicioAcceso:
             raise ErrorAcceso(str(error), codigo="usuario_duplicado", estado_http=409) from error
         self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({usuario['rol']}).", usuario=actor.get("usuario"), afectado=usuario["usuario"])
         return usuario_publico(usuario)
+
+    def listar_usuarios(self) -> list[dict[str, Any]]:
+        return [usuario_publico(usuario) for usuario in self.usuarios.listar()]
+
+    def _obtener(self, usuario_id: str) -> dict[str, Any]:
+        usuario = self.usuarios.obtener(usuario_id)
+        if usuario is None:
+            raise ErrorAcceso("No existe ese usuario.", codigo="no_existe", estado_http=404)
+        return usuario
+
+    def _otros_admins_activos(self, usuario_id: str) -> int:
+        return sum(1 for u in self.usuarios.listar() if u.get("rol") == "admin" and u.get("activo") and str(u.get("id")) != str(usuario_id))
+
+    def editar_usuario(self, usuario_id: str, solicitud: UsuarioEdicionRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        usuario = self._obtener(usuario_id)
+        cambios: dict[str, Any] = {}
+        if solicitud.nombre is not None:
+            cambios["nombre"] = solicitud.nombre
+        if "correo" in solicitud.model_fields_set:
+            try:
+                cambios["correo"] = normalizar_correo(solicitud.correo)
+            except ValueError as error:
+                raise ErrorAcceso(str(error), codigo="datos_invalidos", estado_http=422) from error
+        if solicitud.rol is not None:
+            cambios["rol"] = solicitud.rol
+        if solicitud.activo is not None:
+            cambios["activo"] = solicitud.activo
+        quita_admin = usuario.get("rol") == "admin" and usuario.get("activo") and (cambios.get("rol", "admin") != "admin" or cambios.get("activo", True) is False)
+        if quita_admin and self._otros_admins_activos(usuario_id) == 0:
+            raise ErrorAcceso("No se puede quitar al último administrador activo: crea o activa otro primero.", codigo="ultimo_admin", estado_http=409)
+        if not cambios:
+            return usuario_publico(usuario)
+        actualizado = self.usuarios.actualizar(usuario_id, {**cambios, "actualizado": iso(self.reloj())}) or usuario
+        if cambios.get("activo") is False and usuario.get("activo"):
+            self.sesiones.borrar_de_usuario(usuario_id)
+            self.evento("usuario_desactivado", f"Usuario {usuario['usuario']} desactivado.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        partes = [f"{clave}={valor}" for clave, valor in cambios.items() if clave in {"rol", "activo"}]
+        sufijo = f" ({', '.join(partes)})" if partes else ""
+        self.evento("usuario_editado", f"Usuario {usuario['usuario']} editado{sufijo}.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        return usuario_publico(actualizado)
+
+    def restablecer_contrasena(self, usuario_id: str, solicitud: ContrasenaRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        """El administrador pone una contraseña nueva: desbloquea al usuario y cierra sus sesiones abiertas."""
+        usuario = self._obtener(usuario_id)
+        validar_contrasena(solicitud.contrasena, usuario["usuario"])
+        actualizado = self.usuarios.actualizar(usuario_id, {"hash_contrasena": hash_contrasena(solicitud.contrasena), "intentos_fallidos": 0, "bloqueado_hasta": None,
+                                                            "actualizado": iso(self.reloj())}) or usuario
+        self.sesiones.borrar_de_usuario(usuario_id)
+        self.evento("contrasena_restablecida", f"Contraseña de {usuario['usuario']} restablecida por un administrador.", usuario=actor.get("usuario"),
+                    afectado=usuario["usuario"])
+        return usuario_publico(actualizado)
+
+    # --- Mi perfil -----------------------------------------------------------------------------
+
+    def _propio(self, actor: dict[str, Any]) -> dict[str, Any]:
+        if actor.get("sistema") or actor.get("id") is None:
+            raise ErrorAcceso("Con el login apagado no hay perfil: enciéndelo en Configuración → Acceso.", codigo="sin_perfil", estado_http=409)
+        return self._obtener(str(actor["id"]))
+
+    def perfil(self, actor: dict[str, Any]) -> dict[str, Any]:
+        return usuario_publico(self._propio(actor))
+
+    def editar_perfil(self, solicitud: PerfilRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        usuario = self._propio(actor)
+        actualizado = self.usuarios.actualizar(usuario["id"], {"nombre": solicitud.nombre, "correo": solicitud.correo, "actualizado": iso(self.reloj())}) or usuario
+        self.evento("perfil_editado", "Perfil actualizado (nombre o correo).", usuario=usuario["usuario"])
+        return usuario_publico(actualizado)
+
+    def cambiar_contrasena(self, solicitud: CambioContrasenaRequest, actor: dict[str, Any]) -> dict[str, Any]:
+        """Pide la contraseña actual (un error cuenta como intento fallido) y cierra las demás sesiones del usuario."""
+        usuario = self._propio(actor)
+        if not verificar_contrasena(usuario.get("hash_contrasena") or "", solicitud.actual):
+            self.registrar_fallo(usuario, motivo="cambio_contrasena")
+            raise ErrorAcceso("La contraseña actual no es correcta.", codigo="contrasena_actual", estado_http=422)
+        validar_contrasena(solicitud.nueva, usuario["usuario"])
+        if solicitud.nueva == solicitud.actual:
+            raise ErrorAcceso("La contraseña nueva debe ser distinta de la actual.", codigo="misma_contrasena", estado_http=422)
+        actualizado = self.usuarios.actualizar(usuario["id"], {"hash_contrasena": hash_contrasena(solicitud.nueva), "intentos_fallidos": 0,
+                                                               "actualizado": iso(self.reloj())}) or usuario
+        self.sesiones.borrar_de_usuario(usuario["id"], excepto=actor.get("token_hash"))
+        self.evento("contrasena_cambiada", "El usuario cambió su contraseña.", usuario=usuario["usuario"])
+        return usuario_publico(actualizado)
 
     # --- Inicio y cierre de sesión -------------------------------------------------------------
 

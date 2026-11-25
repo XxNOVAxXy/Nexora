@@ -55,6 +55,8 @@ export type GmailStatus = {
   email?: string | null
   /** Hash de la cuenta conectada; separa datos locales y guardados entre cuentas. */
   cuentaId?: string | null
+  /** Con el login encendido: la cuenta de Gmail existe pero no está asignada a este usuario. */
+  sinAcceso?: boolean
   messagesTotal?: number
   threadsTotal?: number
   error?: string
