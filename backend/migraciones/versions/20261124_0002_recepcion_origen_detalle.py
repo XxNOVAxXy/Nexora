@@ -30,9 +30,17 @@ def upgrade() -> None:
     op.add_column("eventos", sa.Column("origen", sa.String(15), nullable=True))
     op.add_column("eventos", sa.Column("detalle", sa.JSON(), nullable=True))
 
-    # Datos: datos["recepcion"] → recepcion. Con --sql (vista previa sin conexión) no hay datos que leer.
+    # Datos: datos["recepcion"] → recepcion. Con --sql (scripts para el DBA) no hay datos que leer: en MySQL se
+    # hace lo mismo con un UPDATE (las asignaciones van en orden: primero se copia, luego se quita de datos).
     if context.is_offline_mode():
-        op.execute("-- (al aplicarla de verdad, mueve datos.recepcion a la columna recepcion)")
+        if op.get_context().dialect.name in {"mysql", "mariadb"}:
+            op.execute(
+                "UPDATE documentos SET "
+                "recepcion = CASE WHEN JSON_TYPE(JSON_EXTRACT(datos, '$.recepcion')) = 'NULL' THEN NULL ELSE JSON_EXTRACT(datos, '$.recepcion') END, "
+                "datos = CASE WHEN JSON_LENGTH(datos) = 1 THEN NULL ELSE JSON_REMOVE(datos, '$.recepcion') END "
+                "WHERE JSON_TYPE(datos) = 'OBJECT' AND JSON_CONTAINS_PATH(datos, 'one', '$.recepcion')")
+        else:
+            op.execute("-- (al aplicarla de verdad, mueve datos.recepcion a la columna recepcion)")
         return
     bind = op.get_bind()
     for id_, datos in bind.execute(sa.select(documentos.c.id, documentos.c.datos).where(documentos.c.datos.is_not(None))).all():

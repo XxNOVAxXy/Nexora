@@ -1,18 +1,125 @@
-# Base de datos de Nexora (Fase 2)
+# Base de datos de Nexora (MySQL)
 
-El esquema es `nexora_esquema_mysql.sql`, sin cambios. Las tablas ya existen en tu MySQL: nada de esto las recrea ni las borra.
+Todas las tablas de Nexora llevan el prefijo `nexora_` para distinguirse de las del cliente (su base tiene unas 400 tablas propias):
+`nexora_usuarios`, `nexora_cuentas_correo`, `nexora_documentos`, `nexora_envios`, `nexora_eventos`, `nexora_sesiones` y la tabla de versiones `nexora_alembic_version`.
+El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defecto `nexora_`). Los nombres de índices y llaves no llevan prefijo.
 
-## 1. Dependencias
+## Qué hay en esta carpeta
+
+| Archivo | Para qué |
+|---|---|
+| `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
+| `actualizaciones/0001_baseline.sql` … `0004_prefijo_tablas.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+
+> **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
+> 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
+> 2. su script: `python scripts/generar_sql_bd.py` (crea `actualizaciones/NNNN_<nombre>.sql`);
+> 3. `instalacion_completa.sql` actualizado a mano: tablas/columnas con su comentario, y el `INSERT` y el encabezado con la versión nueva.
+>
+> `backend/tests/test_db_esquema.py` falla si los modelos y `instalacion_completa.sql` no coinciden, si falta un comentario, si la instalación no queda marcada con la última migración o si algún script de `actualizaciones/` no está al día.
+
+## A. Instalar desde cero (DBA del cliente, sin Python)
+
+Se corre **dentro de la base del cliente**: no crea ni cambia la base, ni toca ninguna de sus tablas.
+
+1. Revisa que no exista nada de Nexora (debe salir vacío):
+   ```sql
+   SHOW TABLES LIKE 'nexora\_%';
+   ```
+2. Instala:
+   ```powershell
+   mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < docs\db\instalacion_completa.sql
+   ```
+   Si ya existiera alguna tabla `nexora_*`, el script se detiene en ese punto (no sobrescribe nada).
+3. Da permisos al usuario de la aplicación solo sobre las tablas de Nexora (ejemplo):
+   ```sql
+   GRANT SELECT, INSERT, UPDATE, DELETE ON <base>.nexora_usuarios TO 'nexora_app'@'localhost';
+   -- … lo mismo para nexora_cuentas_correo, nexora_documentos, nexora_envios, nexora_eventos, nexora_sesiones
+   GRANT SELECT ON <base>.nexora_alembic_version TO 'nexora_app'@'localhost';
+   ```
+4. Verifica la versión (sección C).
+
+Collation: `utf8mb4_unicode_ci`, que existe en MySQL 5.7 y 8.x y en MariaDB.
+
+## B. Actualizar una base que ya tiene Nexora
+
+Primero **respalda** (`mysqldump -u <usuario> -p --single-transaction <base> nexora_usuarios … > respaldo.sql`, o la base completa) y mira la versión instalada (sección C).
+
+### B1. Sin Python (DBA): scripts de `actualizaciones/`
+
+Corre **en orden** los scripts posteriores a la versión instalada, uno por uno. Ejemplo, de la `0003_login` a la `0004_prefijo_tablas`:
+
+```powershell
+mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < docs\db\actualizaciones\0004_prefijo_tablas.sql
+```
+
+Después de cada uno, la tabla de versiones debe decir la versión del script. Si un script falla, no sigas con el siguiente.
+
+### B2. Con Python (desde la carpeta del proyecto)
+
+```powershell
+.\.venv\Scripts\alembic -c backend\alembic.ini current        # versión instalada
+.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head    # aplica las pendientes
+.\.venv\Scripts\alembic -c backend\alembic.ini check           # compara los modelos con la base
+```
+
+Para ver el SQL sin conectarse ni aplicar nada: `alembic -c backend\alembic.ini upgrade 0003_login:0004_prefijo_tablas --sql -x url=mysql+pymysql://`.
+
+### Bases anteriores a la 0004 (la tabla de versiones aún se llama `alembic_version`)
+
+Hasta la 0003, la tabla de versiones se llamaba `alembic_version` (sin prefijo). Alembic la lee **antes** de correr cualquier migración, así que la 0004 no puede renombrarla: se hace una vez a mano. Revisa primero que sea la de Nexora (debe decir `0003_login`; si dice otra cosa, es de otro sistema y no se toca):
+
+```sql
+SELECT version_num FROM alembic_version;                  -- 0003_login
+RENAME TABLE alembic_version TO nexora_alembic_version;
+```
+
+Si se te olvida, `alembic upgrade head` se detiene sin tocar nada y te dice este mismo paso. Una `alembic_version` de otro sistema en la misma base nunca se mira ni se cambia.
+
+La 0004 solo renombra (`RENAME TABLE` de las 6 tablas en una sola instrucción: se renombran todas o ninguna). No copia ni borra datos; los índices, los `AUTO_INCREMENT` y las llaves foráneas se conservan. Si ya existiera una tabla con el nombre nuevo, se detiene sin renombrar nada.
+
+Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los nombres originales (la tabla de versiones sigue llamándose `nexora_alembic_version`; si vuelves a una versión de Nexora anterior a la 0004, renómbrala también a `alembic_version`).
+
+## C. Verificar la versión instalada
+
+```sql
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0004_prefijo_tablas
+SHOW TABLES LIKE 'nexora\_%';                             -- las 6 tablas + nexora_alembic_version
+```
+
+O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_alembic`, los registros por tabla y si falta alguna.
+
+| Versión | Qué agregó |
+|---|---|
+| `0001_baseline` | Las 5 tablas iniciales (usuarios, cuentas_correo, documentos, envios, eventos). |
+| `0002_recepcion_origen_detalle` | `documentos.recepcion`, `eventos.origen`, `eventos.detalle`. |
+| `0003_login` | Bloqueo y doble factor en `usuarios`; la tabla `sesiones`. |
+| `0004_prefijo_tablas` | El prefijo `nexora_` en todas las tablas (y en la de versiones). |
+
+## D. Cambiar el prefijo (cuando haya nombre final del producto)
+
+1. `NEXORA_PREFIJO_TABLAS=<nuevo>_` en el `.env` (solo minúsculas, números y `_`).
+2. `python scripts/generar_sql_bd.py`: vuelve a escribir los scripts y cambia el prefijo de `instalacion_completa.sql`.
+3. En una base que **ya** tiene las tablas, renómbralas una vez (además de la tabla de versiones):
+   ```sql
+   RENAME TABLE nexora_usuarios TO <nuevo>_usuarios, nexora_cuentas_correo TO <nuevo>_cuentas_correo,
+                nexora_documentos TO <nuevo>_documentos, nexora_envios TO <nuevo>_envios,
+                nexora_eventos TO <nuevo>_eventos, nexora_sesiones TO <nuevo>_sesiones,
+                nexora_alembic_version TO <nuevo>_alembic_version;
+   ```
+
+## Desarrollo: configuración local
 
 ```powershell
 .\.venv\Scripts\python -m pip install -r backend\requirements-dev.txt
 ```
 
-## 2. Variables en `.env` (ver `.env.example`)
+Variables en `.env` (ver `.env.example`):
 
 ```
 NEXORA_ALMACEN=json          # json (por defecto) | db
 DATABASE_URL=mysql+pymysql://nexora_app:<contraseña>@localhost:3306/nexora?charset=utf8mb4
+NEXORA_PREFIJO_TABLAS=nexora_
 NEXORA_LLAVE_CIFRADO=<llave Fernet>
 ```
 
@@ -22,43 +129,7 @@ Genera la llave **una sola vez** y guárdala fuera del repo. Si se pierde, las c
 .\.venv\Scripts\python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-## 3. Marcar la base con Alembic (sin tocar las tablas)
-
-```powershell
-.\.venv\Scripts\alembic -c backend\alembic.ini stamp head     # crea solo la tabla alembic_version
-.\.venv\Scripts\alembic -c backend\alembic.ini current        # 0001_baseline (head)
-.\.venv\Scripts\alembic -c backend\alembic.ini check          # compara los modelos con tu base
-```
-
-La baseline (`0001`) solo se marca con `stamp`. Si alguien la ejecuta sobre una base que ya tiene las tablas, se detiene sin tocar nada, y su `downgrade` nunca borra tablas. Las migraciones siguientes (`0002`…) sí se aplican con `upgrade head`.
-
-## 3b. Aplicar las migraciones nuevas (0002: `documentos.recepcion`, `eventos.origen`, `eventos.detalle`)
-
-```powershell
-.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head     # solo agrega columnas; no toca las existentes
-```
-
-## 3c. Login (0003: columnas de bloqueo y doble factor en `usuarios` y la tabla `sesiones`)
-
-```powershell
-.\.venv\Scripts\alembic -c backend\alembic.ini upgrade head     # agrega columnas con DEFAULT o NULL y la tabla sesiones
-```
-
-Por qué: `usuarios` no tenía dónde contar los intentos fallidos (bloqueo de 15 minutos tras 5), ni dónde guardar el doble factor (secreto TOTP cifrado con `NEXORA_LLAVE_CIFRADO`, último código usado y códigos de respaldo). Las sesiones van en su propia tabla: la cookie solo lleva un token aleatorio y la tabla guarda su sha256, el usuario y la última actividad. El `downgrade` a la 0002 quita solo esto (y todos vuelven a iniciar sesión).
-
-## 3d. Prefijo de tablas (0004: `usuarios` → `nexora_usuarios`, etc.)
-
-```sql
-RENAME TABLE alembic_version TO nexora_alembic_version;   -- una sola vez: la tabla de versiones también lleva prefijo
-```
-
-```powershell
-.\.venv\Scriptslembic -c backendlembic.ini upgrade head     # RENAME TABLE de las 6 tablas: no copia ni borra datos
-```
-
-El prefijo sale de `NEXORA_PREFIJO_TABLAS` (por defecto `nexora_`). El `downgrade` a la 0003 regresa los nombres originales.
-
-## 4. Importar lo que hay en JSON
+### Importar lo que hay en JSON
 
 ```powershell
 .\.venv\Scripts\python scripts\importar_json_a_db.py --simular   # muestra qué haría y lo deshace
@@ -66,21 +137,22 @@ El prefijo sale de `NEXORA_PREFIJO_TABLAS` (por defecto `nexora_`). El `downgrad
 .\.venv\Scripts\python scripts\importar_json_a_db.py             # otra vez: no duplica
 ```
 
-## 5. Encender el modo db
+Si faltan las tablas con prefijo (no se aplicó la 0004), el importador lo dice y no escribe nada.
 
-Pon `NEXORA_ALMACEN=db` en el `.env`, reinicia el backend y abre `http://localhost:8000/api/salud/db`.
+### Encender el modo db
 
-Para volver a JSON, pon `NEXORA_ALMACEN=json`: los archivos de `backend/data` siguen ahí.
+Pon `NEXORA_ALMACEN=db` en el `.env`, reinicia el backend y abre `http://localhost:8000/api/salud/db`. Para volver a JSON, pon `NEXORA_ALMACEN=json`: los archivos de `backend/data` siguen ahí.
 
 ## Qué va en cada tabla
 
 | Tabla | Qué se guarda |
 |---|---|
-| `usuarios` | El usuario `sistema` (inactivo, contraseña aleatoria: nunca inicia sesión; dueño de las cuentas sin asignar) y los usuarios del login (contraseña con argon2). |
-| `sesiones` | Una por sesión abierta: sha256 del token de la cookie, usuario, estado y última actividad (vence por inactividad). |
-| `cuentas_correo` | Una por correo. `credencial_cifrada` lleva el token de Gmail cifrado con Fernet. El importador la deja vacía, aunque cifrada. |
-| `documentos` | Un renglón por adjunto (cuenta + message_id + part_id). La recepción (`attachment_id`, `mime`, `diagnostico`, `bandeja`) va en la columna `recepcion`; `datos` queda para la extracción. |
-| `envios` | Un renglón por intento (`intento` = 1, 2, 3…). El detalle completo sigue en el JSON de la extracción. |
-| `eventos` | Bitácora por etapa. `resultado` (ok, aviso o error) se deduce del código; `origen` y `detalle` en sus columnas. |
+| `nexora_usuarios` | El usuario `sistema` (inactivo, contraseña aleatoria: nunca inicia sesión; dueño de las cuentas sin asignar) y los usuarios del login (contraseña con argon2; bloqueo tras 5 intentos; doble factor opcional). |
+| `nexora_sesiones` | Una por sesión abierta: sha256 del token de la cookie, usuario, estado y última actividad (vence por inactividad). |
+| `nexora_cuentas_correo` | Una por correo. `credencial_cifrada` lleva el token de Gmail o la contraseña IMAP, cifrados con Fernet. |
+| `nexora_documentos` | Un renglón por adjunto (cuenta + message_id + part_id). La recepción va en `recepcion`; `datos` queda para la extracción. |
+| `nexora_envios` | Un renglón por intento de envío a SaveData (`intento` = 1, 2, 3…). |
+| `nexora_eventos` | Bitácora por etapa: `resultado` (ok, aviso o error), `origen` y `detalle`. |
+| `nexora_alembic_version` | La versión instalada de la estructura. |
 
 Las fechas se guardan en UTC: la conexión fija `time_zone = '+00:00'`. La interfaz las muestra en hora de México.
