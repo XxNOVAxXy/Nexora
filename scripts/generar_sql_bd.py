@@ -43,6 +43,9 @@ AVISOS: dict[str, list[str]] = {
         f"    SELECT version_num FROM {VERSIONES_BASE};",
         f"    RENAME TABLE {VERSIONES_BASE} TO {TABLA_VERSIONES};",
         "El RENAME TABLE de abajo es uno solo: se renombran las 6 tablas o ninguna. No copia ni borra datos.",
+        "Lo que sigue (RENAME INDEX; DROP/ADD de cada llave foránea) no es atómico: si algo falla a la mitad, no lo",
+        "vuelvas a correr completo; restaura el respaldo o termina a mano los pasos que faltaron.",
+        "Requiere MySQL 5.7+ / MariaDB 10.5.2+ (RENAME INDEX).",
     ],
 }
 
@@ -123,7 +126,8 @@ def con_prefijo(texto: str, prefijo: str) -> str:
     actual = re.search(r"^-- Prefijo de tablas: (\S+)$", texto, flags=re.M)
     if actual is None or actual[1] == prefijo:
         return texto
-    nombres = "|".join(re.escape(nombre) for nombre in (*NOMBRES_BASE, VERSIONES_BASE))
+    # Tablas, tabla de versiones, índices (ix_), restricciones únicas (uq_) y llaves foráneas (fk_).
+    nombres = "|".join([*(re.escape(nombre) for nombre in (*NOMBRES_BASE, f"{VERSIONES_BASE}_pkc", VERSIONES_BASE)), r"(?:ix|uq|fk)_\w+"])
     texto = re.sub(rf"\b{re.escape(actual[1])}({nombres})\b", lambda m: prefijo + m[1], texto)
     return texto.replace(f"-- Prefijo de tablas: {actual[1]}", f"-- Prefijo de tablas: {prefijo}", 1)
 

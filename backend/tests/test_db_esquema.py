@@ -20,7 +20,7 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 
-from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, TABLA_VERSIONES, Base, crear_motor
+from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, PREFIJO_TABLAS, TABLA_VERSIONES, Base, crear_motor
 from scripts import generar_sql_bd
 
 RAIZ = Path(__file__).resolve().parents[2]
@@ -110,7 +110,21 @@ class InstalacionCompleta(unittest.TestCase):
     def test_cambiar_el_prefijo_de_la_instalacion(self) -> None:
         otro = leer_esquema(generar_sql_bd.con_prefijo(self.texto, "acme_"))
         self.assertEqual(sorted(otro), sorted([f"acme_{nombre}" for nombre in NOMBRES_BASE] + ["acme_alembic_version"]))
-        self.assertEqual(otro["acme_envios"]["foraneas"]["fk_envios_documento"], ("documento_id", "acme_documentos.id"))
+        self.assertEqual(otro["acme_envios"]["foraneas"], {"acme_fk_envios_documento": ("documento_id", "acme_documentos.id"),
+                                                           "acme_fk_envios_usuario": ("usuario_id", "acme_usuarios.id")})
+        self.assertEqual(sorted(otro["acme_envios"]["indices"]), ["acme_ix_envios_documento", "acme_ix_envios_estado"])
+        self.assertEqual(list(otro["acme_usuarios"]["unicas"]), ["acme_uq_usuarios_usuario"])
+        self.assertNotIn("nexora_", generar_sql_bd.con_prefijo(self.texto, "acme_").lower().replace("nexora_llave", ""))
+
+    def test_indices_unicas_y_llaves_con_prefijo(self) -> None:
+        for nombre, tabla in self.esquema.items():
+            if nombre == TABLA_VERSIONES:
+                continue
+            with self.subTest(tabla=nombre):
+                self.assertEqual([n for n in tabla["indices"] if not n.startswith(f"{PREFIJO_TABLAS}ix_")], [])
+                self.assertEqual([n for n in tabla["unicas"] if not n.startswith(f"{PREFIJO_TABLAS}uq_")], [])
+                self.assertEqual([n for n in tabla["foraneas"] if not n.startswith(f"{PREFIJO_TABLAS}fk_")], [])
+                self.assertTrue(tabla["indices"] or tabla["unicas"] or tabla["foraneas"])
 
 
 class ModelosIgualAlEsquema(unittest.TestCase):

@@ -43,15 +43,23 @@ class Prefijo(unittest.TestCase):
         self.assertEqual(NOMBRES_TABLAS, ("nexora_usuarios", "nexora_cuentas_correo", "nexora_documentos", "nexora_envios", "nexora_eventos", "nexora_sesiones"))
         self.assertEqual(TABLA_VERSIONES, "nexora_alembic_version")
 
-    def test_todos_los_modelos_y_llaves_usan_el_prefijo(self) -> None:
+    def test_todos_los_modelos_llaves_indices_y_unicas_usan_el_prefijo(self) -> None:
         self.assertEqual(sorted(Base.metadata.tables), sorted(NOMBRES_TABLAS))
         for modelo in Base.metadata.tables.values():
             for llave in modelo.foreign_keys:
                 with self.subTest(llave=llave.constraint.name):
                     self.assertTrue(llave.column.table.name.startswith(PREFIJO_TABLAS))
+                    self.assertRegex(llave.constraint.name, rf"^{PREFIJO_TABLAS}fk_")
+            for indice in modelo.indexes:
+                self.assertRegex(indice.name, rf"^{PREFIJO_TABLAS}ix_")
+            for unica in (r for r in modelo.constraints if isinstance(r, sa.UniqueConstraint)):
+                self.assertRegex(unica.name, rf"^{PREFIJO_TABLAS}uq_")
+            # Ningún nombre pasa de 64 caracteres (límite de MySQL).
+            nombres = [modelo.name, *(i.name for i in modelo.indexes), *(r.name for r in modelo.constraints if r.name)]
+            self.assertLessEqual(max(map(len, nombres)), 64)
 
     def test_prefijos_invalidos(self) -> None:
-        for prefijo in ("Nexora_", "1x_", "nexora-", "nexora ", "x" * 41, "nexora_;drop"):
+        for prefijo in ("Nexora_", "1x_", "nexora-", "nexora ", "x" * 31, "nexora_;drop"):
             with self.subTest(prefijo=prefijo), self.assertRaises(ValueError):
                 validar_prefijo(prefijo)
         self.assertEqual(validar_prefijo("acme_"), "acme_")
@@ -90,10 +98,25 @@ class Migracion0004(unittest.TestCase):
                 with self.subTest(tabla=nombre):
                     self.assertEqual(conexion.execute(sa.text(f"SELECT COUNT(*) FROM {nombre}")).scalar(), 1)
             inspector = sa.inspect(conexion)
-            self.assertEqual({i["name"] for i in inspector.get_indexes("nexora_documentos")}, {"ix_documentos_estado", "ix_documentos_sha256", "ix_documentos_tipo"})
+            self.assertEqual({i["name"] for i in inspector.get_indexes("nexora_documentos") if not i.get("unique")},
+                             {"nexora_ix_documentos_estado", "nexora_ix_documentos_sha256", "nexora_ix_documentos_tipo"})
             self.assertEqual({(f["name"], f["referred_table"]) for f in inspector.get_foreign_keys("nexora_eventos")},
-                             {("fk_eventos_documento", "nexora_documentos"), ("fk_eventos_cuenta", "nexora_cuentas_correo"), ("fk_eventos_usuario", "nexora_usuarios")})
-            self.assertEqual({f["referred_table"] for f in inspector.get_foreign_keys("nexora_sesiones")}, {"nexora_usuarios"})
+                             {("nexora_fk_eventos_documento", "nexora_documentos"), ("nexora_fk_eventos_cuenta", "nexora_cuentas_correo"),
+                              ("nexora_fk_eventos_usuario", "nexora_usuarios")})
+            self.assertEqual({(u["name"], tuple(u["column_names"])) for u in inspector.get_unique_constraints("nexora_documentos")},
+                             {("nexora_uq_documentos_adjunto", ("cuenta_id", "message_id", "part_id"))})
+            self.assertEqual({(f["name"], f["referred_table"]) for f in inspector.get_foreign_keys("nexora_sesiones")}, {("nexora_fk_sesiones_usuario", "nexora_usuarios")})
+            # Ningún índice, única ni llave conserva el nombre sin prefijo.
+            for nombre in NOMBRES_TABLAS:
+                objetos = [*(i["name"] for i in inspector.get_indexes(nombre)), *(u["name"] for u in inspector.get_unique_constraints(nombre)),
+                           *(f["name"] for f in inspector.get_foreign_keys(nombre))]
+                with self.subTest(tabla=nombre):
+                    self.assertTrue(objetos)
+                    self.assertEqual([o for o in objetos if not o.startswith(PREFIJO_TABLAS)], [])
+            # Los id siguen siendo autoincrementales y los datos y defaults se conservan.
+            conexion.execute(sa.text("INSERT INTO nexora_usuarios (usuario, nombre, hash_contrasena) VALUES ('ana', 'Ana', 'x')"))
+            self.assertEqual(conexion.execute(sa.text("SELECT id, rol, activo FROM nexora_usuarios WHERE usuario = 'ana'")).one(), (2, "operador", 1))
+            conexion.rollback()
         # Las llaves siguen funcionando: un envío a un documento que no existe se rechaza; uno real se acepta.
         with self.motor.begin() as conexion:
             conexion.execute(sa.insert(Envio).values(documento_id=7, origen="manual", estado="enviado"))
@@ -110,7 +133,11 @@ class Migracion0004(unittest.TestCase):
         with self.motor.connect() as conexion:
             self.assertEqual(tablas(conexion), {*NOMBRES_BASE, TABLA_VERSIONES})
             self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM documentos")).scalar(), 1)
-            self.assertEqual({f["referred_table"] for f in sa.inspect(conexion).get_foreign_keys("envios")}, {"documentos", "usuarios"})
+            inspector = sa.inspect(conexion)
+            self.assertEqual({(f["name"], f["referred_table"]) for f in inspector.get_foreign_keys("envios")},
+                             {("fk_envios_documento", "documentos"), ("fk_envios_usuario", "usuarios")})
+            self.assertEqual({i["name"] for i in inspector.get_indexes("envios")}, {"ix_envios_documento", "ix_envios_estado"})
+            self.assertEqual({u["name"] for u in inspector.get_unique_constraints("usuarios")}, {"uq_usuarios_usuario"})
             self.assertEqual(conexion.execute(sa.text(f"SELECT version_num FROM {TABLA_VERSIONES}")).scalar(), ANTES)
 
     def test_si_ya_existe_una_tabla_con_el_nombre_nuevo_no_renombra_nada(self) -> None:
@@ -166,9 +193,21 @@ class SqlMysql(unittest.TestCase):
         command.upgrade(configuracion(salida=salida), rango, sql=True)
         return salida.getvalue()
 
-    def test_0004_es_un_solo_rename_table_atomico(self) -> None:
+    def test_0004_renombra_tablas_indices_unicas_y_llaves(self) -> None:
         sql = self.generar(f"{ANTES}:{HEAD}")
         self.assertIn("RENAME TABLE " + ", ".join(f"`{n}` TO `{tabla(n)}`" for n in NOMBRES_BASE), sql)
+        self.assertIn("ALTER TABLE `nexora_documentos` RENAME INDEX `uq_documentos_adjunto` TO `nexora_uq_documentos_adjunto`, "
+                      "RENAME INDEX `ix_documentos_estado` TO `nexora_ix_documentos_estado`", sql)
+        self.assertIn("ALTER TABLE `nexora_envios` DROP FOREIGN KEY `fk_envios_usuario`", sql)
+        self.assertIn("ALTER TABLE `nexora_envios` ADD CONSTRAINT `nexora_fk_envios_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios` (`id`)", sql)
+        # El índice implícito de la llave (si MySQL lo creó) se renombra solo si existe.
+        self.assertIn("AND table_name = 'nexora_envios' AND index_name = 'fk_envios_usuario'", sql)
+        self.assertIn("RENAME INDEX `fk_envios_usuario` TO `nexora_fk_envios_usuario`", sql)
+        modelos = {r.name for t in Base.metadata.tables.values() for r in (*t.indexes, *t.constraints) if r.name}
+        for nombre in modelos:
+            with self.subTest(nombre=nombre):
+                self.assertIn(f"`{nombre}`", sql)
+        self.assertEqual(sql.count("DROP FOREIGN KEY"), 8)
         self.assertIn(f"UPDATE {TABLA_VERSIONES} SET version_num='{HEAD}'", sql)
 
     def test_desde_cero_crea_la_tabla_de_versiones_con_prefijo(self) -> None:

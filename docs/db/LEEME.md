@@ -2,7 +2,7 @@
 
 Todas las tablas de Nexora llevan el prefijo `nexora_` para distinguirse de las del cliente (su base tiene unas 400 tablas propias):
 `nexora_usuarios`, `nexora_cuentas_correo`, `nexora_documentos`, `nexora_envios`, `nexora_eventos`, `nexora_sesiones` y la tabla de versiones `nexora_alembic_version`.
-El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defecto `nexora_`). Los nombres de índices y llaves no llevan prefijo.
+El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defecto `nexora_`). También llevan el prefijo los índices, las restricciones únicas y las llaves foráneas (`nexora_ix_…`, `nexora_uq_…`, `nexora_fk_…`): en MySQL el nombre de una llave foránea es único en toda la base, así que no puede chocar con las del cliente.
 
 ## Qué hay en esta carpeta
 
@@ -76,7 +76,13 @@ RENAME TABLE alembic_version TO nexora_alembic_version;
 
 Si se te olvida, `alembic upgrade head` se detiene sin tocar nada y te dice este mismo paso. Una `alembic_version` de otro sistema en la misma base nunca se mira ni se cambia.
 
-La 0004 solo renombra (`RENAME TABLE` de las 6 tablas en una sola instrucción: se renombran todas o ninguna). No copia ni borra datos; los índices, los `AUTO_INCREMENT` y las llaves foráneas se conservan. Si ya existiera una tabla con el nombre nuevo, se detiene sin renombrar nada.
+La 0004 no copia ni borra datos (requiere MySQL 5.7+ o MariaDB 10.5.2+):
+
+1. `RENAME TABLE` de las 6 tablas en una sola instrucción (se renombran todas o ninguna);
+2. `RENAME INDEX` de los índices `ix_` y de las restricciones únicas `uq_` (en MySQL son índices);
+3. cada llave foránea se quita (`DROP FOREIGN KEY`) y se vuelve a crear igual con el nombre `nexora_fk_…` (MySQL no permite renombrarlas). Si MySQL le había creado un índice implícito con el nombre de la llave, también se renombra.
+
+Si ya existiera una tabla con el nombre nuevo, se detiene antes de tocar nada. Los pasos 2 y 3 **no son atómicos** (MySQL no deshace cambios de estructura): si algo falla a la mitad, restaura el respaldo en vez de volver a correrla.
 
 Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los nombres originales (la tabla de versiones sigue llamándose `nexora_alembic_version`; si vuelves a una versión de Nexora anterior a la 0004, renómbrala también a `alembic_version`).
 
@@ -100,13 +106,9 @@ O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_a
 
 1. `NEXORA_PREFIJO_TABLAS=<nuevo>_` en el `.env` (solo minúsculas, números y `_`).
 2. `python scripts/generar_sql_bd.py`: vuelve a escribir los scripts y cambia el prefijo de `instalacion_completa.sql`.
-3. En una base que **ya** tiene las tablas, renómbralas una vez (además de la tabla de versiones):
-   ```sql
-   RENAME TABLE nexora_usuarios TO <nuevo>_usuarios, nexora_cuentas_correo TO <nuevo>_cuentas_correo,
-                nexora_documentos TO <nuevo>_documentos, nexora_envios TO <nuevo>_envios,
-                nexora_eventos TO <nuevo>_eventos, nexora_sesiones TO <nuevo>_sesiones,
-                nexora_alembic_version TO <nuevo>_alembic_version;
-   ```
+3. Mientras ninguna base tenga Nexora instalado, con eso basta. En una base que **ya** lo tiene hay que renombrar
+   tablas, índices, únicas y llaves foráneas: eso es una migración nueva (como la 0004: `RENAME TABLE`, `RENAME INDEX`
+   y quitar/volver a crear cada llave) con su script, no un paso a mano.
 
 ## Desarrollo: configuración local
 

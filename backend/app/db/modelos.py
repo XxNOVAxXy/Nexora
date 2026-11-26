@@ -1,7 +1,8 @@
 """Modelos de las 6 tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
 
 Todas las tablas llevan el prefijo de ``NEXORA_PREFIJO_TABLAS`` (por defecto ``nexora_``: ``nexora_usuarios``...),
-que sale de ``prefijo.py``; aquí solo se usa ``tabla("usuarios")``. Los nombres de índices y llaves no llevan prefijo.
+que sale de ``prefijo.py``; aquí solo se usa ``tabla("usuarios")``. Índices, restricciones únicas y llaves
+foráneas también: ``nombre("fk_envios_usuario")`` → ``nexora_fk_envios_usuario``.
 
 Solo tipos genéricos de SQLAlchemy, para que el mismo modelo sirva en MySQL y en PostgreSQL:
 BIGINT → BigInteger (en SQLite de pruebas, Integer para que el id sea autoincremental), VARCHAR(n) → String(n),
@@ -40,7 +41,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from .prefijo import NOMBRES_TABLAS, tabla
+from .prefijo import NOMBRES_TABLAS, nombre, tabla
 
 # BIGINT AUTO_INCREMENT (PG: BIGSERIAL). SQLite solo autoincrementa INTEGER PRIMARY KEY.
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
@@ -55,7 +56,7 @@ class Base(DeclarativeBase):
 
 class Usuario(Base):
     __tablename__ = tabla("usuarios")
-    __table_args__ = (UniqueConstraint("usuario", name="uq_usuarios_usuario"),)
+    __table_args__ = (UniqueConstraint("usuario", name=nombre("uq_usuarios_usuario")),)
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     usuario: Mapped[str] = mapped_column(String(80), nullable=False)
@@ -80,10 +81,10 @@ class Usuario(Base):
 
 class CuentaCorreo(Base):
     __tablename__ = tabla("cuentas_correo")
-    __table_args__ = (UniqueConstraint("usuario_id", "correo", name="uq_cuentas_usuario_correo"),)
+    __table_args__ = (UniqueConstraint("usuario_id", "correo", name=nombre("uq_cuentas_usuario_correo")),)
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_cuentas_usuario"), nullable=False)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_cuentas_usuario")), nullable=False)
     proveedor: Mapped[str] = mapped_column(String(10), nullable=False)
     correo: Mapped[str] = mapped_column(String(255), nullable=False)
     servidor_imap: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -99,14 +100,14 @@ class CuentaCorreo(Base):
 class Documento(Base):
     __tablename__ = tabla("documentos")
     __table_args__ = (
-        UniqueConstraint("cuenta_id", "message_id", "part_id", name="uq_documentos_adjunto"),
-        Index("ix_documentos_estado", "estado"),
-        Index("ix_documentos_sha256", "sha256"),
-        Index("ix_documentos_tipo", "tipo", "aseguradora"),
+        UniqueConstraint("cuenta_id", "message_id", "part_id", name=nombre("uq_documentos_adjunto")),
+        Index(nombre("ix_documentos_estado"), "estado"),
+        Index(nombre("ix_documentos_sha256"), "sha256"),
+        Index(nombre("ix_documentos_tipo"), "tipo", "aseguradora"),
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    cuenta_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name="fk_documentos_cuenta"), nullable=False)
+    cuenta_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name=nombre("fk_documentos_cuenta")), nullable=False)
     message_id: Mapped[str] = mapped_column(String(255), nullable=False)
     part_id: Mapped[str] = mapped_column(String(100), nullable=False)
     remitente: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -133,13 +134,13 @@ class Documento(Base):
 class Envio(Base):
     __tablename__ = tabla("envios")
     __table_args__ = (
-        Index("ix_envios_documento", "documento_id", "fecha"),
-        Index("ix_envios_estado", "estado"),
+        Index(nombre("ix_envios_documento"), "documento_id", "fecha"),
+        Index(nombre("ix_envios_estado"), "estado"),
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    documento_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name="fk_envios_documento"), nullable=False)
-    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_envios_usuario"), nullable=True)
+    documento_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name=nombre("fk_envios_documento")), nullable=False)
+    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_envios_usuario")), nullable=True)
     origen: Mapped[str] = mapped_column(String(15), nullable=False)
     estado: Mapped[str] = mapped_column(String(15), nullable=False)
     intento: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
@@ -152,15 +153,15 @@ class Envio(Base):
 class Evento(Base):
     __tablename__ = tabla("eventos")
     __table_args__ = (
-        Index("ix_eventos_documento", "documento_id", "fecha"),
-        Index("ix_eventos_fecha", "fecha"),
-        Index("ix_eventos_codigo", "codigo"),
+        Index(nombre("ix_eventos_documento"), "documento_id", "fecha"),
+        Index(nombre("ix_eventos_fecha"), "fecha"),
+        Index(nombre("ix_eventos_codigo"), "codigo"),
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    documento_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name="fk_eventos_documento"), nullable=True)
-    cuenta_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name="fk_eventos_cuenta"), nullable=True)
-    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_eventos_usuario"), nullable=True)
+    documento_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name=nombre("fk_eventos_documento")), nullable=True)
+    cuenta_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name=nombre("fk_eventos_cuenta")), nullable=True)
+    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_eventos_usuario")), nullable=True)
     etapa: Mapped[str] = mapped_column(String(15), nullable=False)
     resultado: Mapped[str] = mapped_column(String(10), nullable=False)
     codigo: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -176,14 +177,14 @@ class Sesion(Base):
 
     __tablename__ = tabla("sesiones")
     __table_args__ = (
-        UniqueConstraint("token_hash", name="uq_sesiones_token"),
-        Index("ix_sesiones_usuario", "usuario_id"),
-        Index("ix_sesiones_actividad", "ultima_actividad"),
+        UniqueConstraint("token_hash", name=nombre("uq_sesiones_token")),
+        Index(nombre("ix_sesiones_usuario"), "usuario_id"),
+        Index(nombre("ix_sesiones_actividad"), "ultima_actividad"),
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     token_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
-    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_sesiones_usuario"), nullable=False)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_sesiones_usuario")), nullable=False)
     # activa | falta_codigo (falta el código de doble factor) | falta_configurar (debe activar el doble factor)
     estado: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'activa'"))
     creada: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)

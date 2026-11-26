@@ -4,9 +4,10 @@
 -- Versión de la estructura: 0004_prefijo_tablas
 --
 -- Crea las 6 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
--- Si ya existe alguna tabla nexora_*, se detiene en ese punto: esta instalación no sobrescribe nada.
+-- Si ya existe alguna de estas tablas, se detiene en ese punto: esta instalación no sobrescribe nada.
 -- Para actualizar una base que ya tiene Nexora, usa los scripts de actualizaciones/ (ver LEEME.md).
 --
 -- Fechas en UTC (Nexora conecta con time_zone = '+00:00'). Juego de caracteres utf8mb4 (acentos, ñ, emojis).
@@ -33,7 +34,7 @@ CREATE TABLE `nexora_usuarios` (
   `totp_activo`       BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'Si el usuario tiene activado el doble factor',
   `totp_ultimo_paso`  BIGINT       NULL COMMENT 'Último código de doble factor usado: no se acepta dos veces',
   `codigos_respaldo`  JSON         NULL COMMENT 'sha256 de los códigos de respaldo sin usar (cada uno sirve una vez)',
-  CONSTRAINT `uq_usuarios_usuario` UNIQUE (`usuario`)
+  CONSTRAINT `nexora_uq_usuarios_usuario` UNIQUE (`usuario`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: usuarios del login. Cada usuario tiene sus propias cuentas de correo';
 
 -- 2. CUENTAS_CORREO ---------------------------------------------------------------------------------------------------
@@ -50,8 +51,8 @@ CREATE TABLE `nexora_cuentas_correo` (
   `activo`             BOOLEAN      NOT NULL DEFAULT TRUE COMMENT 'Si la cuenta está en uso (0 = dada de baja)',
   `creado`             DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
   `actualizado`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
-  CONSTRAINT `fk_cuentas_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios`(`id`),
-  CONSTRAINT `uq_cuentas_usuario_correo` UNIQUE (`usuario_id`, `correo`)
+  CONSTRAINT `nexora_fk_cuentas_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios`(`id`),
+  CONSTRAINT `nexora_uq_cuentas_usuario_correo` UNIQUE (`usuario_id`, `correo`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: buzones de correo de cada usuario, con la credencial cifrada';
 
 -- 3. DOCUMENTOS -------------------------------------------------------------------------------------------------------
@@ -78,12 +79,12 @@ CREATE TABLE `nexora_documentos` (
   `creado`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
   `actualizado`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
   `recepcion`      JSON         NULL COMMENT 'Datos de la recepción: attachment_id, mime, diagnóstico y bandeja',
-  CONSTRAINT `fk_documentos_cuenta` FOREIGN KEY (`cuenta_id`) REFERENCES `nexora_cuentas_correo`(`id`),
-  CONSTRAINT `uq_documentos_adjunto` UNIQUE (`cuenta_id`, `message_id`, `part_id`)
+  CONSTRAINT `nexora_fk_documentos_cuenta` FOREIGN KEY (`cuenta_id`) REFERENCES `nexora_cuentas_correo`(`id`),
+  CONSTRAINT `nexora_uq_documentos_adjunto` UNIQUE (`cuenta_id`, `message_id`, `part_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: cada adjunto recibido. El archivo vive en disco y aquí su ruta y sus datos';
-CREATE INDEX `ix_documentos_estado` ON `nexora_documentos` (`estado`);
-CREATE INDEX `ix_documentos_sha256` ON `nexora_documentos` (`sha256`);
-CREATE INDEX `ix_documentos_tipo`   ON `nexora_documentos` (`tipo`, `aseguradora`);
+CREATE INDEX `nexora_ix_documentos_estado` ON `nexora_documentos` (`estado`);
+CREATE INDEX `nexora_ix_documentos_sha256` ON `nexora_documentos` (`sha256`);
+CREATE INDEX `nexora_ix_documentos_tipo`   ON `nexora_documentos` (`tipo`, `aseguradora`);
 
 -- 4. ENVIOS -----------------------------------------------------------------------------------------------------------
 CREATE TABLE `nexora_envios` (
@@ -97,11 +98,11 @@ CREATE TABLE `nexora_envios` (
   `respuesta`      TEXT        NULL COMMENT 'Respuesta de SaveData',
   `datos_enviados` JSON        NULL COMMENT 'Copia exacta de lo que se mandó',
   `fecha`          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha del intento (UTC)',
-  CONSTRAINT `fk_envios_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
-  CONSTRAINT `fk_envios_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
+  CONSTRAINT `nexora_fk_envios_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
+  CONSTRAINT `nexora_fk_envios_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: cada intento de envío de un documento a SaveData';
-CREATE INDEX `ix_envios_documento` ON `nexora_envios` (`documento_id`, `fecha`);
-CREATE INDEX `ix_envios_estado`    ON `nexora_envios` (`estado`);
+CREATE INDEX `nexora_ix_envios_documento` ON `nexora_envios` (`documento_id`, `fecha`);
+CREATE INDEX `nexora_ix_envios_estado`    ON `nexora_envios` (`estado`);
 
 -- 5. EVENTOS ----------------------------------------------------------------------------------------------------------
 CREATE TABLE `nexora_eventos` (
@@ -116,13 +117,13 @@ CREATE TABLE `nexora_eventos` (
   `fecha`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo ocurrió (UTC)',
   `origen`       VARCHAR(15)   NULL COMMENT 'automatico, manual, reprocesar o configurar',
   `detalle`      JSON          NULL COMMENT 'Datos pequeños del evento',
-  CONSTRAINT `fk_eventos_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
-  CONSTRAINT `fk_eventos_cuenta`    FOREIGN KEY (`cuenta_id`)    REFERENCES `nexora_cuentas_correo`(`id`),
-  CONSTRAINT `fk_eventos_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
+  CONSTRAINT `nexora_fk_eventos_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
+  CONSTRAINT `nexora_fk_eventos_cuenta`    FOREIGN KEY (`cuenta_id`)    REFERENCES `nexora_cuentas_correo`(`id`),
+  CONSTRAINT `nexora_fk_eventos_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: bitácora de todo el proceso, para revisar fallas y reprocesar';
-CREATE INDEX `ix_eventos_documento` ON `nexora_eventos` (`documento_id`, `fecha`);
-CREATE INDEX `ix_eventos_fecha`     ON `nexora_eventos` (`fecha`);
-CREATE INDEX `ix_eventos_codigo`    ON `nexora_eventos` (`codigo`);
+CREATE INDEX `nexora_ix_eventos_documento` ON `nexora_eventos` (`documento_id`, `fecha`);
+CREATE INDEX `nexora_ix_eventos_fecha`     ON `nexora_eventos` (`fecha`);
+CREATE INDEX `nexora_ix_eventos_codigo`    ON `nexora_eventos` (`codigo`);
 
 -- 6. SESIONES ---------------------------------------------------------------------------------------------------------
 CREATE TABLE `nexora_sesiones` (
@@ -134,11 +135,11 @@ CREATE TABLE `nexora_sesiones` (
   `ultima_actividad` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Última actividad (UTC): vence por inactividad, 8 h por defecto',
   `ip`               VARCHAR(45)  NULL COMMENT 'Dirección IP desde donde se inició',
   `agente`           VARCHAR(255) NULL COMMENT 'Navegador desde donde se inició',
-  CONSTRAINT `uq_sesiones_token`   UNIQUE (`token_hash`),
-  CONSTRAINT `fk_sesiones_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios`(`id`)
+  CONSTRAINT `nexora_uq_sesiones_token`   UNIQUE (`token_hash`),
+  CONSTRAINT `nexora_fk_sesiones_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios`(`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: sesiones abiertas del login';
-CREATE INDEX `ix_sesiones_usuario`   ON `nexora_sesiones` (`usuario_id`);
-CREATE INDEX `ix_sesiones_actividad` ON `nexora_sesiones` (`ultima_actividad`);
+CREATE INDEX `nexora_ix_sesiones_usuario`   ON `nexora_sesiones` (`usuario_id`);
+CREATE INDEX `nexora_ix_sesiones_actividad` ON `nexora_sesiones` (`ultima_actividad`);
 
 -- 7. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
