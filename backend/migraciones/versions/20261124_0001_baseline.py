@@ -1,8 +1,9 @@
-"""baseline: las 5 tablas de docs/db/nexora_esquema_mysql.sql
+"""baseline: las 5 tablas del esquema inicial (sin prefijo; la 0004 se los pone)
 
 En la base que ya existe (tablas creadas a mano) esta migración NO se ejecuta: se marca con
-``alembic -c backend/alembic.ini stamp head``. ``upgrade`` solo sirve para una base vacía (p. ej. PostgreSQL nuevo)
-y se niega a correr si encuentra alguna de las tablas; ``downgrade`` nunca borra tablas.
+``alembic -c backend/alembic.ini stamp``. ``upgrade`` solo sirve para una base vacía (p. ej. PostgreSQL nuevo)
+y se niega a correr si encuentra alguna de las tablas, con o sin prefijo; ``downgrade`` nunca borra tablas.
+Una instalación nueva en MySQL se hace con ``docs/db/instalacion_completa.sql``.
 
 Revision ID: 0001_baseline
 Revises:
@@ -13,7 +14,9 @@ from __future__ import annotations
 from typing import Sequence, Union
 
 import sqlalchemy as sa
-from alembic import op
+from alembic import context, op
+
+from backend.app.db import tabla
 
 revision: str = "0001_baseline"
 down_revision: Union[str, None] = None
@@ -24,14 +27,15 @@ TABLAS = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
 
 
 def upgrade() -> None:
-    bind = op.get_bind()
-    existentes = sorted(set(sa.inspect(bind).get_table_names()) & set(TABLAS))
-    if existentes:
-        raise RuntimeError(
-            f"Ya existen las tablas {', '.join(existentes)}. La migracion baseline no recrea ni borra tablas: "
-            "marca la base con 'alembic -c backend/alembic.ini stamp head'.")
+    # Con --sql (scripts de docs/db/actualizaciones) no hay conexión que revisar.
+    if not context.is_offline_mode():
+        existentes = sorted(set(sa.inspect(op.get_bind()).get_table_names()) & {*TABLAS, *(tabla(nombre) for nombre in TABLAS)})
+        if existentes:
+            raise RuntimeError(
+                f"Ya existen las tablas {', '.join(existentes)}. La migracion baseline no recrea ni borra tablas: "
+                "marca la base con 'alembic -c backend/alembic.ini stamp head'.")
 
-    mysql = bind.dialect.name in {"mysql", "mariadb"}
+    mysql = op.get_context().dialect.name in {"mysql", "mariadb"}
     id_grande = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
     ahora = sa.text("CURRENT_TIMESTAMP")
     # En MySQL, "actualizado" se pone solo al modificar el renglón (igual que el script original).

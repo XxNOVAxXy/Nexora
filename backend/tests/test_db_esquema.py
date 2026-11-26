@@ -17,13 +17,14 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
 
-from backend.app.db import NOMBRES_TABLAS, Base, crear_motor
+from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, TABLA_VERSIONES, Base, crear_motor
 
 RAIZ = Path(__file__).resolve().parents[2]
 ESQUEMA = RAIZ / "docs" / "db" / "nexora_esquema_mysql.sql"
-HEAD = "0003_login"
+HEAD = "0004_prefijo_tablas"
 # Las tablas que creó el script a mano (baseline): ningún downgrade las borra. ``sesiones`` (0003) sí se quita al bajar de la 0003.
 TABLAS_BASELINE = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
+VERSION = f"SELECT version_num FROM {TABLA_VERSIONES}"
 
 TIPOS = {"BIGINT": sa.BigInteger, "VARCHAR": sa.String, "CHAR": sa.CHAR, "TEXT": sa.Text, "BOOLEAN": sa.Boolean,
          "DATETIME": sa.DateTime, "INT": sa.Integer, "JSON": sa.JSON}
@@ -124,29 +125,29 @@ class MigracionBaseline(unittest.TestCase):
     def test_en_base_vacia_crea_lo_mismo_que_los_modelos(self) -> None:
         with self.motor.begin() as conexion:
             command.upgrade(configuracion_alembic(conexion), "head")
-            diferencias = compare_metadata(MigrationContext.configure(conexion, opts={"compare_type": True}), Base.metadata)
+            diferencias = compare_metadata(MigrationContext.configure(conexion, opts={"compare_type": True, "version_table": TABLA_VERSIONES}), Base.metadata)
             self.assertEqual(diferencias, [])
-            self.assertEqual(conexion.execute(sa.text("SELECT version_num FROM alembic_version")).scalar(), HEAD)
+            self.assertEqual(conexion.execute(sa.text(VERSION)).scalar(), HEAD)
 
     def test_con_tablas_existentes_no_recrea_ni_borra(self) -> None:
         Base.metadata.create_all(self.motor)
         with self.motor.begin() as conexion:
-            conexion.execute(sa.text("INSERT INTO usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
+            conexion.execute(sa.text("INSERT INTO nexora_usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
         with self.motor.begin() as conexion:
             with self.assertRaisesRegex(RuntimeError, "stamp head"):
                 command.upgrade(configuracion_alembic(conexion), "head")
         with self.motor.connect() as conexion:
-            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM usuarios")).scalar(), 1)
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM nexora_usuarios")).scalar(), 1)
 
     def test_stamp_solo_marca_la_version(self) -> None:
         Base.metadata.create_all(self.motor)
         with self.motor.begin() as conexion:
-            conexion.execute(sa.text("INSERT INTO usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
+            conexion.execute(sa.text("INSERT INTO nexora_usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
             command.stamp(configuracion_alembic(conexion), "head")
         with self.motor.connect() as conexion:
-            self.assertEqual(conexion.execute(sa.text("SELECT version_num FROM alembic_version")).scalar(), HEAD)
-            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM usuarios")).scalar(), 1)
-            self.assertEqual(sorted(set(sa.inspect(conexion).get_table_names()) - {"alembic_version"}), sorted(NOMBRES_TABLAS))
+            self.assertEqual(conexion.execute(sa.text(VERSION)).scalar(), HEAD)
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM nexora_usuarios")).scalar(), 1)
+            self.assertEqual(sorted(set(sa.inspect(conexion).get_table_names()) - {TABLA_VERSIONES}), sorted(NOMBRES_TABLAS))
 
     def test_downgrade_nunca_borra_tablas(self) -> None:
         with self.motor.begin() as conexion:
@@ -155,6 +156,7 @@ class MigracionBaseline(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "no se deshace"):
                 command.downgrade(configuracion_alembic(conexion), "base")
         with self.motor.connect() as conexion:
+            # El downgrade de la 0004 regresa los nombres originales; la baseline no borra nada.
             self.assertTrue(set(TABLAS_BASELINE) <= set(sa.inspect(conexion).get_table_names()))
 
 
@@ -185,16 +187,16 @@ class Migracion0002(unittest.TestCase):
         with self.motor.begin() as conexion:
             command.upgrade(configuracion_alembic(conexion), "head")
         with self.motor.connect() as conexion:
-            self.assertEqual(conexion.execute(sa.text("SELECT version_num FROM alembic_version")).scalar(), HEAD)
-            self.assertEqual(self.columnas(conexion, "documentos")[-1], "recepcion")
-            self.assertEqual(self.columnas(conexion, "eventos")[-2:], ["origen", "detalle"])
-            filas = {fila.id: (json.loads(fila.datos) if fila.datos else None, json.loads(fila.recepcion)) for fila in conexion.execute(sa.text("SELECT id, datos, recepcion FROM documentos"))}
+            self.assertEqual(conexion.execute(sa.text(VERSION)).scalar(), HEAD)
+            self.assertEqual(self.columnas(conexion, "nexora_documentos")[-1], "recepcion")
+            self.assertEqual(self.columnas(conexion, "nexora_eventos")[-2:], ["origen", "detalle"])
+            filas = {fila.id: (json.loads(fila.datos) if fila.datos else None, json.loads(fila.recepcion)) for fila in conexion.execute(sa.text("SELECT id, datos, recepcion FROM nexora_documentos"))}
             self.assertEqual(filas[1], (None, {"mime": "application/pdf", "bandeja": {"estado": "pendiente"}}))
             # Lo que no era de la recepción se queda en datos.
             self.assertEqual(filas[2], ({"Id": "m2__1"}, {"mime": "image/png"}))
-            self.assertEqual(conexion.execute(sa.text("SELECT estado FROM documentos WHERE id = 1")).scalar(), "captura_manual")
-            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*), MAX(origen) FROM eventos")).one(), (1, None))
-            diferencias = compare_metadata(MigrationContext.configure(conexion, opts={"compare_type": True}), Base.metadata)
+            self.assertEqual(conexion.execute(sa.text("SELECT estado FROM nexora_documentos WHERE id = 1")).scalar(), "captura_manual")
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*), MAX(origen) FROM nexora_eventos")).one(), (1, None))
+            diferencias = compare_metadata(MigrationContext.configure(conexion, opts={"compare_type": True, "version_table": TABLA_VERSIONES}), Base.metadata)
             self.assertEqual(diferencias, [])
 
     def test_aplicarla_dos_veces_no_hace_nada(self) -> None:
@@ -202,7 +204,7 @@ class Migracion0002(unittest.TestCase):
             command.upgrade(configuracion_alembic(conexion), "head")
         with self.motor.begin() as conexion:
             command.upgrade(configuracion_alembic(conexion), "head")
-            self.assertEqual(self.columnas(conexion, "eventos").count("origen"), 1)
+            self.assertEqual(self.columnas(conexion, "nexora_eventos").count("origen"), 1)
 
     def test_downgrade_a_la_baseline_devuelve_la_recepcion_a_datos(self) -> None:
         with self.motor.begin() as conexion:

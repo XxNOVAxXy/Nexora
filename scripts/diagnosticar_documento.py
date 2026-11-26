@@ -1,4 +1,4 @@
-"""Diagnóstico de SOLO LECTURA de un documento de la tabla ``documentos`` (no escribe nada, no muestra credenciales).
+"""Diagnóstico de SOLO LECTURA de un documento de la tabla ``nexora_documentos`` (prefijo de NEXORA_PREFIJO_TABLAS; no escribe nada, no muestra credenciales).
 
 Muestra la fila, las cuentas con su mismo correo (para ver si hay más de una), el estado que calcula Nexora, sus
 eventos, los eventos de esa cuenta que quedaron sin documento y el registro del proceso automático.
@@ -29,7 +29,7 @@ from backend.app.repos.documentos import estado_y_motivo  # noqa: E402
 
 def main(argumentos: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Diagnóstico de solo lectura de un documento.")
-    parser.add_argument("--id", type=int, required=True, help="documentos.id")
+    parser.add_argument("--id", type=int, required=True, help=f"{Documento.__tablename__}.id")
     parser.add_argument("--datos", type=Path, default=RAIZ / "backend" / "data", help="Carpeta de datos JSON (registro del proceso automático).")
     opciones = parser.parse_args(argumentos)
 
@@ -44,7 +44,7 @@ def main(argumentos: list[str] | None = None) -> int:
         with motor.connect() as conexion:
             fila = conexion.execute(sa.select(Documento).where(Documento.id == opciones.id)).first()
             if fila is None:
-                print(f"No existe documentos.id={opciones.id}")
+                print(f"No existe {Documento.__tablename__}.id={opciones.id}")
                 return 1
             documento = Documento(**dict(fila._mapping))
             registro = registro_desde_fila(documento)

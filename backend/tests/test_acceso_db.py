@@ -129,7 +129,7 @@ class AccesoEnBase(unittest.TestCase):
         propietarios.asignar("cuenta@example.com", None)
         self.assertIsNone(propietarios.propietario("cuenta@example.com"))
         with self.sesiones_db.begin() as sesion:
-            dueno = sesion.execute(sa.text("SELECT u.usuario FROM cuentas_correo c JOIN usuarios u ON u.id = c.usuario_id WHERE c.correo = 'cuenta@example.com'")).scalar()
+            dueno = sesion.execute(sa.text("SELECT u.usuario FROM nexora_cuentas_correo c JOIN nexora_usuarios u ON u.id = c.usuario_id WHERE c.correo = 'cuenta@example.com'")).scalar()
         self.assertEqual(dueno, USUARIO_SISTEMA)
 
     def test_doble_factor_en_la_base(self) -> None:
@@ -153,8 +153,28 @@ class AccesoEnBase(unittest.TestCase):
         self.assertEqual(estado, "falta_codigo")
 
 
+    def test_script_de_emergencia_en_modo_db_usa_las_tablas_con_prefijo(self) -> None:
+        import importlib.util
+        from types import SimpleNamespace
+
+        ruta = RAIZ / "scripts" / "acceso_emergencia.py"
+        especificacion = importlib.util.spec_from_file_location("acceso_emergencia", ruta)
+        assert especificacion and especificacion.loader
+        script = importlib.util.module_from_spec(especificacion)
+        especificacion.loader.exec_module(script)
+        usuario = self.crear("ana", "operador")
+        self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        repos = SimpleNamespace(usuarios=self.servicio.usuarios, sesiones=self.servicio.sesiones, eventos=self.eventos)
+        respuestas = iter(["otra-clave-789", "otra-clave-789"])
+        self.assertEqual(script.main(["restablecer", "ana"], leer_contrasena=lambda _p: next(respuestas), repositorios=repos, config=self.servicio.config), 0)
+        with self.motor.connect() as conexion:
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM nexora_sesiones WHERE usuario_id = :id"), {"id": usuario["id"]}).scalar(), 0)
+            self.assertEqual(conexion.execute(sa.text("SELECT codigo FROM nexora_eventos ORDER BY id DESC LIMIT 1")).scalar(), "contrasena_restablecida")
+        self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena="otra-clave-789"))
+
+
 class Migracion0003(unittest.TestCase):
-    """Base en la 0002 con el usuario sistema y una cuenta; upgrade head agrega lo del login sin tocar nada."""
+    """Base en la 0002 con el usuario sistema y una cuenta; upgrade head agrega lo del login sin tocar nada (y la 0004 pone el prefijo)."""
 
     def setUp(self) -> None:
         self.motor = crear_motor("sqlite://")
@@ -170,12 +190,12 @@ class Migracion0003(unittest.TestCase):
         with self.motor.begin() as conexion:
             command.upgrade(configuracion_alembic(conexion), "head")
         with self.motor.connect() as conexion:
-            columnas = [c["name"] for c in sa.inspect(conexion).get_columns("usuarios")]
+            columnas = [c["name"] for c in sa.inspect(conexion).get_columns("nexora_usuarios")]
             self.assertEqual(columnas[-6:], ["intentos_fallidos", "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo"])
-            self.assertIn("sesiones", sa.inspect(conexion).get_table_names())
-            fila = conexion.execute(sa.text("SELECT usuario, activo, intentos_fallidos, totp_activo FROM usuarios WHERE id = 1")).one()
+            self.assertIn("nexora_sesiones", sa.inspect(conexion).get_table_names())
+            fila = conexion.execute(sa.text("SELECT usuario, activo, intentos_fallidos, totp_activo FROM nexora_usuarios WHERE id = 1")).one()
             self.assertEqual(tuple(fila), ("sistema", 0, 0, 0))
-            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM cuentas_correo")).scalar(), 1)
+            self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM nexora_cuentas_correo")).scalar(), 1)
 
     def test_downgrade_a_la_0002_quita_solo_lo_del_login(self) -> None:
         with self.motor.begin() as conexion:

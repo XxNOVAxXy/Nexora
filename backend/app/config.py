@@ -48,6 +48,9 @@ class Settings:
     database_url: str = os.getenv("DATABASE_URL", "").strip()
     # Llave Fernet para cuentas_correo.credencial_cifrada; obligatoria con NEXORA_ALMACEN=db.
     llave_cifrado: str = os.getenv("NEXORA_LLAVE_CIFRADO", "").strip()
+    # Prefijo de TODAS las tablas de Nexora (y de la tabla de versiones de Alembic), para distinguirlas en una base
+    # compartida. Vacío o sin definir = "nexora_". Cambiarlo en una base ya instalada exige renombrar las tablas.
+    prefijo_tablas: str = os.getenv("NEXORA_PREFIJO_TABLAS", "").strip() or "nexora_"
 
 
 settings = Settings()

@@ -46,6 +46,18 @@ La baseline (`0001`) solo se marca con `stamp`. Si alguien la ejecuta sobre una 
 
 Por qué: `usuarios` no tenía dónde contar los intentos fallidos (bloqueo de 15 minutos tras 5), ni dónde guardar el doble factor (secreto TOTP cifrado con `NEXORA_LLAVE_CIFRADO`, último código usado y códigos de respaldo). Las sesiones van en su propia tabla: la cookie solo lleva un token aleatorio y la tabla guarda su sha256, el usuario y la última actividad. El `downgrade` a la 0002 quita solo esto (y todos vuelven a iniciar sesión).
 
+## 3d. Prefijo de tablas (0004: `usuarios` → `nexora_usuarios`, etc.)
+
+```sql
+RENAME TABLE alembic_version TO nexora_alembic_version;   -- una sola vez: la tabla de versiones también lleva prefijo
+```
+
+```powershell
+.\.venv\Scriptslembic -c backendlembic.ini upgrade head     # RENAME TABLE de las 6 tablas: no copia ni borra datos
+```
+
+El prefijo sale de `NEXORA_PREFIJO_TABLAS` (por defecto `nexora_`). El `downgrade` a la 0003 regresa los nombres originales.
+
 ## 4. Importar lo que hay en JSON
 
 ```powershell

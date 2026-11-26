@@ -10,7 +10,7 @@ CREATE DATABASE IF NOT EXISTS nexora
 USE nexora;
 
 -- 1. USUARIOS: login. Cada usuario tiene sus propias cuentas de correo.
-CREATE TABLE usuarios (
+CREATE TABLE nexora_usuarios (
   id              BIGINT AUTO_INCREMENT PRIMARY KEY,     -- PG: BIGSERIAL
   usuario         VARCHAR(80)  NOT NULL,
   nombre          VARCHAR(150) NOT NULL,
@@ -31,7 +31,7 @@ CREATE TABLE usuarios (
 );
 
 -- 2. CUENTAS_CORREO: buzones de cada usuario, con la credencial cifrada.
-CREATE TABLE cuentas_correo (
+CREATE TABLE nexora_cuentas_correo (
   id                  BIGINT AUTO_INCREMENT PRIMARY KEY,
   usuario_id          BIGINT       NOT NULL,
   proveedor           VARCHAR(10)  NOT NULL,             -- gmail | imap
@@ -44,12 +44,12 @@ CREATE TABLE cuentas_correo (
   activo              BOOLEAN      NOT NULL DEFAULT TRUE,
   creado              DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-  CONSTRAINT fk_cuentas_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id),
+  CONSTRAINT fk_cuentas_usuario FOREIGN KEY (usuario_id) REFERENCES nexora_usuarios(id),
   CONSTRAINT uq_cuentas_usuario_correo UNIQUE (usuario_id, correo)
 );
 
 -- 3. DOCUMENTOS: cada adjunto leído. El archivo vive en disco; aquí, su ruta y los datos.
-CREATE TABLE documentos (
+CREATE TABLE nexora_documentos (
   id               BIGINT AUTO_INCREMENT PRIMARY KEY,
   cuenta_id        BIGINT       NOT NULL,
   message_id       VARCHAR(255) NOT NULL,                -- id del correo
@@ -72,15 +72,15 @@ CREATE TABLE documentos (
   creado           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
   actualizado      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   recepcion        JSON         NULL,                    -- PG: JSONB. attachment_id, mime, diagnostico, bandeja (Alembic 0002)
-  CONSTRAINT fk_documentos_cuenta FOREIGN KEY (cuenta_id) REFERENCES cuentas_correo(id),
+  CONSTRAINT fk_documentos_cuenta FOREIGN KEY (cuenta_id) REFERENCES nexora_cuentas_correo(id),
   CONSTRAINT uq_documentos_adjunto UNIQUE (cuenta_id, message_id, part_id)
 );
-CREATE INDEX ix_documentos_estado ON documentos (estado);
-CREATE INDEX ix_documentos_sha256 ON documentos (sha256);
-CREATE INDEX ix_documentos_tipo   ON documentos (tipo, aseguradora);
+CREATE INDEX ix_documentos_estado ON nexora_documentos (estado);
+CREATE INDEX ix_documentos_sha256 ON nexora_documentos (sha256);
+CREATE INDEX ix_documentos_tipo   ON nexora_documentos (tipo, aseguradora);
 
 -- 4. ENVIOS: cada intento de envío a SaveData.
-CREATE TABLE envios (
+CREATE TABLE nexora_envios (
   id              BIGINT AUTO_INCREMENT PRIMARY KEY,
   documento_id    BIGINT      NOT NULL,
   usuario_id      BIGINT      NULL,                      -- NULL si fue automático
@@ -91,14 +91,14 @@ CREATE TABLE envios (
   respuesta       TEXT        NULL,
   datos_enviados  JSON        NULL,                      -- copia exacta de lo que se mandó
   fecha           DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_envios_documento FOREIGN KEY (documento_id) REFERENCES documentos(id),
-  CONSTRAINT fk_envios_usuario   FOREIGN KEY (usuario_id)   REFERENCES usuarios(id)
+  CONSTRAINT fk_envios_documento FOREIGN KEY (documento_id) REFERENCES nexora_documentos(id),
+  CONSTRAINT fk_envios_usuario   FOREIGN KEY (usuario_id)   REFERENCES nexora_usuarios(id)
 );
-CREATE INDEX ix_envios_documento ON envios (documento_id, fecha);
-CREATE INDEX ix_envios_estado    ON envios (estado);
+CREATE INDEX ix_envios_documento ON nexora_envios (documento_id, fecha);
+CREATE INDEX ix_envios_estado    ON nexora_envios (estado);
 
 -- 5. EVENTOS: bitácora de todo el proceso, para revisar fallas y reprocesar.
-CREATE TABLE eventos (
+CREATE TABLE nexora_eventos (
   id            BIGINT AUTO_INCREMENT PRIMARY KEY,
   documento_id  BIGINT      NULL,                        -- NULL en eventos de cuenta (ej. falla al conectar)
   cuenta_id     BIGINT      NULL,
@@ -110,16 +110,16 @@ CREATE TABLE eventos (
   fecha         DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
   origen        VARCHAR(15) NULL,                        -- automatico | manual | reprocesar | configurar (Alembic 0002)
   detalle       JSON        NULL,                        -- PG: JSONB. Datos pequeños del evento (Alembic 0002)
-  CONSTRAINT fk_eventos_documento FOREIGN KEY (documento_id) REFERENCES documentos(id),
-  CONSTRAINT fk_eventos_cuenta    FOREIGN KEY (cuenta_id)    REFERENCES cuentas_correo(id),
-  CONSTRAINT fk_eventos_usuario   FOREIGN KEY (usuario_id)   REFERENCES usuarios(id)
+  CONSTRAINT fk_eventos_documento FOREIGN KEY (documento_id) REFERENCES nexora_documentos(id),
+  CONSTRAINT fk_eventos_cuenta    FOREIGN KEY (cuenta_id)    REFERENCES nexora_cuentas_correo(id),
+  CONSTRAINT fk_eventos_usuario   FOREIGN KEY (usuario_id)   REFERENCES nexora_usuarios(id)
 );
-CREATE INDEX ix_eventos_documento ON eventos (documento_id, fecha);
-CREATE INDEX ix_eventos_fecha     ON eventos (fecha);
-CREATE INDEX ix_eventos_codigo    ON eventos (codigo);
+CREATE INDEX ix_eventos_documento ON nexora_eventos (documento_id, fecha);
+CREATE INDEX ix_eventos_fecha     ON nexora_eventos (fecha);
+CREATE INDEX ix_eventos_codigo    ON nexora_eventos (codigo);
 
 -- 6. SESIONES: sesiones del login (Alembic 0003). La cookie lleva el token; aquí solo su sha256.
-CREATE TABLE sesiones (
+CREATE TABLE nexora_sesiones (
   id               BIGINT AUTO_INCREMENT PRIMARY KEY,
   token_hash       CHAR(64)     NOT NULL,                -- sha256 del token de la cookie
   usuario_id       BIGINT       NOT NULL,
@@ -129,7 +129,7 @@ CREATE TABLE sesiones (
   ip               VARCHAR(45)  NULL,
   agente           VARCHAR(255) NULL,
   CONSTRAINT uq_sesiones_token   UNIQUE (token_hash),
-  CONSTRAINT fk_sesiones_usuario FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
+  CONSTRAINT fk_sesiones_usuario FOREIGN KEY (usuario_id) REFERENCES nexora_usuarios(id)
 );
-CREATE INDEX ix_sesiones_usuario   ON sesiones (usuario_id);
-CREATE INDEX ix_sesiones_actividad ON sesiones (ultima_actividad);
+CREATE INDEX ix_sesiones_usuario   ON nexora_sesiones (usuario_id);
+CREATE INDEX ix_sesiones_actividad ON nexora_sesiones (ultima_actividad);

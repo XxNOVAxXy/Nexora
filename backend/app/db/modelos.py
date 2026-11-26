@@ -1,13 +1,16 @@
-"""Modelos de las 6 tablas, idénticos a ``docs/db/nexora_esquema_mysql.sql`` (nombres, tipos, nulos, índices y llaves).
+"""Modelos de las 6 tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
+
+Todas las tablas llevan el prefijo de ``NEXORA_PREFIJO_TABLAS`` (por defecto ``nexora_``: ``nexora_usuarios``...),
+que sale de ``prefijo.py``; aquí solo se usa ``tabla("usuarios")``. Los nombres de índices y llaves no llevan prefijo.
 
 Solo tipos genéricos de SQLAlchemy, para que el mismo modelo sirva en MySQL y en PostgreSQL:
 BIGINT → BigInteger (en SQLite de pruebas, Integer para que el id sea autoincremental), VARCHAR(n) → String(n),
 CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime (sin zona: siempre UTC), JSON → JSON.
 
-Las tablas ya existen (se crearon a mano con ese script): estos modelos no las crean ni las cambian. La migración
-``baseline`` de Alembic solo se marca con ``alembic stamp``; la ``0002`` agrega ``documentos.recepcion``,
-``eventos.origen`` y ``eventos.detalle``; la ``0003`` agrega el login: columnas de bloqueo y doble factor en
-``usuarios`` y la tabla ``sesiones`` (ver ``backend/migraciones``).
+Estos modelos no crean ni cambian tablas: la estructura la llevan las migraciones de Alembic (``backend/migraciones``)
+y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, ``eventos.origen`` y
+``eventos.detalle``; la ``0003`` agrega el login (bloqueo y doble factor en ``usuarios`` y la tabla ``sesiones``);
+la ``0004`` pone el prefijo a las tablas.
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -37,11 +40,13 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from .prefijo import NOMBRES_TABLAS, tabla
+
 # BIGINT AUTO_INCREMENT (PG: BIGSERIAL). SQLite solo autoincrementa INTEGER PRIMARY KEY.
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-NOMBRES_TABLAS: tuple[str, ...] = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos", "sesiones")
+__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "Sesion", "Usuario"]
 
 
 class Base(DeclarativeBase):
@@ -49,7 +54,7 @@ class Base(DeclarativeBase):
 
 
 class Usuario(Base):
-    __tablename__ = "usuarios"
+    __tablename__ = tabla("usuarios")
     __table_args__ = (UniqueConstraint("usuario", name="uq_usuarios_usuario"),)
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
@@ -74,11 +79,11 @@ class Usuario(Base):
 
 
 class CuentaCorreo(Base):
-    __tablename__ = "cuentas_correo"
+    __tablename__ = tabla("cuentas_correo")
     __table_args__ = (UniqueConstraint("usuario_id", "correo", name="uq_cuentas_usuario_correo"),)
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey("usuarios.id", name="fk_cuentas_usuario"), nullable=False)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_cuentas_usuario"), nullable=False)
     proveedor: Mapped[str] = mapped_column(String(10), nullable=False)
     correo: Mapped[str] = mapped_column(String(255), nullable=False)
     servidor_imap: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -92,7 +97,7 @@ class CuentaCorreo(Base):
 
 
 class Documento(Base):
-    __tablename__ = "documentos"
+    __tablename__ = tabla("documentos")
     __table_args__ = (
         UniqueConstraint("cuenta_id", "message_id", "part_id", name="uq_documentos_adjunto"),
         Index("ix_documentos_estado", "estado"),
@@ -101,7 +106,7 @@ class Documento(Base):
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    cuenta_id: Mapped[int] = mapped_column(IdGrande, ForeignKey("cuentas_correo.id", name="fk_documentos_cuenta"), nullable=False)
+    cuenta_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name="fk_documentos_cuenta"), nullable=False)
     message_id: Mapped[str] = mapped_column(String(255), nullable=False)
     part_id: Mapped[str] = mapped_column(String(100), nullable=False)
     remitente: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -126,15 +131,15 @@ class Documento(Base):
 
 
 class Envio(Base):
-    __tablename__ = "envios"
+    __tablename__ = tabla("envios")
     __table_args__ = (
         Index("ix_envios_documento", "documento_id", "fecha"),
         Index("ix_envios_estado", "estado"),
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    documento_id: Mapped[int] = mapped_column(IdGrande, ForeignKey("documentos.id", name="fk_envios_documento"), nullable=False)
-    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey("usuarios.id", name="fk_envios_usuario"), nullable=True)
+    documento_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name="fk_envios_documento"), nullable=False)
+    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_envios_usuario"), nullable=True)
     origen: Mapped[str] = mapped_column(String(15), nullable=False)
     estado: Mapped[str] = mapped_column(String(15), nullable=False)
     intento: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
@@ -145,7 +150,7 @@ class Envio(Base):
 
 
 class Evento(Base):
-    __tablename__ = "eventos"
+    __tablename__ = tabla("eventos")
     __table_args__ = (
         Index("ix_eventos_documento", "documento_id", "fecha"),
         Index("ix_eventos_fecha", "fecha"),
@@ -153,9 +158,9 @@ class Evento(Base):
     )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
-    documento_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey("documentos.id", name="fk_eventos_documento"), nullable=True)
-    cuenta_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey("cuentas_correo.id", name="fk_eventos_cuenta"), nullable=True)
-    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey("usuarios.id", name="fk_eventos_usuario"), nullable=True)
+    documento_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('documentos')}.id", name="fk_eventos_documento"), nullable=True)
+    cuenta_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name="fk_eventos_cuenta"), nullable=True)
+    usuario_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_eventos_usuario"), nullable=True)
     etapa: Mapped[str] = mapped_column(String(15), nullable=False)
     resultado: Mapped[str] = mapped_column(String(10), nullable=False)
     codigo: Mapped[str | None] = mapped_column(String(50), nullable=True)
@@ -169,7 +174,7 @@ class Evento(Base):
 class Sesion(Base):
     """Alembic 0003: sesiones del login. El navegador guarda el token en una cookie HttpOnly; aquí solo su sha256."""
 
-    __tablename__ = "sesiones"
+    __tablename__ = tabla("sesiones")
     __table_args__ = (
         UniqueConstraint("token_hash", name="uq_sesiones_token"),
         Index("ix_sesiones_usuario", "usuario_id"),
@@ -178,7 +183,7 @@ class Sesion(Base):
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     token_hash: Mapped[str] = mapped_column(CHAR(64), nullable=False)
-    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey("usuarios.id", name="fk_sesiones_usuario"), nullable=False)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name="fk_sesiones_usuario"), nullable=False)
     # activa | falta_codigo (falta el código de doble factor) | falta_configurar (debe activar el doble factor)
     estado: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'activa'"))
     creada: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)

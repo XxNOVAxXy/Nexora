@@ -38,7 +38,7 @@ def motor_memoria() -> sa.Engine:
 
 def contar(motor: sa.Engine) -> dict[str, int]:
     with motor.connect() as conexion:
-        return {modelo.__tablename__: conexion.execute(sa.select(sa.func.count()).select_from(modelo)).scalar_one()
+        return {modelo.__tablename__.removeprefix("nexora_"): conexion.execute(sa.select(sa.func.count()).select_from(modelo)).scalar_one()
                 for modelo in (Usuario, CuentaCorreo, Documento, Envio, Evento)}
 
 
@@ -215,12 +215,12 @@ class SaludDb(unittest.TestCase):
         motor = motor_memoria()
         try:
             with motor.begin() as conexion:
-                conexion.execute(sa.text("INSERT INTO usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
+                conexion.execute(sa.text("INSERT INTO nexora_usuarios (usuario, nombre, hash_contrasena) VALUES ('u', 'U', 'x')"))
             salud = salud_db(motor)
         finally:
             motor.dispose()
         self.assertTrue(salud["conectado"])
-        self.assertEqual(salud["tablas"], {"usuarios": 1, "cuentas_correo": 0, "documentos": 0, "envios": 0, "eventos": 0, "sesiones": 0})
+        self.assertEqual(salud["tablas"], {"nexora_usuarios": 1, "nexora_cuentas_correo": 0, "nexora_documentos": 0, "nexora_envios": 0, "nexora_eventos": 0, "nexora_sesiones": 0})
         self.assertEqual(salud["faltan_tablas"], [])
         self.assertTrue(salud["hora_base_utc"].endswith("+00:00"))
 
@@ -251,7 +251,7 @@ class SaludDb(unittest.TestCase):
             motor.dispose()
         self.assertEqual(respuesta.status_code, 200)
         cuerpo = respuesta.json()
-        self.assertEqual((cuerpo["almacen"], cuerpo["conectado"], cuerpo["tablas"]["documentos"]), ("db", True, 0))
+        self.assertEqual((cuerpo["almacen"], cuerpo["conectado"], cuerpo["tablas"]["nexora_documentos"]), ("db", True, 0))
         self.assertNotIn("url", json.dumps(cuerpo).lower().replace("configurada", ""))
 
     def test_endpoint_en_json_sin_base(self) -> None:

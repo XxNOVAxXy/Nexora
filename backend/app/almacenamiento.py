@@ -99,7 +99,7 @@ def salud_db(motor: "Engine | None", database_url: str = "") -> dict[str, Any]:
     """Si la base conecta y cuántos registros hay por tabla. Sin motor (modo json) usa DATABASE_URL si existe."""
     from sqlalchemy import func, inspect, select, text
 
-    from .db import NOMBRES_TABLAS, Base, a_iso, a_utc, crear_motor
+    from .db import NOMBRES_TABLAS, TABLA_VERSIONES, Base, a_iso, a_utc, crear_motor
 
     propio = motor is None
     if propio:
@@ -116,7 +116,7 @@ def salud_db(motor: "Engine | None", database_url: str = "") -> dict[str, Any]:
             tablas: dict[str, int | None] = {}
             for nombre in NOMBRES_TABLAS:
                 tablas[nombre] = conexion.execute(select(func.count()).select_from(Base.metadata.tables[nombre])).scalar_one() if nombre in existentes else None
-            revision = conexion.execute(text("SELECT version_num FROM alembic_version")).scalar() if "alembic_version" in existentes else None
+            revision = conexion.execute(text(f"SELECT version_num FROM {TABLA_VERSIONES}")).scalar() if TABLA_VERSIONES in existentes else None
             hora = conexion.execute(select(func.current_timestamp())).scalar()
         faltan = [nombre for nombre, cantidad in tablas.items() if cantidad is None]
         return {

@@ -35,7 +35,7 @@ if str(RAIZ) not in sys.path:
 from sqlalchemy.engine import Engine  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
 
-from backend.app.db import crear_motor  # noqa: E402
+from backend.app.db import NOMBRES_TABLAS, crear_motor  # noqa: E402
 from backend.app.extracciones import cuenta_id  # noqa: E402
 from backend.app.repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb  # noqa: E402
 from backend.app.seguridad import Cifrador  # noqa: E402
@@ -73,6 +73,20 @@ def hashes_con_datos(datos: Path) -> set[str]:
     return hashes
 
 
+class FaltanTablas(RuntimeError):
+    """La base no tiene las tablas de Nexora con el prefijo actual (falta ``alembic upgrade head``)."""
+
+
+def revisar_tablas(conexion: Any) -> None:
+    from sqlalchemy import inspect
+
+    existentes = set(inspect(conexion).get_table_names())
+    faltan = [nombre for nombre in NOMBRES_TABLAS if nombre not in existentes]
+    if faltan:
+        raise FaltanTablas(f"La base no tiene las tablas {', '.join(faltan)}. Aplica las migraciones "
+                           "(alembic -c backend/alembic.ini upgrade head) o el script de docs/db antes de importar.")
+
+
 def importar(motor: Engine, cifrador: Cifrador, datos: Path, *, correos_extra: list[str] | None = None, simular: bool = False) -> dict[str, Any]:
     cuentas_por_hash = correos_conocidos(datos, correos_extra or [])
     conteo: Counter[str] = Counter()
@@ -80,6 +94,11 @@ def importar(motor: Engine, cifrador: Cifrador, datos: Path, *, correos_extra: l
 
     with motor.connect() as conexion:
         transaccion = conexion.begin()
+        try:
+            revisar_tablas(conexion)
+        except FaltanTablas:
+            transaccion.rollback()
+            raise
         # Cada repositorio abre y cierra sus propias "transacciones": aquí son puntos de guardado dentro de la única
         # transacción del importador, que al final se confirma (o se deshace con --simular).
         sesiones = sessionmaker(bind=conexion, expire_on_commit=False, join_transaction_mode="create_savepoint")
@@ -172,6 +191,9 @@ def main(argumentos: list[str] | None = None) -> int:
         return 2
     try:
         resultado = importar(motor, cifrador, opciones.datos, correos_extra=opciones.correo, simular=opciones.simular)
+    except FaltanTablas as error:
+        print(str(error), file=sys.stderr)
+        return 2
     finally:
         motor.dispose()
     print(("SIMULACION (no se escribio nada)" if resultado["simulado"] else "IMPORTACION TERMINADA"))
