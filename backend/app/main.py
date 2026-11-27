@@ -79,7 +79,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     # El frontend distingue "falta iniciar sesión" de otros 401 por esta cabecera.
-    expose_headers=["X-Nexora-Sesion"],
+    expose_headers=["X-Nexora-Sesion", "X-Nexora-Vence-En"],
 )
 
 gmail = GmailClient()

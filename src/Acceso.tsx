@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type FormE
 import { Link } from 'react-router-dom'
 import { KeyRound, Loader2, LogIn, LogOut, ShieldCheck, UserPlus, Zap } from 'lucide-react'
 import { accesoApi, ESTADO_SIN_LOGIN, type ConfigAcceso, type EstadoAcceso, type InicioDobleFactor, type UsuarioAcceso } from './services/accesoApi'
-import { EVENTO_SESION } from './services/sesionFetch'
+import { EVENTO_GUARDAR_BORRADORES, EVENTO_SESION } from './services/sesionFetch'
+import { AvisoInactividad } from './Inactividad'
 
 type ContextoAcceso = {
   estado: EstadoAcceso
@@ -25,11 +26,21 @@ export function ProveedorAccesoFijo({ estado, children }: { estado: EstadoAcceso
 export const esAdmin = (estado: EstadoAcceso) => estado.usuario?.rol === 'admin'
 
 /** Envuelve la app: con el login encendido y sin sesión no se muestra ninguna pantalla, solo el login. */
+export const MENSAJE_SESION_VENCIDA = 'Tu sesión se cerró por inactividad. Inicia sesión de nuevo; los cambios sin guardar quedaron como borrador en este navegador.'
+
 export function ProveedorAcceso({ children }: { children: ReactNode }) {
   const [estado, setEstado] = useState<EstadoAcceso | null>(null)
+  const [aviso, setAviso] = useState<string | null>(null)
   const recargar = useCallback(async () => {
     try { setEstado(await accesoApi.estado()) } catch { setEstado((actual) => actual ?? ESTADO_SIN_LOGIN) }
   }, [])
+  /** Sesión vencida (aviso local o 401 del backend): primero los borradores, luego el login con el motivo. */
+  const porInactividad = useCallback(async (cerrarEnBackend: boolean) => {
+    window.dispatchEvent(new Event(EVENTO_GUARDAR_BORRADORES))
+    setAviso(MENSAJE_SESION_VENCIDA)
+    if (cerrarEnBackend) { try { await accesoApi.salir() } catch { /* sin red: el backend la vence solo */ } }
+    await recargar()
+  }, [recargar])
   const salir = useCallback(async () => {
     try { await accesoApi.salir() } finally {
       // Recargar la página borra lo que quedó en memoria de la sesión anterior (correos, extracciones…).
@@ -38,19 +49,25 @@ export function ProveedorAcceso({ children }: { children: ReactNode }) {
   }, [])
   useEffect(() => { void recargar() }, [recargar])
   useEffect(() => {
-    const alPerderSesion = () => { void recargar() }
+    const alPerderSesion = (evento: Event) => {
+      if ((evento as CustomEvent<string>).detail === 'vencida') void porInactividad(false)
+      else void recargar()
+    }
     window.addEventListener(EVENTO_SESION, alPerderSesion)
     return () => window.removeEventListener(EVENTO_SESION, alPerderSesion)
-  }, [recargar])
+  }, [recargar, porInactividad])
 
   if (estado === null) return <div className="flex min-h-screen items-center justify-center bg-paper text-sm text-slate-400"><Loader2 size={18} className="mr-2 animate-spin" />Cargando Nexora…</div>
   if (estado.habilitado && !estado.autenticado) {
     // Sesión a medias (doble factor): sin el código o sin activarlo no se ve nada más.
     if (estado.estado_sesion === 'falta_codigo') return <PantallaCodigo onListo={setEstado} onCancelar={() => void salir()} />
     if (estado.estado_sesion === 'falta_configurar') return <PantallaActivar onListo={() => void recargar()} onCancelar={() => void salir()} />
-    return <PantallaLogin onEntrar={setEstado} />
+    return <PantallaLogin aviso={aviso} onEntrar={(nuevo) => { setAviso(null); setEstado(nuevo) }} />
   }
-  return <Contexto.Provider value={{ estado, recargar, salir }}>{children}</Contexto.Provider>
+  return <Contexto.Provider value={{ estado, recargar, salir }}>
+    {children}
+    {estado.habilitado && estado.autenticado && <AvisoInactividad onVencida={() => void porInactividad(true)} onCerrarSesion={() => void salir()} />}
+  </Contexto.Provider>
 }
 
 function Marca() {
@@ -61,7 +78,7 @@ function Marca() {
 }
 
 /** Pantalla de inicio de sesión (mismo diseño de Nexora). El mensaje de error nunca dice si el usuario existe. */
-export function PantallaLogin({ onEntrar }: { onEntrar: (estado: EstadoAcceso) => void }) {
+export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: EstadoAcceso) => void; aviso?: string | null }) {
   const [usuario, setUsuario] = useState('')
   const [contrasena, setContrasena] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -85,6 +102,7 @@ export function PantallaLogin({ onEntrar }: { onEntrar: (estado: EstadoAcceso) =
         <div className="eyebrow mb-2">Acceso</div>
         <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Iniciar sesión</h1>
         <p className="mt-1.5 text-sm text-slate-500">Escribe el usuario y la contraseña que te dio el administrador.</p>
+        {aviso && <div role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{aviso}</div>}
         <div className="mt-7 space-y-4">
           <label className="block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Usuario</span><input aria-label="Usuario" autoComplete="username" autoFocus value={usuario} onChange={(e) => setUsuario(e.target.value)} className="input" /></label>
           <label className="block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Contraseña</span><input aria-label="Contraseña" type="password" autoComplete="current-password" value={contrasena} onChange={(e) => setContrasena(e.target.value)} className="input" /></label>
@@ -244,10 +262,11 @@ export function UsuarioEnSesion({ onClose }: { onClose?: () => void }) {
 
 const vacio = { usuario: '', nombre: '', contrasena: '', confirmar: '' }
 
-/** Configuración → Acceso: interruptor "Habilitar login", primer administrador y horas de inactividad. */
+/** Configuración → Acceso: interruptor "Habilitar login", primer administrador, inactividad y duración máxima. */
 export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string) => void; onError: (texto: string) => void }) {
   const { recargar } = useAcceso()
   const [config, setConfig] = useState<ConfigAcceso | null>(null)
+  const [minutos, setMinutos] = useState('15')
   const [horas, setHoras] = useState('8')
   const [ocupado, setOcupado] = useState(false)
   const [crearAdmin, setCrearAdmin] = useState(false)
@@ -256,7 +275,7 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
   const [errorForma, setErrorForma] = useState<string | null>(null)
 
   const cargar = useCallback(async () => {
-    try { const valor = await accesoApi.config(); setConfig(valor); setHoras(String(valor.horas_inactividad)) } catch (error) { onError(mensaje(error, 'No se pudo leer la configuración del acceso.')) }
+    try { const valor = await accesoApi.config(); setConfig(valor); setMinutos(String(valor.minutos_inactividad)); setHoras(String(valor.horas_maximas)) } catch (error) { onError(mensaje(error, 'No se pudo leer la configuración del acceso.')) }
   }, [onError])
   useEffect(() => { void cargar() }, [cargar])
 
@@ -284,7 +303,9 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
       await recargar()
     } catch (error) { setErrorForma(mensaje(error, 'No se pudo crear el administrador.')) } finally { setOcupado(false) }
   }
+  const minutosValidos = /^\d{1,3}$/.test(minutos) && Number(minutos) >= 5 && Number(minutos) <= 240
   const horasValidas = /^\d{1,2}$/.test(horas) && Number(horas) >= 1 && Number(horas) <= 72
+  const sesionSinCambios = config !== null && Number(minutos) === config.minutos_inactividad && Number(horas) === config.horas_maximas
 
   if (!config) return <div className="panel flex items-center gap-2 p-5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" />Consultando el acceso…</div>
   return <div className="space-y-5">
@@ -320,10 +341,11 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
     </section>
     <section className="panel p-5 sm:p-6" aria-labelledby="titulo-sesion">
       <h3 id="titulo-sesion" className="font-display text-base font-bold text-ink">Sesión</h3>
-      <p className="mt-1 text-xs text-slate-500">La sesión se cierra sola tras estas horas sin usar Nexora. Tras 5 intentos fallidos, el usuario queda bloqueado 15 minutos.</p>
+      <p className="mt-1 text-xs text-slate-500">La sesión se cierra sola tras estos minutos sin actividad (teclado, clics o acciones; las consultas automáticas no cuentan) y, aunque haya actividad, al cumplir la duración máxima. Un minuto antes aparece el aviso «Seguir conectado». Tras 5 intentos fallidos, el usuario queda bloqueado 15 minutos.</p>
       <div className="mt-4 flex flex-wrap items-end gap-3">
-        <label className="text-[11px] font-bold text-slate-500">Horas de inactividad (1 a 72)<input aria-label="Horas de inactividad" inputMode="numeric" value={horas} onChange={(e) => setHoras(e.target.value)} className="input mt-1 w-32 py-1.5 text-xs" /></label>
-        <button type="button" className="btn-soft py-2 text-xs" disabled={ocupado || !horasValidas || Number(horas) === config.horas_inactividad} onClick={() => void guardar({ horas_inactividad: Number(horas) }, `La sesión vence tras ${horas} h sin actividad.`)}>Guardar</button>
+        <label className="text-[11px] font-bold text-slate-500">Minutos de inactividad (5 a 240)<input aria-label="Minutos de inactividad" inputMode="numeric" value={minutos} onChange={(e) => setMinutos(e.target.value)} className="input mt-1 w-32 py-1.5 text-xs" /></label>
+        <label className="text-[11px] font-bold text-slate-500">Duración máxima en horas (1 a 72)<input aria-label="Duración máxima en horas" inputMode="numeric" value={horas} onChange={(e) => setHoras(e.target.value)} className="input mt-1 w-32 py-1.5 text-xs" /></label>
+        <button type="button" className="btn-soft py-2 text-xs" disabled={ocupado || !minutosValidos || !horasValidas || sesionSinCambios} onClick={() => void guardar({ minutos_inactividad: Number(minutos), horas_maximas: Number(horas) }, `La sesión se cierra tras ${minutos} min sin actividad y dura como máximo ${horas} h.`)}>Guardar</button>
       </div>
     </section>
   </div>

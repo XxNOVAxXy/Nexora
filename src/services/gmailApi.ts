@@ -1,3 +1,5 @@
+import { automatica } from './sesionFetch'
+
 const configuredApiUrl = (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
 const API_URL = import.meta.env.DEV ? '/api' : configuredApiUrl
 
@@ -81,9 +83,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const gmailApi = {
-  status: () => request<GmailStatus>('/gmail/status'),
-  listar: (folder: string, { filtro, pageToken }: { filtro: FiltroCorreo; pageToken?: string | null }) =>
-    request<PaginaGmail>(`/gmail/messages?folder=${encodeURIComponent(folder)}&limit=25&filtro=${filtro}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`),
+  // ``automatica``: recarga silenciosa (tras el ciclo automático), no cuenta como actividad del usuario.
+  status: ({ automatica: esAutomatica = false }: { automatica?: boolean } = {}) => request<GmailStatus>('/gmail/status', esAutomatica ? automatica() : undefined),
+  listar: (folder: string, { filtro, pageToken, automatica: esAutomatica = false }: { filtro: FiltroCorreo; pageToken?: string | null; automatica?: boolean }) =>
+    request<PaginaGmail>(`/gmail/messages?folder=${encodeURIComponent(folder)}&limit=25&filtro=${filtro}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, esAutomatica ? automatica() : undefined),
   message: (id: string) => request<GmailMessage>(`/gmail/messages/${encodeURIComponent(id)}`),
   disconnect: () => request<{ connected: boolean }>('/gmail/disconnect', { method: 'POST' }),
   startAuth: () => {

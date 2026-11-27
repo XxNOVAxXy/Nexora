@@ -35,6 +35,11 @@ logger = logging.getLogger("nexora.acceso")
 
 COOKIE = "nexora_sesion"
 CABECERA_SESION = "X-Nexora-Sesion"
+# Consultas automáticas del frontend (estado del ciclo, contadores, recarga silenciosa de la bandeja): con "1" se
+# validan pero no cuentan como actividad del usuario.
+CABECERA_AUTOMATICA = "X-Nexora-Automatica"
+# Segundos que le quedan a la sesión (inactividad o tope absoluto, lo que llegue antes), en cada respuesta con sesión.
+CABECERA_VENCE = "X-Nexora-Vence-En"
 
 Nivel = Literal["publico", "parcial", "sesion", "admin"]
 
@@ -45,6 +50,8 @@ PERMISOS: dict[tuple[str, str], Nivel] = {
     ("GET", "/api/acceso/estado"): "publico",
     ("POST", "/api/acceso/login"): "publico",
     ("POST", "/api/acceso/logout"): "publico",
+    # "Seguir conectado" y la actividad local del usuario (teclado, clics, scroll): renueva la sesión.
+    ("POST", "/api/acceso/seguir"): "sesion",
     # --- Doble factor con la sesión a medias (falta el código o activarlo); el servicio revisa el estado ---
     ("POST", "/api/acceso/login/codigo"): "parcial",
     ("POST", "/api/perfil/doble-factor/iniciar"): "parcial",
@@ -211,11 +218,15 @@ class MiddlewareAcceso:
         cookie = Request(scope).cookies.get(COOKIE)
         from starlette.concurrency import run_in_threadpool
 
-        validada = await run_in_threadpool(servicio.validar, cookie) if cookie else None
+        renovar = _cabecera(scope, CABECERA_AUTOMATICA) != "1"
+        validada, motivo = await run_in_threadpool(lambda: servicio.comprobar(cookie, renovar=renovar)) if cookie else (None, None)
         actor = actor_de(*validada) if validada else None
         if nivel != "publico":
             if actor is None:
-                await _respuesta(send, 401, "sesion_requerida", "Inicia sesión para continuar.", {CABECERA_SESION: "requerida"})
+                if motivo == "vencida":
+                    await _respuesta(send, 401, "sesion_vencida", "Tu sesión se cerró por inactividad. Inicia sesión de nuevo.", {CABECERA_SESION: "vencida"})
+                else:
+                    await _respuesta(send, 401, "sesion_requerida", "Inicia sesión para continuar.", {CABECERA_SESION: "requerida"})
                 return
             if actor["sesion_estado"] in ESTADOS_PARCIALES and nivel != "parcial":
                 await _respuesta(send, 401, actor["sesion_estado"], "Completa el doble factor para continuar.", {CABECERA_SESION: actor["sesion_estado"]})
@@ -225,10 +236,26 @@ class MiddlewareAcceso:
                 return
         # Con el login encendido nunca se actúa como "sistema": sin sesión, el contexto es "anónimo" (sin permisos).
         token = contexto_usuario.fijar(actor or ANONIMO)
+        enviar = send
+        if validada:
+            vence_en = str(validada[1].get("vence_en", ""))
+
+            async def enviar(mensaje: Any) -> None:
+                if mensaje.get("type") == "http.response.start":
+                    mensaje = {**mensaje, "headers": [*mensaje.get("headers", []), (CABECERA_VENCE.lower().encode(), vence_en.encode())]}
+                await send(mensaje)
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, enviar)
         finally:
             contexto_usuario.restaurar(token)
+
+
+def _cabecera(scope: Scope, nombre: str) -> str | None:
+    buscada = nombre.lower().encode()
+    for clave, valor in scope.get("headers", []):
+        if clave == buscada:
+            return valor.decode("latin-1").strip()
+    return None
 
 
 # Petición pública con el login encendido y sin sesión: no es "sistema" (no tiene permisos de nada).
@@ -290,6 +317,17 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
         servicio().cerrar_sesion(request.cookies.get(COOKIE))
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_segura(request))
         return {"ok": True}
+
+    @rutas.post("/api/acceso/seguir")
+    def seguir_conectado() -> dict[str, Any]:
+        """La renovación la hace el middleware (no es una consulta automática); aquí solo se informa cuánto queda."""
+        actor = contexto_usuario.usuario_actual()
+        token_hash = actor.get("token_hash")
+        sesion = servicio().sesiones.obtener(token_hash) if token_hash else None
+        if sesion is None:
+            return {"vence_en": None}
+        vence_en = (servicio().vencimiento(sesion) - servicio().reloj()).total_seconds()
+        return {"vence_en": max(0, int(vence_en))}
 
     @rutas.get("/api/acceso/config")
     def leer_config() -> dict[str, Any]:

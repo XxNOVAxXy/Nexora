@@ -1,5 +1,6 @@
 /** Login de Nexora: estado de la sesión, entrar y salir, y la configuración del acceso (solo administradores). */
 import { request } from './extraccionesApi'
+import { automatica } from './sesionFetch'
 
 export type Rol = 'admin' | 'operador'
 export type EstadoSesion = 'activa' | 'falta_codigo' | 'falta_configurar'
@@ -25,7 +26,10 @@ export type EstadoAcceso = {
 }
 export type ConfigAcceso = {
   habilitado: boolean
-  horas_inactividad: number
+  /** Minutos sin actividad del usuario tras los que se cierra la sesión (5 a 240). */
+  minutos_inactividad: number
+  /** Tope absoluto de la sesión desde que se abrió, aunque haya actividad (1 a 72 h). */
+  horas_maximas: number
   exigir_doble_factor: boolean
   hay_admin: boolean
   actualizado: string | null
@@ -46,11 +50,14 @@ export const ESTADO_SIN_LOGIN: EstadoAcceso = {
 const json = (valor: unknown) => JSON.stringify(valor)
 
 export const accesoApi = {
-  estado: () => request<EstadoAcceso>('/acceso/estado'),
+  // Se consulta al abrir y al perder la sesión: no cuenta como actividad (si no, abrir Nexora renovaría la sesión).
+  estado: () => request<EstadoAcceso>('/acceso/estado', automatica()),
+  /** "Seguir conectado" y la actividad local (teclado, clics, scroll): renueva la sesión. */
+  seguir: () => request<{ vence_en: number | null }>('/acceso/seguir', { method: 'POST' }),
   entrar: (usuario: string, contrasena: string) => request<EstadoAcceso>('/acceso/login', { method: 'POST', body: json({ usuario, contrasena }) }),
   salir: () => request<{ ok: boolean }>('/acceso/logout', { method: 'POST' }),
   config: () => request<ConfigAcceso>('/acceso/config'),
-  guardarConfig: (cambios: Partial<Pick<ConfigAcceso, 'habilitado' | 'horas_inactividad' | 'exigir_doble_factor'>>) =>
+  guardarConfig: (cambios: Partial<Pick<ConfigAcceso, 'habilitado' | 'minutos_inactividad' | 'horas_maximas' | 'exigir_doble_factor'>>) =>
     request<ConfigAcceso>('/acceso/config', { method: 'PUT', body: json(cambios) }),
   crearUsuario: (usuario: UsuarioNuevo) => request<{ usuario: UsuarioAcceso }>('/usuarios', { method: 'POST', body: json(usuario) }),
   usuarios: () => request<{ usuarios: UsuarioAcceso[] }>('/usuarios'),

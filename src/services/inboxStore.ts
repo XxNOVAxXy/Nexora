@@ -117,9 +117,9 @@ export const inboxStore = {
   setClassificationCache: (cache: ClassificationCache) => { classificationCache = cache },
 
   /** Shares one in-flight request so double mounts (StrictMode) or quick navigation don't duplicate calls. */
-  loadStatus: (): Promise<GmailStatus> => {
+  loadStatus: ({ automatica = false }: { automatica?: boolean } = {}): Promise<GmailStatus> => {
     if (inflightStatus) return inflightStatus
-    inflightStatus = gmailApi.status()
+    inflightStatus = (automatica ? gmailApi.status({ automatica }) : gmailApi.status())
       .then((status) => {
         // A different (or no) account invalidates everything cached for the previous one.
         // While Gmail throttles, the backend reports connected without an email: keep the cache then.
@@ -154,14 +154,14 @@ export const inboxStore = {
   cachedListado: (folder: MailFolder, filtro: FiltroCorreo): Listado | null => listados.get(claveListado(folder, filtro, remitentes?.firma ?? null)) ?? null,
 
   /** Primera página (o la caché si tiene menos de 60 s). La clave incluye filtro y firma de remitentes. */
-  loadListado: async (folder: MailFolder, filtro: FiltroCorreo, { force = false }: { force?: boolean } = {}): Promise<Listado> => {
+  loadListado: async (folder: MailFolder, filtro: FiltroCorreo, { force = false, automatica = false }: { force?: boolean; automatica?: boolean } = {}): Promise<Listado> => {
     if (filtro === 'remitentes' && !inboxStore.cachedRemitentes()) await inboxStore.loadRemitentes()
     const clave = claveListado(folder, filtro, remitentes?.firma ?? null)
     const entrada = listados.get(clave)
     if (!force && entrada && Date.now() - entrada.fetchedAt < MESSAGES_TTL_MS) return entrada
     const pendiente = inflightListados.get(clave)
     if (pendiente) return pendiente
-    const peticion = gmailApi.listar(folder, { filtro })
+    const peticion = gmailApi.listar(folder, automatica ? { filtro, automatica } : { filtro })
       .then((pagina) => { const listado = guardarPagina(clave, folder, filtro, pagina, null, null); notify(); return listado })
       .finally(() => { inflightListados.delete(clave) })
     inflightListados.set(clave, peticion)
@@ -192,10 +192,10 @@ export const inboxStore = {
   },
 
   /** Estado guardado (borrador/revisado) de cada documento de la cuenta conectada, por `messageId__partId`. */
-  loadEstados: ({ force = false }: { force?: boolean } = {}): Promise<EstadosExtraccion> => {
+  loadEstados: ({ force = false, automatica = false }: { force?: boolean; automatica?: boolean } = {}): Promise<EstadosExtraccion> => {
     if (!force && estados && estados.cuentaId === lastStatus?.cuentaId && Date.now() - estados.fetchedAt < ESTADOS_TTL_MS) return Promise.resolve(estados.mapa)
     if (inflightEstados) return inflightEstados
-    inflightEstados = extraccionesApi.listar()
+    inflightEstados = (automatica ? extraccionesApi.listar({ automatica }) : extraccionesApi.listar())
       .then(({ cuentaId, extracciones }) => {
         const mapa = Object.fromEntries(extracciones.map((entrada) => [claveEstado(entrada.messageId, entrada.partId), entrada]))
         // Solo se conserva si la respuesta es de la cuenta que la interfaz considera conectada.

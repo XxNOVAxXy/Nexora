@@ -212,18 +212,25 @@ def test_la_sesion_vence_por_inactividad(cliente: TestClient, reloj: Reloj) -> N
     crear_admin(cliente)
     encender(cliente)
     assert entrar(cliente).status_code == 200
-    # Usarla la mantiene viva.
+    # Usarla la mantiene viva (15 min por defecto entre una acción y otra).
     for _ in range(3):
-        reloj.avanzar(hours=7)
+        reloj.avanzar(minutes=14)
         assert cliente.get("/api/savedata/config").status_code == 200
-    reloj.avanzar(hours=8, seconds=1)
-    assert cliente.get("/api/savedata/config").status_code == 401
-    # Configurable: con 1 hora vence antes.
+    reloj.avanzar(minutes=15, seconds=1)
+    respuesta = cliente.get("/api/savedata/config")
+    assert respuesta.status_code == 401 and respuesta.headers[CABECERA_SESION] == "vencida"
+    # Configurable: con 30 minutos aguanta más.
     assert entrar(cliente).status_code == 200
-    assert cliente.put("/api/acceso/config", json={"horas_inactividad": 1}).status_code == 200
-    reloj.avanzar(minutes=61)
+    assert cliente.put("/api/acceso/config", json={"minutos_inactividad": 30}).status_code == 200
+    reloj.avanzar(minutes=29)
+    assert cliente.get("/api/savedata/config").status_code == 200
+    reloj.avanzar(minutes=31)
     assert cliente.get("/api/savedata/config").status_code == 401
-    assert cliente.put("/api/acceso/config", json={"horas_inactividad": 0}).status_code in {401, 422}
+    assert entrar(cliente).status_code == 200
+    for valor in (4, 241):
+        assert cliente.put("/api/acceso/config", json={"minutos_inactividad": valor}).status_code == 422
+    for valor in (0, 73):
+        assert cliente.put("/api/acceso/config", json={"horas_maximas": valor}).status_code == 422
 
 
 def test_solo_un_admin_lo_apaga_y_queda_en_la_bitacora(cliente: TestClient) -> None:

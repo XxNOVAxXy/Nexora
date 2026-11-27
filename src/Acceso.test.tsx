@@ -7,7 +7,7 @@ import { ErrorApi } from './services/extraccionesApi'
 import { EVENTO_SESION, esDeLaApi, instalarSesionEnFetch } from './services/sesionFetch'
 
 const { api } = vi.hoisted(() => ({
-  api: { estado: vi.fn(), entrar: vi.fn(), salir: vi.fn(), config: vi.fn(), guardarConfig: vi.fn(), crearUsuario: vi.fn() },
+  api: { estado: vi.fn(), entrar: vi.fn(), salir: vi.fn(), config: vi.fn(), guardarConfig: vi.fn(), crearUsuario: vi.fn(), seguir: vi.fn() },
 }))
 vi.mock('./services/accesoApi', async (importOriginal) => {
   const real = await importOriginal<typeof import('./services/accesoApi')>()
@@ -19,7 +19,7 @@ const { ProveedorAcceso, SeccionAcceso, UsuarioEnSesion } = await import('./Acce
 const admin = { id: '1', usuario: 'admin', nombre: 'Administración', correo: null, rol: 'admin' as const, sistema: false, doble_factor: false }
 const sinSesion: EstadoAcceso = { habilitado: true, autenticado: false, estado_sesion: null, usuario: null, exigir_doble_factor: false }
 const conSesion: EstadoAcceso = { habilitado: true, autenticado: true, estado_sesion: 'activa', usuario: admin, exigir_doble_factor: false }
-const configBase = (cambios: Partial<ConfigAcceso> = {}): ConfigAcceso => ({ habilitado: false, horas_inactividad: 8, exigir_doble_factor: false, hay_admin: false, actualizado: null, actualizado_por: null, ...cambios })
+const configBase = (cambios: Partial<ConfigAcceso> = {}): ConfigAcceso => ({ habilitado: false, minutos_inactividad: 15, horas_maximas: 8, exigir_doble_factor: false, hay_admin: false, actualizado: null, actualizado_por: null, ...cambios })
 
 beforeEach(() => { Object.values(api).forEach((simulado) => simulado.mockReset()) })
 afterEach(() => cleanup())
@@ -135,15 +135,24 @@ describe('Configuración → Acceso', () => {
     await waitFor(() => expect(api.guardarConfig).toHaveBeenCalledWith({ habilitado: false }))
   })
 
-  it('guarda las horas de inactividad', async () => {
+  it('guarda los minutos de inactividad (5 a 240) y la duración máxima (1 a 72 h)', async () => {
     api.config.mockResolvedValue(configBase({ hay_admin: true }))
-    api.guardarConfig.mockResolvedValue(configBase({ hay_admin: true, horas_inactividad: 4 }))
+    api.guardarConfig.mockResolvedValue(configBase({ hay_admin: true, minutos_inactividad: 30, horas_maximas: 4 }))
     pintar()
-    const campo = await screen.findByLabelText('Horas de inactividad')
-    fireEvent.change(campo, { target: { value: '99' } })
-    expect((screen.getByRole('button', { name: 'Guardar' }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.change(campo, { target: { value: '4' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
-    await waitFor(() => expect(api.guardarConfig).toHaveBeenCalledWith({ horas_inactividad: 4 }))
+    const minutos = await screen.findByLabelText('Minutos de inactividad')
+    const horas = screen.getByLabelText('Duración máxima en horas')
+    expect((minutos as HTMLInputElement).value).toBe('15')
+    const guardar = () => screen.getByRole('button', { name: 'Guardar' }) as HTMLButtonElement
+    expect(guardar().disabled).toBe(true)
+    for (const invalido of ['4', '241']) {
+      fireEvent.change(minutos, { target: { value: invalido } })
+      expect(guardar().disabled).toBe(true)
+    }
+    fireEvent.change(minutos, { target: { value: '30' } })
+    fireEvent.change(horas, { target: { value: '99' } })
+    expect(guardar().disabled).toBe(true)
+    fireEvent.change(horas, { target: { value: '4' } })
+    fireEvent.click(guardar())
+    await waitFor(() => expect(api.guardarConfig).toHaveBeenCalledWith({ minutos_inactividad: 30, horas_maximas: 4 }))
   })
 })

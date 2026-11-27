@@ -6,9 +6,11 @@
 - El ciclo automático no depende de ninguna sesión: sigue corriendo como ``sistema``.
 
 Las contraseñas se guardan con argon2 (``seguridad.hash_contrasena``). La cookie lleva un token aleatorio; en el
-almacén solo queda su sha256. La sesión vence tras ``horas_inactividad`` sin usarse (8 h por defecto).
+almacén solo queda su sha256. La sesión vence tras ``minutos_inactividad`` sin actividad del usuario (15 por defecto)
+y, aunque siga activa, a las ``horas_maximas`` de haberse abierto (tope absoluto, 8 h por defecto). Las consultas
+automáticas del frontend (cabecera ``X-Nexora-Automatica: 1``) se validan pero no cuentan como actividad.
 
-La configuración (encendido, horas de inactividad) va en ``backend/data/acceso/config.json`` en los dos modos, como
+La configuración (encendido, minutos de inactividad, tope absoluto) va en ``backend/data/acceso/config.json`` en los dos modos, como
 el resto de la configuración de Nexora. Los usuarios y sesiones van en JSON o en la base según ``NEXORA_ALMACEN``.
 """
 
@@ -40,11 +42,14 @@ logger = logging.getLogger("nexora.acceso")
 ROLES = ("admin", "operador")
 MAX_INTENTOS = 5
 MINUTOS_BLOQUEO = 15
-HORAS_INACTIVIDAD = 8
+# Sesión: se cierra tras N minutos sin actividad y, en todo caso, a las M horas de abrirse (tope absoluto).
+MINUTOS_INACTIVIDAD = 15
+MIN_MINUTOS, MAX_MINUTOS = 5, 240
+HORAS_MAXIMAS = 8
 MIN_HORAS, MAX_HORAS = 1, 72
 MIN_CONTRASENA, MAX_CONTRASENA = 8, 128
-# La última actividad se escribe como mucho una vez por minuto por sesión (no en cada petición).
-SEGUNDOS_TOQUE = 60
+# La última actividad se escribe como mucho una vez cada 15 s por sesión (no en cada petición).
+SEGUNDOS_TOQUE = 15
 MENSAJE_CREDENCIALES = "Usuario o contraseña incorrectos."
 MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
 # Doble factor: nombre que muestra la app autenticadora y códigos de respaldo (10, de un solo uso, "abcd-efgh").
@@ -197,7 +202,8 @@ class ConfigAccesoRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     habilitado: bool | None = None
-    horas_inactividad: int | None = Field(default=None, ge=MIN_HORAS, le=MAX_HORAS)
+    minutos_inactividad: int | None = Field(default=None, ge=MIN_MINUTOS, le=MAX_MINUTOS)
+    horas_maximas: int | None = Field(default=None, ge=MIN_HORAS, le=MAX_HORAS)
     exigir_doble_factor: bool | None = None
 
 
@@ -228,8 +234,15 @@ class UsuarioBloqueado(ErrorAcceso):
 
 # --- Configuración ---------------------------------------------------------------------------------
 
+def _entero_en(valor: Any, minimo: int, maximo: int) -> bool:
+    return isinstance(valor, int) and not isinstance(valor, bool) and minimo <= valor <= maximo
+
+
 class ConfigAcceso:
-    """``config.json``: ``habilitado`` (apagado por defecto) y ``horas_inactividad`` (8 por defecto)."""
+    """``config.json``: ``habilitado`` (apagado por defecto), ``minutos_inactividad`` (15) y ``horas_maximas`` (8).
+
+    Antes de la Fase 1 la sesión solo tenía ``horas_inactividad``: ese valor se conserva como ``horas_maximas``.
+    """
 
     def __init__(self, ruta: Path) -> None:
         self.ruta = ruta
@@ -245,10 +258,12 @@ class ConfigAcceso:
                 # acceso: scripts/acceso_emergencia.py.
                 logger.error("El archivo de configuracion del login esta danado: se trata como login encendido")
                 datos = {"habilitado": True}
-        horas = datos.get("horas_inactividad")
+        minutos = datos.get("minutos_inactividad")
+        horas = datos.get("horas_maximas", datos.get("horas_inactividad"))
         return {
             "habilitado": bool(datos.get("habilitado", False)),
-            "horas_inactividad": horas if isinstance(horas, int) and MIN_HORAS <= horas <= MAX_HORAS else HORAS_INACTIVIDAD,
+            "minutos_inactividad": minutos if _entero_en(minutos, MIN_MINUTOS, MAX_MINUTOS) else MINUTOS_INACTIVIDAD,
+            "horas_maximas": horas if _entero_en(horas, MIN_HORAS, MAX_HORAS) else HORAS_MAXIMAS,
             "exigir_doble_factor": bool(datos.get("exigir_doble_factor", False)),
             "actualizado": datos.get("actualizado"),
             "actualizado_por": datos.get("actualizado_por"),
@@ -258,7 +273,7 @@ class ConfigAcceso:
         with self._lock:
             actual = self.leer()
             nuevo = {**actual, **{k: v for k, v in cambios.items() if v is not None}, "actualizado": iso(_ahora()), "actualizado_por": por}
-            escribir_atomico(self.ruta, {"schema": 1, **{k: nuevo[k] for k in ("habilitado", "horas_inactividad", "exigir_doble_factor", "actualizado", "actualizado_por")}})
+            escribir_atomico(self.ruta, {"schema": 1, **{k: nuevo[k] for k in ("habilitado", "minutos_inactividad", "horas_maximas", "exigir_doble_factor", "actualizado", "actualizado_por")}})
             return self.leer()
 
 
@@ -332,8 +347,10 @@ class ServicioAcceso:
         if solicitud.exigir_doble_factor is not None and solicitud.exigir_doble_factor != actual["exigir_doble_factor"]:
             texto = "Doble factor obligatorio para todos: quien no lo tenga lo activará al entrar." if solicitud.exigir_doble_factor else "El doble factor deja de ser obligatorio."
             self.evento("configuracion_acceso", texto, usuario=actor.get("usuario"))
-        if solicitud.horas_inactividad is not None and solicitud.horas_inactividad != actual["horas_inactividad"]:
-            self.evento("configuracion_acceso", f"Sesión por inactividad: {solicitud.horas_inactividad} h.", usuario=actor.get("usuario"))
+        if solicitud.minutos_inactividad is not None and solicitud.minutos_inactividad != actual["minutos_inactividad"]:
+            self.evento("configuracion_acceso", f"La sesión se cierra tras {solicitud.minutos_inactividad} min sin actividad.", usuario=actor.get("usuario"))
+        if solicitud.horas_maximas is not None and solicitud.horas_maximas != actual["horas_maximas"]:
+            self.evento("configuracion_acceso", f"Duración máxima de la sesión: {solicitud.horas_maximas} h.", usuario=actor.get("usuario"))
         return {**nuevo, "hay_admin": self.hay_admin()}
 
     # --- Usuarios ------------------------------------------------------------------------------
@@ -643,28 +660,45 @@ class ServicioAcceso:
             return "falta_configurar"
         return "activa"
 
-    def validar(self, token: str | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        """(usuario, sesión) si la cookie es de una sesión vigente; si venció por inactividad, se borra."""
+    def validar(self, token: str | None, *, renovar: bool = True) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """(usuario, sesión) si la cookie es de una sesión vigente; si venció, se borra. Ver ``comprobar``."""
+        return self.comprobar(token, renovar=renovar)[0]
+
+    def vencimiento(self, sesion: dict[str, Any], config: dict[str, Any] | None = None) -> datetime:
+        """Cuándo vence la sesión: lo que llegue primero entre la inactividad y el tope absoluto desde que se abrió."""
+        config = config or self.config.leer()
+        ahora = self.reloj()
+        ultima = _desde_iso(sesion.get("ultima_actividad")) or ahora
+        creada = _desde_iso(sesion.get("creada")) or ultima
+        return min(ultima + timedelta(minutes=config["minutos_inactividad"]), creada + timedelta(hours=config["horas_maximas"]))
+
+    def comprobar(self, token: str | None, *, renovar: bool = True) -> tuple[tuple[dict[str, Any], dict[str, Any]] | None, str | None]:
+        """((usuario, sesión) o None, motivo). ``motivo`` es ``"vencida"`` si la cookie era de una sesión que venció
+        (por inactividad o por el tope absoluto) y se acaba de borrar; None en los demás casos.
+
+        ``renovar=False`` (consultas automáticas del frontend): valida sin contar como actividad. La sesión que se
+        devuelve lleva ``vence_en`` (segundos que le quedan) para la cabecera ``X-Nexora-Vence-En``."""
         if not token or len(token) > 200:
-            return None
+            return None, None
         token_hash = hash_token(token)
         sesion = self.sesiones.obtener(token_hash)
         if sesion is None:
-            return None
+            return None, None
         ahora = self.reloj()
-        ultima = _desde_iso(sesion.get("ultima_actividad")) or ahora
-        if ahora - ultima > timedelta(hours=self.config.leer()["horas_inactividad"]):
+        config = self.config.leer()
+        if ahora >= self.vencimiento(sesion, config):
             self.sesiones.borrar(token_hash)
-            return None
+            return None, "vencida"
         usuario = self.usuarios.obtener(str(sesion.get("usuario_id")))
         if usuario is None or not usuario.get("activo") or self.esta_bloqueado(usuario):
             self.sesiones.borrar(token_hash)
-            return None
+            return None, None
         cambios: dict[str, Any] = {}
-        if (ahora - ultima).total_seconds() >= SEGUNDOS_TOQUE:
+        ultima = _desde_iso(sesion.get("ultima_actividad")) or ahora
+        if renovar and (ahora - ultima).total_seconds() >= SEGUNDOS_TOQUE:
             cambios["ultima_actividad"] = iso(ahora)
         # Si el admin enciende "exigir doble factor", quien ya estaba dentro sin él tiene que activarlo ya; si lo apaga, sigue.
-        exigir = self.config.leer()["exigir_doble_factor"]
+        exigir = config["exigir_doble_factor"]
         if sesion.get("estado") == "activa" and exigir and not usuario.get("totp_activo"):
             cambios["estado"] = "falta_configurar"
         elif sesion.get("estado") == "falta_configurar" and (not exigir or usuario.get("totp_activo")):
@@ -672,7 +706,8 @@ class ServicioAcceso:
         if cambios:
             self.sesiones.actualizar(token_hash, cambios)
             sesion = {**sesion, **cambios}
-        return usuario, sesion
+        vence_en = max(0, int((self.vencimiento(sesion, config) - ahora).total_seconds()))
+        return (usuario, {**sesion, "vence_en": vence_en}), None
 
     def cerrar_sesion(self, token: str | None) -> None:
         if not token:
@@ -686,5 +721,7 @@ class ServicioAcceso:
         self.evento("logout", "Cierre de sesión.", usuario=(usuario or {}).get("usuario"))
 
     def limpiar_sesiones(self) -> int:
-        horas = self.config.leer()["horas_inactividad"]
-        return self.sesiones.borrar_inactivas(iso(self.reloj() - timedelta(hours=horas)))
+        """Borra las sesiones sin actividad en los últimos ``minutos_inactividad`` (las que pasan el tope absoluto se
+        borran en su siguiente petición)."""
+        minutos = self.config.leer()["minutos_inactividad"]
+        return self.sesiones.borrar_inactivas(iso(self.reloj() - timedelta(minutes=minutos)))

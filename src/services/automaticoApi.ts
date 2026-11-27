@@ -1,4 +1,5 @@
 import { request } from './extraccionesApi'
+import { automatica } from './sesionFetch'
 
 /** Estado de un adjunto en el registro de la extracción automática del backend. */
 /** `bandeja`: el diagnóstico no fue ok (contraseña, dañado, escaneado, formato) y quedó en la Bandeja de captura manual. */
@@ -131,7 +132,8 @@ export type EstadoAutomatico = {
 
 
 export const automaticoApi = {
-  estado: () => request<EstadoAutomatico>('/automatico/estado'),
+  // Consulta automática (cada minuto, la campana y el diagnóstico): no cuenta como actividad del usuario.
+  estado: () => request<EstadoAutomatico>('/automatico/estado', automatica()),
   configurar: (activo: boolean) => request<EstadoAutomatico>('/automatico', { method: 'PUT', body: JSON.stringify({ activo }) }),
   /** Interruptores del envío automático a SaveData. El backend responde 409 si falta SAVEDATA_URL. */
   configurarEnvio: (envioActivo: boolean, soloSiCuadra: boolean) =>

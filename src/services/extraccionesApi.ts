@@ -1,6 +1,7 @@
 import type { CampoExtra, Resumen, SugerenciaCampo, Transaccion } from '../types'
 import type { FormatoNumerico, ValidacionContable } from './contabilidad'
 import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
+import { automatica } from './sesionFetch'
 
 const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
 
@@ -152,5 +153,6 @@ export const extraccionesApi = {
   },
   guardar: (messageId: string, partId: string, solicitud: SolicitudGuardado) =>
     request<ExtraccionGuardada>(ruta(messageId, partId), { method: 'PUT', body: JSON.stringify(solicitud) }),
-  listar: () => request<{ cuentaId: string; extracciones: EntradaListado[] }>('/extracciones'),
+  listar: ({ automatica: esAutomatica = false }: { automatica?: boolean } = {}) =>
+    request<{ cuentaId: string; extracciones: EntradaListado[] }>('/extracciones', esAutomatica ? automatica() : undefined),
 }

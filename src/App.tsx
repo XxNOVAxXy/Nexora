@@ -31,6 +31,7 @@ import { CuentasImapPage } from './CuentasImap'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
 import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
+import { EVENTO_GUARDAR_BORRADORES } from './services/sesionFetch'
 import { PerfilPage, UsuariosPage } from './Usuarios'
 import {
   ArrowDownToLine,
@@ -224,7 +225,8 @@ export function FilteredGmailInboxPage() {
     setSelected((current) => nuevo.messages.find((message) => message.id === current?.id) ?? nuevo.messages[0] ?? null)
   }
 
-  const loadEmails = async (force = false) => {
+  /** ``automatica``: recarga silenciosa tras el ciclo automático (no cuenta como actividad del usuario). */
+  const loadEmails = async (force = false, automatica = false) => {
     const requestId = ++latestRequest.current
     const isCurrent = () => requestId === latestRequest.current
     const cached = inboxStore.cachedListado(folder, filtroCorreo)
@@ -232,7 +234,7 @@ export function FilteredGmailInboxPage() {
     setLoading(force || cached === null)
     setError(null)
     try {
-      const nextStatus = await inboxStore.loadStatus()
+      const nextStatus = await inboxStore.loadStatus({ automatica })
       if (!isCurrent()) return
       setStatus(nextStatus)
       if (!nextStatus.connected) {
@@ -241,10 +243,10 @@ export function FilteredGmailInboxPage() {
         setEstadosExtraccion({})
         return
       }
-      const nuevo = await inboxStore.loadListado(folder, filtroCorreo, { force })
+      const nuevo = await inboxStore.loadListado(folder, filtroCorreo, { force, automatica })
       if (!isCurrent()) return
       aplicarListado(nuevo)
-      void inboxStore.loadEstados({ force }).then((mapa) => { if (isCurrent()) setEstadosExtraccion(mapa) }).catch(() => undefined)
+      void inboxStore.loadEstados({ force, automatica }).then((mapa) => { if (isCurrent()) setEstadosExtraccion(mapa) }).catch(() => undefined)
     } catch (requestError) {
       if (!isCurrent()) return
       setError(requestError instanceof Error ? requestError.message : 'No se pudo consultar Gmail.')
@@ -281,7 +283,7 @@ export function FilteredGmailInboxPage() {
         if (!vivo) return
         setAutomatico(estado)
         const extraidos = Object.values(estado.adjuntos).filter((adjunto) => adjunto.estado === 'extraido' || adjunto.estado === 'error').length
-        if (extraidosAuto.current !== null && extraidos !== extraidosAuto.current) void recargarBandeja.current(true)
+        if (extraidosAuto.current !== null && extraidos !== extraidosAuto.current) void recargarBandeja.current(true, true)
         extraidosAuto.current = extraidos
       } catch {
         if (vivo) setAutomatico(null) // Sin Gmail conectado o sin backend: el indicador simplemente no se muestra.
@@ -575,7 +577,9 @@ export function ExtractionTabsWorkspace({ archivos, lote, mode, onModeChange }: 
     const alOcultar = () => escribirBorradores.current()
     window.addEventListener('beforeunload', alSalir)
     window.addEventListener('pagehide', alOcultar)
-    return () => { window.removeEventListener('beforeunload', alSalir); window.removeEventListener('pagehide', alOcultar) }
+    // La sesión se cierra por inactividad: el login reemplaza la app, así que los borradores se escriben ya.
+    window.addEventListener(EVENTO_GUARDAR_BORRADORES, alOcultar)
+    return () => { window.removeEventListener('beforeunload', alSalir); window.removeEventListener('pagehide', alOcultar); window.removeEventListener(EVENTO_GUARDAR_BORRADORES, alOcultar) }
   }, [hayQueAvisar])
 
   // Aviso al navegar dentro de la app (otra sección u otro lote). Cambiar de pestaña no cambia la URL.

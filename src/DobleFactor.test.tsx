@@ -93,8 +93,8 @@ describe('Mi perfil → Doble factor', () => {
 
 describe('administración del doble factor', () => {
   it('Configuración → Acceso: interruptor "Exigir doble factor a todos"', async () => {
-    api.config.mockResolvedValue({ habilitado: true, horas_inactividad: 8, exigir_doble_factor: false, hay_admin: true, actualizado: null, actualizado_por: null })
-    api.guardarConfig.mockResolvedValue({ habilitado: true, horas_inactividad: 8, exigir_doble_factor: true, hay_admin: true, actualizado: null, actualizado_por: 'admin' })
+    api.config.mockResolvedValue({ habilitado: true, minutos_inactividad: 15, horas_maximas: 8, exigir_doble_factor: false, hay_admin: true, actualizado: null, actualizado_por: null })
+    api.guardarConfig.mockResolvedValue({ habilitado: true, minutos_inactividad: 15, horas_maximas: 8, exigir_doble_factor: true, hay_admin: true, actualizado: null, actualizado_por: 'admin' })
     render(<SeccionAcceso onNotice={vi.fn()} onError={vi.fn()} />)
     fireEvent.click(await screen.findByRole('switch', { name: 'Exigir doble factor a todos' }))
     await waitFor(() => expect(api.guardarConfig).toHaveBeenCalledWith({ exigir_doble_factor: true }))
