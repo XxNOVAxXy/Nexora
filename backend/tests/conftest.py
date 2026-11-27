@@ -1,16 +1,35 @@
-"""Configuración común de pytest: ninguna prueba escribe en storage/ ni en backend/data reales.
+"""Configuración común de pytest: ninguna prueba escribe en storage/ ni en backend/data reales ni lee el .env real.
 
-La recepción de ``main`` (originales, documentos y eventos) y el login (configuración, usuarios y sesiones) se
-redirigen a una carpeta temporal por prueba.
+- Antes de importar la app, ``NEXORA_DATOS_DIR`` y ``NEXORA_STORAGE_DIR`` apuntan a un directorio temporal de la
+  corrida y ``NEXORA_SIN_DOTENV=1`` evita cargar el .env (ver ``backend/app/config.py``).
+- Además, la recepción de ``main`` (originales, documentos y eventos) y el login (configuración, usuarios y sesiones)
+  se redirigen a una carpeta temporal por prueba.
+- Guardia: al terminar se compara ``backend/data`` y ``storage`` reales con una foto tomada al empezar; si algo
+  cambió, la corrida falla con la lista de archivos.
+
+Corre las pruebas con ``pytest backend/tests`` (``python -m unittest`` no carga este archivo).
 """
 
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
 import pytest
+
+RAIZ_PROYECTO = Path(__file__).resolve().parents[2]
+CARPETAS_REALES = (RAIZ_PROYECTO / "backend" / "data", RAIZ_PROYECTO / "storage")
+_TEMPORAL_CORRIDA = Path(tempfile.mkdtemp(prefix="nexora-pruebas-"))
+
+os.environ["NEXORA_SIN_DOTENV"] = "1"
+os.environ["NEXORA_DATOS_DIR"] = str(_TEMPORAL_CORRIDA / "data")
+os.environ["NEXORA_STORAGE_DIR"] = str(_TEMPORAL_CORRIDA / "storage")
+# Variables del .env que la app lee directamente: vacías para que nada apunte a servicios o datos reales.
+for _variable in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_GEMINI_API_KEY", "GEMINI_API_KEY", "SAVEDATA_URL",
+                  "NEXORA_PREFIJO_TABLAS", "NEXORA_COOKIE_SEGURA", "NEXORA_INTERVALO_MINUTOS"):
+    os.environ[_variable] = ""
 
 # Las pruebas nunca usan la base de datos real: aunque el .env diga NEXORA_ALMACEN=db, aquí todo es JSON y sin
 # DATABASE_URL (python-dotenv no sobrescribe variables que ya existen). Las pruebas de db usan SQLite en memoria.
@@ -56,3 +75,55 @@ def _recepcion_temporal():
             yield raiz
         finally:
             main.recepcion.originales.raiz, main.recepcion.documentos.raiz, main.recepcion.eventos.raiz = anteriores
+
+
+# --- Guardia de datos reales ---------------------------------------------------------------------------------
+
+def _foto(carpetas: tuple[Path, ...]) -> dict[str, tuple[int, int]]:
+    foto: dict[str, tuple[int, int]] = {}
+    for carpeta in carpetas:
+        if not carpeta.exists():
+            continue
+        for archivo in carpeta.rglob("*"):
+            try:
+                if archivo.is_file():
+                    estado = archivo.stat()
+                    foto[str(archivo.relative_to(RAIZ_PROYECTO))] = (estado.st_mtime_ns, estado.st_size)
+            except OSError:
+                continue
+    return foto
+
+
+def diferencias(antes: dict[str, tuple[int, int]], despues: dict[str, tuple[int, int]]) -> list[str]:
+    cambios = [f"nuevo: {ruta}" for ruta in sorted(despues.keys() - antes.keys())]
+    cambios += [f"borrado: {ruta}" for ruta in sorted(antes.keys() - despues.keys())]
+    cambios += [f"modificado: {ruta}" for ruta in sorted(antes.keys() & despues.keys()) if antes[ruta] != despues[ruta]]
+    return cambios
+
+
+def mensaje_guardia(cambios: list[str], limite: int = 20) -> str:
+    lineas = cambios[:limite] + ([f"... y {len(cambios) - limite} más"] if len(cambios) > limite else [])
+    return ("Cambiaron archivos en backend/data o storage/ reales durante las pruebas.\n"
+            "¿Está corriendo el backend o el ciclo automático de Nexora? Si es así, detenlo y vuelve a correr pytest;\n"
+            "si no, alguna prueba escribe en datos reales y hay que aislarla.\n  " + "\n  ".join(lineas))
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    session.config._nexora_foto = _foto(CARPETAS_REALES)  # type: ignore[attr-defined]
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    antes = getattr(session.config, "_nexora_foto", None)
+    shutil.rmtree(_TEMPORAL_CORRIDA, ignore_errors=True)
+    if antes is None:
+        return
+    cambios = diferencias(antes, _foto(CARPETAS_REALES))
+    if cambios:
+        reportero = session.config.pluginmanager.get_plugin("terminalreporter")
+        texto = mensaje_guardia(cambios)
+        if reportero is not None:
+            reportero.write_sep("=", "GUARDIA DE DATOS REALES", red=True)
+            reportero.write_line(texto)
+        else:
+            print(texto)
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

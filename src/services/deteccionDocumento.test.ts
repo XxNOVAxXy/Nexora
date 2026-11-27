@@ -110,3 +110,42 @@ describe('detección: disposiciones de otros bancos', () => {
     expect(datos.filas.map((fila) => [fila.celdas.concepto?.texto, fila.celdas.cargo?.recuadro.pagina ?? fila.celdas.abono?.recuadro.pagina])).toEqual([['PAGO', 1], ['DEPOSITO', 2]])
   })
 })
+
+describe('detección: líneas de totales', () => {
+  const encabezado: LineaPdf[] = [[50, 760, 9, 'FECHA'], [115, 760, 9, 'CONCEPTO'], [380, 760, 9, 'CARGO'], [445, 760, 9, 'ABONO'], [510, 760, 9, 'SALDO']]
+  const conceptos = (lineas: LineaPdf[]) => detectarDatos([fragmentos([...encabezado, ...lineas])]).filas.map((fila) => fila.celdas.concepto?.texto)
+  const despuesDeTotales: LineaPdf[] = [[50, 715, 8, '03/10/2026'], [115, 715, 8, 'NO ES MOVIMIENTO'], [380, 715, 8, '1.00']]
+
+  it('un movimiento con fecha cuyo concepto empieza con "TOTAL" no corta la tabla', () => {
+    expect(conceptos([
+      [50, 745, 8, '01/10/2026'], [115, 745, 8, 'TOTAL PLAY PAGO SERVICIO'], [380, 745, 8, '599.00'], [510, 745, 8, '9,401.00'],
+      [50, 730, 8, '02/10/2026'], [115, 730, 8, 'DEPOSITO'], [445, 730, 8, '100.00'], [510, 730, 8, '9,501.00'],
+    ])).toEqual(['TOTAL PLAY PAGO SERVICIO', 'DEPOSITO'])
+  })
+
+  it('"TOTAL" sin fecha cierra la tabla y lo de abajo ya no son movimientos', () => {
+    expect(conceptos([
+      [50, 745, 8, '01/10/2026'], [115, 745, 8, 'PAGO'], [380, 745, 8, '10.00'], [510, 745, 8, '90.00'],
+      [115, 730, 9, 'TOTAL'], [380, 730, 9, '10.00'],
+      ...despuesDeTotales,
+    ])).toEqual(['PAGO'])
+  })
+
+  it('"Total de cargos", "Totales:" y "Subtotal" sin fecha también cierran la tabla', () => {
+    for (const etiqueta of ['Total de cargos', 'Totales:', 'Subtotal']) {
+      expect(conceptos([
+        [50, 745, 8, '01/10/2026'], [115, 745, 8, 'PAGO'], [380, 745, 8, '10.00'], [510, 745, 8, '90.00'],
+        [115, 730, 9, etiqueta], [380, 730, 9, '10.00'],
+        ...despuesDeTotales,
+      ]), etiqueta).toEqual(['PAGO'])
+    }
+  })
+
+  it('una línea sin fecha que continúa un concepto con "TOTAL PLAY" no cierra la tabla', () => {
+    expect(conceptos([
+      [50, 745, 8, '01/10/2026'], [115, 745, 8, 'DOMICILIACION'], [380, 745, 8, '599.00'], [510, 745, 8, '9,401.00'],
+      [115, 735, 8, 'TOTAL PLAY'],
+      [50, 720, 8, '02/10/2026'], [115, 720, 8, 'DEPOSITO'], [445, 720, 8, '100.00'], [510, 720, 8, '9,501.00'],
+    ])).toEqual(['DOMICILIACION TOTAL PLAY', 'DEPOSITO'])
+  })
+})

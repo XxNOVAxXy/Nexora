@@ -137,7 +137,21 @@ function unir(a: Recuadro, b: Recuadro): Recuadro {
   return { pagina: a.pagina, x, y, ancho: Math.max(a.x + a.ancho, b.x + b.ancho) - x, alto: Math.max(a.y + a.alto, b.y + b.alto) - y }
 }
 
-const esLineaDeTotales = (linea: Linea) => linea.segmentos.some((segmento) => /^total(es)?\b/.test(normalizarEtiqueta(segmento.texto)))
+/**
+ * Etiqueta de una línea de totales: "Total", "Totales", "Subtotal", "Total de cargos", "Total del periodo"... Solo
+ * palabras de totales: "TOTAL PLAY PAGO SERVICIO" (un concepto que empieza con "TOTAL") no es una etiqueta.
+ */
+const ETIQUETA_TOTALES = /^(sub ?)?total(es)?( (de|del|en))?( (los|las|el|la))?( (cargos?|abonos?|retiros?|depositos?|movimientos?|comisiones|periodo|mes|general|operaciones|compras|pagos?|debitos?|creditos?|intereses|iva|disposiciones))*$/
+
+/**
+ * Cierra la tabla solo una línea SIN fecha en la columna de fecha cuyo texto (sin los importes) es una etiqueta de
+ * totales. Un movimiento con fecha cuyo concepto empieza con "TOTAL" sigue siendo un movimiento.
+ */
+function esLineaDeTotales(linea: Linea, columnas: Columna[]): boolean {
+  if (linea.segmentos.some((segmento) => columnaDe(segmento, columnas) === 'fecha' && esFecha(segmento.texto))) return false
+  const etiqueta = normalizarEtiqueta(linea.segmentos.filter((segmento) => !esImporte(segmento.texto)).map((segmento) => segmento.texto).join(' '))
+  return ETIQUETA_TOTALES.test(etiqueta)
+}
 
 /** Valor de una etiqueta del resumen: lo que sigue a los dos puntos, o el segmento a su derecha en la misma línea. */
 function valorDeEtiqueta(campo: CampoResumenDocumento, segmento: Segmento, linea: Linea, usados: Set<number>): { texto: string; recuadro: Recuadro } | null {
@@ -187,7 +201,7 @@ export function detectarDatos(paginas: PaginaTexto[]): DatosDocumento {
       continue
     }
     if (!columnas || !enTabla) continue
-    if (esLineaDeTotales(linea)) {
+    if (esLineaDeTotales(linea, columnas)) {
       enTabla = false
       continue
     }

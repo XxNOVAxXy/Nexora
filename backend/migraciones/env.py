@@ -1,7 +1,10 @@
 """Entorno de Alembic: la URL sale de DATABASE_URL (.env), nunca de alembic.ini.
 
 - La tabla de versiones lleva el prefijo de las tablas: ``nexora_alembic_version`` (``NEXORA_PREFIJO_TABLAS``).
-- Las pruebas pasan su propia conexión en ``config.attributes["connection"]`` (SQLite en memoria).
+- Las pruebas pasan su propia conexión en ``config.attributes["connection"]`` (SQLite en memoria) o una URL en
+  ``config.attributes["database_url"]`` (SQLite en archivo temporal), para nunca tocar la base del .env.
+- En línea, la versión se confirma con un commit explícito: la revisión previa de la tabla de versiones abre una
+  transacción implícita y, sin el commit, Alembic no confirmaba el INSERT/UPDATE de la versión (MySQL sí aplicaba el DDL).
 - Sin conexión (``--sql``, para generar los scripts de ``docs/db/actualizaciones``) basta el dialecto: se toma de
   ``-x url=...`` o de ``config.attributes["url"]`` y, si no hay, de DATABASE_URL.
 """
@@ -64,12 +67,15 @@ def run_migrations_online() -> None:
     if conexion is not None:
         _migrar(conexion)
         return
-    if not settings.database_url:
+    url = config.attributes.get("database_url") or settings.database_url
+    if not url:
         raise SystemExit("Falta DATABASE_URL en el .env.")
-    motor = crear_motor(settings.database_url)
+    motor = crear_motor(url)
     try:
         with motor.connect() as conexion:
             _migrar(conexion)
+            # Si la revisión previa dejó abierta una transacción, Alembic no la confirma: se confirma aquí.
+            conexion.commit()
     finally:
         motor.dispose()
 
