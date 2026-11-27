@@ -142,7 +142,7 @@ oauth_states: dict[str, datetime] = {}
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
                                  registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs),
-                                 cifrador=lambda: Cifrador(settings.llave_cifrado))
+                                 cifrador=lambda: Cifrador(settings.llave_cifrado), pestanas=repositorios.pestanas)
 app.include_router(crear_rutas_acceso(lambda: servicio_acceso, lambda: repositorios.propietarios, lambda: _cuentas_conocidas()))
 
 

@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.7.8+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0004_prefijo_tablas
+-- Versión de la estructura: 0005_usuario_pestanas
 --
--- Crea las 6 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 7 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -132,7 +132,7 @@ CREATE TABLE `nexora_sesiones` (
   `usuario_id`       BIGINT       NOT NULL COMMENT 'Usuario de la sesión (nexora_usuarios.id)',
   `estado`           VARCHAR(20)  NOT NULL DEFAULT 'activa' COMMENT 'activa, falta_codigo o falta_configurar (doble factor)',
   `creada`           DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Inicio de la sesión (UTC)',
-  `ultima_actividad` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Última actividad (UTC): vence por inactividad, 8 h por defecto',
+  `ultima_actividad` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Última actividad (UTC): vence tras 15 min sin actividad por defecto (tope absoluto desde creada: 8 h)',
   `ip`               VARCHAR(45)  NULL COMMENT 'Dirección IP desde donde se inició',
   `agente`           VARCHAR(255) NULL COMMENT 'Navegador desde donde se inició',
   CONSTRAINT `nexora_uq_sesiones_token`   UNIQUE (`token_hash`),
@@ -141,9 +141,20 @@ CREATE TABLE `nexora_sesiones` (
 CREATE INDEX `nexora_ix_sesiones_usuario`   ON `nexora_sesiones` (`usuario_id`);
 CREATE INDEX `nexora_ix_sesiones_actividad` ON `nexora_sesiones` (`ultima_actividad`);
 
--- 7. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
+-- 7. PESTAÑAS POR USUARIO -------------------------------------------------------------------------------------------
+CREATE TABLE `nexora_usuario_pestanas` (
+  `id`         BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `usuario_id` BIGINT      NOT NULL COMMENT 'Operador al que se le da la pestaña (nexora_usuarios.id); los administradores ven todas',
+  `pestana`    VARCHAR(40) NOT NULL COMMENT 'Id de la pestaña del catálogo (src/compartido/pestanas.json): correos, extraccion, captura, envios, config.*, imap',
+  `creado`     DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo se asignó (UTC)',
+  CONSTRAINT `nexora_uq_usuario_pestanas`         UNIQUE (`usuario_id`, `pestana`),
+  CONSTRAINT `nexora_fk_usuario_pestanas_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: pestañas que ve cada operador (permisos por pestaña)';
+CREATE INDEX `nexora_ix_usuario_pestanas_usuario` ON `nexora_usuario_pestanas` (`usuario_id`);
+
+-- 8. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0004_prefijo_tablas');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0005_usuario_pestanas');

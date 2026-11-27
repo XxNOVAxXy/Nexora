@@ -9,7 +9,7 @@ El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defec
 | Archivo | Para qué |
 |---|---|
 | `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
-| `actualizaciones/0001_baseline.sql` … `0004_prefijo_tablas.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+| `actualizaciones/0001_baseline.sql` … `0005_usuario_pestanas.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
 
 > **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
 > 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
@@ -89,8 +89,8 @@ Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los
 ## C. Verificar la versión instalada
 
 ```sql
-SELECT version_num FROM nexora_alembic_version;           -- hoy: 0004_prefijo_tablas
-SHOW TABLES LIKE 'nexora\_%';                             -- las 6 tablas + nexora_alembic_version
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0005_usuario_pestanas
+SHOW TABLES LIKE 'nexora\_%';                             -- las 7 tablas + nexora_alembic_version
 ```
 
 O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_alembic`, los registros por tabla y si falta alguna.
@@ -101,6 +101,7 @@ O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_a
 | `0002_recepcion_origen_detalle` | `documentos.recepcion`, `eventos.origen`, `eventos.detalle`. |
 | `0003_login` | Bloqueo y doble factor en `usuarios`; la tabla `sesiones`. |
 | `0004_prefijo_tablas` | El prefijo `nexora_` en todas las tablas (y en la de versiones). |
+| `0005_usuario_pestanas` | La tabla `nexora_usuario_pestanas` (qué pestañas ve cada operador). A cada operador que ya existía le da Correos, Extracción, Captura manual y Envíos, lo que veía por su rol. |
 
 ## D. Cambiar el prefijo (cuando haya nombre final del producto)
 

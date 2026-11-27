@@ -32,7 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..contexto_usuario import USUARIO_SISTEMA, usuario_actual
-from ..db import CuentaCorreo, Documento, Envio, Evento, Sesion, Usuario, a_iso, a_utc, ahora_utc
+from ..db import CuentaCorreo, Documento, Envio, Evento, Sesion, Usuario, UsuarioPestana, a_iso, a_utc, ahora_utc
 from ..seguridad import Cifrador, hash_contrasena
 from .documentos import estado_y_motivo
 from .eventos import CUENTA_ACCESO, ETAPAS, MAX_LISTADO, MAX_MENSAJE
@@ -631,3 +631,33 @@ class EnviosDb:
                      "estado": fila.estado, "origen": fila.origen, "http_status": fila.codigo_http, "respuesta": fila.respuesta,
                      "cuerpo": None if fila.datos_enviados is None else json.dumps(fila.datos_enviados, ensure_ascii=False), "iniciado_en": a_iso(fila.fecha)}
                     for fila in filas]
+
+
+class PestanasDb:
+    """Tabla ``usuario_pestanas`` (migración 0005, que ya les dio a los operadores existentes sus pestañas)."""
+
+    def __init__(self, sesiones: sessionmaker[Session]) -> None:
+        self.sesiones = sesiones
+
+    def inicializado(self) -> bool:
+        return True
+
+    def de(self, usuario_id: str) -> list[str]:
+        if not str(usuario_id).isdigit():
+            return []
+        with self.sesiones.begin() as sesion:
+            return list(sesion.scalars(select(UsuarioPestana.pestana).where(UsuarioPestana.usuario_id == int(usuario_id)).order_by(UsuarioPestana.id)))
+
+    def fijar(self, usuario_id: str, pestanas: list[str]) -> None:
+        if not str(usuario_id).isdigit():
+            raise ValueError("Id de usuario inválido.")
+        with self.sesiones.begin() as sesion:
+            sesion.execute(delete(UsuarioPestana).where(UsuarioPestana.usuario_id == int(usuario_id)))
+            sesion.add_all([UsuarioPestana(usuario_id=int(usuario_id), pestana=pestana, creado=ahora_utc()) for pestana in dict.fromkeys(pestanas)])
+
+    def todas(self) -> dict[str, list[str]]:
+        salida: dict[str, list[str]] = {}
+        with self.sesiones.begin() as sesion:
+            for usuario_id, pestana in sesion.execute(select(UsuarioPestana.usuario_id, UsuarioPestana.pestana).order_by(UsuarioPestana.usuario_id, UsuarioPestana.id)):
+                salida.setdefault(str(usuario_id), []).append(pestana)
+        return salida

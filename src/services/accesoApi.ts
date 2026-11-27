@@ -1,6 +1,7 @@
 /** Login de Nexora: estado de la sesión, entrar y salir, y la configuración del acceso (solo administradores). */
 import { request } from './extraccionesApi'
 import { automatica } from './sesionFetch'
+import { IDS_PESTANAS } from '../compartido/pestanas'
 
 export type Rol = 'admin' | 'operador'
 export type EstadoSesion = 'activa' | 'falta_codigo' | 'falta_configurar'
@@ -16,6 +17,8 @@ export type UsuarioAcceso = {
   ultimo_acceso?: string | null
   creado?: string | null
   bloqueado_hasta?: string | null
+  /** Pestañas que ve (todas para un administrador). */
+  pestanas?: string[]
 }
 export type EstadoAcceso = {
   habilitado: boolean
@@ -23,6 +26,8 @@ export type EstadoAcceso = {
   estado_sesion: EstadoSesion | null
   usuario: UsuarioAcceso | null
   exigir_doble_factor: boolean
+  /** Pestañas del usuario en sesión (todas para un administrador o para «sistema» con el login apagado). */
+  pestanas?: string[]
 }
 export type ConfigAcceso = {
   habilitado: boolean
@@ -35,15 +40,15 @@ export type ConfigAcceso = {
   actualizado: string | null
   actualizado_por: string | null
 }
-export type UsuarioNuevo = { usuario: string; nombre: string; correo?: string | null; rol: Rol; contrasena: string }
-export type EdicionUsuario = Partial<{ nombre: string; correo: string | null; rol: Rol; activo: boolean }>
+export type UsuarioNuevo = { usuario: string; nombre: string; correo?: string | null; rol: Rol; contrasena: string; pestanas?: string[] }
+export type EdicionUsuario = Partial<{ nombre: string; correo: string | null; rol: Rol; activo: boolean; pestanas: string[] }>
 export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
 /** Paso 1 del doble factor: el QR (imagen SVG) y el secreto para escribirlo a mano en la app autenticadora. */
 export type InicioDobleFactor = { secreto: string; uri: string; qr: string }
 
 /** Lo que el usuario sin sesión ve si no hay backend o el login está apagado: el usuario "sistema" con todos los permisos. */
 export const ESTADO_SIN_LOGIN: EstadoAcceso = {
-  habilitado: false, autenticado: true, estado_sesion: 'activa', exigir_doble_factor: false,
+  habilitado: false, autenticado: true, estado_sesion: 'activa', exigir_doble_factor: false, pestanas: IDS_PESTANAS,
   usuario: { id: null, usuario: 'sistema', nombre: 'Sistema', correo: null, rol: 'admin', sistema: true, doble_factor: false },
 }
 

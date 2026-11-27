@@ -201,3 +201,68 @@ class PropietariosJson:
 
     def todos(self) -> dict[str, str]:
         return self._leer()
+
+
+class RepoPestanas(Protocol):
+    """Pestañas asignadas a cada operador (los administradores ven todas: no se guardan)."""
+
+    def de(self, usuario_id: str) -> list[str]: ...
+    def fijar(self, usuario_id: str, pestanas: list[str]) -> None: ...
+    def todas(self) -> dict[str, list[str]]: ...
+    def inicializado(self) -> bool: ...
+
+
+class PestanasJson:
+    """``pestanas.json``: id del usuario → lista de pestañas. Si el archivo no existe, aún no se migró (``inicializado``
+    es False): el servicio lo crea dándole a cada operador las pestañas predeterminadas (igual que la migración 0005)."""
+
+    def __init__(self, ruta: Path) -> None:
+        self.ruta = ruta
+        self._lock = threading.Lock()
+
+    def _leer(self) -> dict[str, list[str]]:
+        if not self.ruta.exists():
+            return {}
+        datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+        usuarios = datos.get("usuarios") if isinstance(datos, dict) else None
+        return {str(k): [str(p) for p in v] for k, v in (usuarios or {}).items() if isinstance(v, list)}
+
+    def inicializado(self) -> bool:
+        return self.ruta.exists()
+
+    def inicializar(self, asignaciones: dict[str, list[str]]) -> None:
+        """Crea el archivo de una vez (migración del modo json); si ya existe no hace nada."""
+        with self._lock:
+            if not self.ruta.exists():
+                escribir_atomico(self.ruta, {"schema": 1, "usuarios": {str(k): list(v) for k, v in asignaciones.items()}})
+
+    def de(self, usuario_id: str) -> list[str]:
+        return self._leer().get(str(usuario_id), [])
+
+    def fijar(self, usuario_id: str, pestanas: list[str]) -> None:
+        with self._lock:
+            todas = self._leer()
+            todas[str(usuario_id)] = list(pestanas)
+            escribir_atomico(self.ruta, {"schema": 1, "usuarios": todas})
+
+    def todas(self) -> dict[str, list[str]]:
+        return self._leer()
+
+
+class PestanasMemoria:
+    """Para un ``ServicioAcceso`` sin almacén de pestañas (pruebas sueltas)."""
+
+    def __init__(self) -> None:
+        self._datos: dict[str, list[str]] = {}
+
+    def inicializado(self) -> bool:
+        return True
+
+    def de(self, usuario_id: str) -> list[str]:
+        return list(self._datos.get(str(usuario_id), []))
+
+    def fijar(self, usuario_id: str, pestanas: list[str]) -> None:
+        self._datos[str(usuario_id)] = list(pestanas)
+
+    def todas(self) -> dict[str, list[str]]:
+        return {k: list(v) for k, v in self._datos.items()}

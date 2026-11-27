@@ -1,4 +1,4 @@
-"""Modelos de las 6 tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
+"""Modelos de las 7 tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
 
 Todas las tablas llevan el prefijo de ``NEXORA_PREFIJO_TABLAS`` (por defecto ``nexora_``: ``nexora_usuarios``...),
 que sale de ``prefijo.py``; aquí solo se usa ``tabla("usuarios")``. Índices, restricciones únicas y llaves
@@ -11,7 +11,7 @@ CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime
 Estos modelos no crean ni cambian tablas: la estructura la llevan las migraciones de Alembic (``backend/migraciones``)
 y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, ``eventos.origen`` y
 ``eventos.detalle``; la ``0003`` agrega el login (bloqueo y doble factor en ``usuarios`` y la tabla ``sesiones``);
-la ``0004`` pone el prefijo a las tablas.
+la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -47,7 +47,7 @@ from .prefijo import NOMBRES_TABLAS, nombre, tabla
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "Sesion", "Usuario"]
+__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -191,3 +191,20 @@ class Sesion(Base):
     ultima_actividad: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
     ip: Mapped[str | None] = mapped_column(String(45), nullable=True)
     agente: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class UsuarioPestana(Base):
+    """Alembic 0005: qué pestañas ve cada operador (catálogo en ``src/compartido/pestanas.json``). Los administradores
+    ven todas y no tienen renglones."""
+
+    __tablename__ = tabla("usuario_pestanas")
+    __table_args__ = (
+        UniqueConstraint("usuario_id", "pestana", name=nombre("uq_usuario_pestanas")),
+        Index(nombre("ix_usuario_pestanas_usuario"), "usuario_id"),
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
+    usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_usuario_pestanas_usuario"), ondelete="CASCADE"),
+                                            nullable=False)
+    pestana: Mapped[str] = mapped_column(String(40), nullable=False)
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)

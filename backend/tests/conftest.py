@@ -46,14 +46,15 @@ def _acceso_temporal(_recepcion_temporal):
     """Login apagado y en archivos temporales (nunca backend/data/acceso real). Las pruebas del login lo encienden."""
     from backend.app import main
     from backend.app.acceso import ConfigAcceso, ServicioAcceso
-    from backend.app.repos.usuarios import PropietariosJson, SesionesJson, UsuariosJson
+    from backend.app.repos.usuarios import PestanasJson, PropietariosJson, SesionesJson, UsuariosJson
 
     anterior = main.servicio_acceso
     propietarios_anterior = main.repositorios.propietarios
     raiz = _recepcion_temporal / "acceso"
     main.repositorios.propietarios = PropietariosJson(raiz / "propietarios.json")
     main.servicio_acceso = ServicioAcceso(UsuariosJson(raiz / "usuarios.json"), SesionesJson(raiz / "sesiones.json"), ConfigAcceso(raiz / "config.json"),
-                                          registrar_evento=lambda *args, **kwargs: main.recepcion.eventos.registrar(*args, **kwargs))
+                                          registrar_evento=lambda *args, **kwargs: main.recepcion.eventos.registrar(*args, **kwargs),
+                                          pestanas=PestanasJson(raiz / "pestanas.json"))
     try:
         yield main.servicio_acceso
     finally:

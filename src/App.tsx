@@ -32,6 +32,7 @@ import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocument
 import { TiposDocumentoSeccion } from './TiposDocumento'
 import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
 import { EVENTO_GUARDAR_BORRADORES } from './services/sesionFetch'
+import { pestanaDeRuta, pestanaPorId, pestanasPermitidas, primeraRuta, puedeVer } from './compartido/pestanas'
 import { PerfilPage, UsuariosPage } from './Usuarios'
 import {
   ArrowDownToLine,
@@ -82,15 +83,56 @@ type Icon = typeof Inbox
 type ExtractionMode = 'manual' | 'gemini'
 
 // ``soloAdmin``: el operador no ve Configuración, Cuentas IMAP ni Usuarios (el backend también lo impide).
-const navSections: { label: string; items: { to: string; label: string; icon: Icon; soloAdmin?: boolean }[] }[] = [
-  { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail }, { to: '/extraction', label: 'Extracción', icon: FileSearch }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen }, { to: '/envios', label: 'Envíos', icon: Send }] },
-  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, soloAdmin: true }, { to: '/imap', label: 'Cuentas IMAP', icon: Server, soloAdmin: true }, { to: '/usuarios', label: 'Usuarios', icon: Users, soloAdmin: true }] },
+/** Menú: cada entrada es una pestaña del catálogo (``src/compartido/pestanas.json``). Configuración aparece si el
+ * usuario tiene al menos una de sus secciones y lleva a la primera permitida. */
+const navSections: { label: string; items: { to: string; label: string; icon: Icon; pestanas: string[] }[] }[] = [
+  { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail, pestanas: ['correos'] }, { to: '/extraction', label: 'Extracción', icon: FileSearch, pestanas: ['extraccion'] }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen, pestanas: ['captura'] }, { to: '/envios', label: 'Envíos', icon: Send, pestanas: ['envios'] }] },
+  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.conexiones', 'config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.acceso'] }, { to: '/imap', label: 'Cuentas IMAP', icon: Server, pestanas: ['imap'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }] },
 ]
 
-/** Pantallas solo para administradores: un operador que llega por la dirección vuelve a Correos. */
-function SoloAdmin({ children }: { children: React.ReactNode }) {
+type EstadoSinPermiso = { sinPermiso?: string }
+
+/** Pantalla de una pestaña: sin permiso (p. ej. escribiendo la dirección) vuelve a la primera permitida con un aviso.
+ * El backend también lo revisa (403): esto solo evita mostrar una pantalla que no podría usar. */
+function ConPestana({ id, children }: { id: string; children: React.ReactNode }) {
   const { estado } = useAcceso()
-  return esAdmin(estado) ? <>{children}</> : <Navigate to="/emails" replace />
+  const { pathname } = useLocation()
+  if (puedeVer(estado, id)) return <>{children}</>
+  const etiqueta = pestanaDeRuta(pathname)?.etiqueta ?? 'esa pantalla'
+  return <Navigate to={primeraRuta(estado)} replace state={{ sinPermiso: etiqueta } satisfies EstadoSinPermiso} />
+}
+
+/** "/" y "/configuracion": a la primera pestaña (o sección) permitida. */
+function Inicio() {
+  const { estado } = useAcceso()
+  const { state } = useLocation()
+  return <Navigate to={primeraRuta(estado)} replace state={state} />
+}
+function InicioConfiguracion() {
+  const { estado } = useAcceso()
+  const seccion = pestanasPermitidas(estado).find((id) => id.startsWith('config.'))
+  return seccion ? <Navigate to={`/configuracion/${seccion.slice('config.'.length)}`} replace /> : <ConPestana id="config.conexiones"><></></ConPestana>
+}
+function ConSeccionConfig({ children }: { children: React.ReactNode }) {
+  const { seccion } = useParams()
+  // Una sección que no existe vuelve a /configuracion (que lleva a la primera permitida), sin aviso de permisos.
+  if (!pestanaPorId(`config.${seccion ?? ''}`)) return <Navigate to="/configuracion" replace />
+  return <ConPestana id={`config.${seccion ?? ''}`}>{children}</ConPestana>
+}
+
+function AvisoSinPermiso() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const etiqueta = (location.state as EstadoSinPermiso | null)?.sinPermiso
+  if (!etiqueta) return null
+  return <div role="alert" className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+    <span>Tu usuario no tiene acceso a <strong>{etiqueta}</strong>. Pídele a un administrador que te dé esa pestaña.</span>
+    <button type="button" className="text-xs font-semibold text-amber-800 hover:underline" onClick={() => navigate(location.pathname + location.search, { replace: true, state: null })}>Cerrar</button>
+  </div>
+}
+
+function SinPestanas() {
+  return <div className="panel p-6 text-sm text-slate-600"><div className="font-display text-lg font-bold text-ink">Sin pestañas asignadas</div><p className="mt-1">Tu usuario todavía no tiene ninguna pantalla asignada. Pídele a un administrador que te dé acceso; mientras tanto puedes revisar <Link to="/perfil" className="font-semibold text-coral hover:underline">Mi perfil</Link>.</p></div>
 }
 
 /** Campos de la configuración que se aplican a un resultado de Gemini: los de su tipo o, en un estado de cuenta, los de siempre. */
@@ -108,18 +150,20 @@ function App() {
       <div className="lg:pl-[250px]">
         <Topbar onMenu={() => setSidebarOpen(true)} />
         <main className="mx-auto max-w-[1440px] px-5 pb-10 pt-6 sm:px-8 lg:px-10">
+          <AvisoSinPermiso />
           <Routes>
-            <Route path="/" element={<FilteredGmailInboxPage />} />
-            <Route path="/emails" element={<FilteredGmailInboxPage />} />
-            <Route path="/extraction" element={<ExtractionWorkspace />} />
-            <Route path="/envios" element={<HistorialEnviosPage />} />
-            <Route path="/bandeja" element={<BandejaCapturaPage />} />
-            <Route path="/imap" element={<SoloAdmin><CuentasImapPage /></SoloAdmin>} />
-            <Route path="/usuarios" element={<SoloAdmin><UsuariosPage /></SoloAdmin>} />
+            <Route path="/" element={<Inicio />} />
+            <Route path="/emails" element={<ConPestana id="correos"><FilteredGmailInboxPage /></ConPestana>} />
+            <Route path="/extraction" element={<ConPestana id="extraccion"><ExtractionWorkspace /></ConPestana>} />
+            <Route path="/envios" element={<ConPestana id="envios"><HistorialEnviosPage /></ConPestana>} />
+            <Route path="/bandeja" element={<ConPestana id="captura"><BandejaCapturaPage /></ConPestana>} />
+            <Route path="/imap" element={<ConPestana id="imap"><CuentasImapPage /></ConPestana>} />
+            <Route path="/usuarios" element={<ConPestana id="usuarios"><UsuariosPage /></ConPestana>} />
             <Route path="/perfil" element={<PerfilPage />} />
-            <Route path="/settings" element={<Navigate to="/configuracion/conexiones" replace />} />
-            <Route path="/configuracion" element={<Navigate to="/configuracion/conexiones" replace />} />
-            <Route path="/configuracion/:seccion" element={<SoloAdmin><SettingsPageV3 /></SoloAdmin>} />
+            <Route path="/sin-pestanas" element={<SinPestanas />} />
+            <Route path="/settings" element={<Navigate to="/configuracion" replace />} />
+            <Route path="/configuracion" element={<InicioConfiguracion />} />
+            <Route path="/configuracion/:seccion" element={<ConSeccionConfig><SettingsPageV3 /></ConSeccionConfig>} />
           </Routes>
         </main>
       </div>
@@ -130,6 +174,7 @@ function App() {
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { estado } = useAcceso()
   const admin = esAdmin(estado)
+  const permitidas = pestanasPermitidas(estado)
   useSyncExternalStore(inboxStore.subscribe, inboxStore.version)
   useEffect(() => { void inboxStore.loadStatus().catch(() => undefined) }, [])
   const gmailStatus = inboxStore.cachedStatus()
@@ -152,7 +197,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           <div className="flex items-center gap-2.5"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-400/15 text-blue-300"><Landmark size={16} /></div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">Nexora</div><div className="text-[10px] text-slate-500">Espacio de trabajo</div></div></div>
         </div>
         <nav className="mt-8 flex-1">
-          {navSections.map((section) => ({ ...section, items: section.items.filter((item) => admin || !item.soloAdmin) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
+          {navSections.map((section) => ({ ...section, items: section.items.filter((item) => item.pestanas.some((id) => permitidas.includes(id))) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
         </nav>
         <div className="border-t border-white/10 pt-4"><UsuarioEnSesion onClose={onClose} /><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : gmailStatus?.sinAcceso ? <div className="rounded-lg bg-white/[.06] px-3 py-2 text-[10px] text-slate-400"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-slate-500" />Gmail no está asignado a tu usuario</div> : !admin ? <div className="rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Gmail sin conectar: avisa a un administrador</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
       </aside>
@@ -1762,6 +1807,8 @@ function GmailDocumentPreview({ messageId, attachmentId, filename, page, setPage
 
 export function SettingsPageV3() {
   const { seccion } = useParams()
+  const { estado: estadoAcceso } = useAcceso()
+  const verSeccion = (id: SeccionConfig) => puedeVer(estadoAcceso, `config.${id}`)
   const navigate = useNavigate()
   const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null)
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null)
@@ -1772,6 +1819,7 @@ export function SettingsPageV3() {
   const [savedata, setSavedata] = useState<ConfigSaveData | null>(null)
   const [sucursalPredeterminada, setSucursalPredeterminada] = useState('')
   useEffect(() => {
+    if (!verSeccion('savedata')) return
     void savedataApi.config().then((valor) => { setSavedata(valor); setSucursalPredeterminada(valor.sucursal_predeterminada === null ? '' : String(valor.sucursal_predeterminada)) }).catch((requestError: unknown) => setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración de SaveData.'))
   }, [])
   const guardarSucursal = async () => {
@@ -1781,10 +1829,10 @@ export function SettingsPageV3() {
   }
   const loadSettings = async () => {
     try {
-      const [nextGmail, nextGemini] = await Promise.all([inboxStore.loadStatus(), geminiApi.status()])
+      const [nextGmail, nextGemini] = await Promise.all([inboxStore.loadStatus(), verSeccion('conexiones') ? geminiApi.status() : Promise.resolve(null)])
       setGmailStatus(nextGmail)
       setGeminiStatus(nextGemini)
-      setModel(nextGemini.model)
+      if (nextGemini) setModel(nextGemini.model)
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración.') }
   }
   useEffect(() => { void loadSettings() }, [])
@@ -1810,7 +1858,7 @@ export function SettingsPageV3() {
   }, [])
   const avisar = useCallback((texto: string) => { setNotice(texto); setError(null) }, [])
   const activa = SECCIONES_CONFIG.find((item) => item.id === seccion)
-  if (!activa) return <Navigate to="/configuracion/conexiones" replace />
+  if (!activa) return <Navigate to="/configuracion" replace />
   const gmailConectado = Boolean(gmailStatus?.connected)
   const indicadores: Record<SeccionConfig, IndicadorSeccion | null> = {
     conexiones: gmailStatus && geminiStatus ? (gmailConectado && geminiStatus.enabled ? { ok: true, texto: 'Gmail y Gemini conectados' } : { ok: false, texto: 'Falta conectar Gmail o Gemini' }) : { ok: null, texto: 'Consultando' },
@@ -1852,8 +1900,9 @@ const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string;
 
 /** Menú de secciones de Configuración: columna a la izquierda en pantallas anchas; pestañas desplazables arriba en angostas. */
 function MenuSeccionesConfig({ indicadores }: { indicadores: Record<SeccionConfig, IndicadorSeccion | null> }) {
+  const { estado } = useAcceso()
   return <nav aria-label="Secciones de configuración" className="-mx-5 mb-6 overflow-x-auto px-5 pb-1 sm:-mx-8 sm:px-8 xl:sticky xl:top-6 xl:mx-0 xl:mb-0 xl:overflow-visible xl:px-0 xl:pb-0">
-    <ul className="flex gap-2 xl:flex-col xl:gap-1">{SECCIONES_CONFIG.map(({ id, label, descripcion, icon: SeccionIcon }) => {
+    <ul className="flex gap-2 xl:flex-col xl:gap-1">{SECCIONES_CONFIG.filter(({ id }) => puedeVer(estado, `config.${id}`)).map(({ id, label, descripcion, icon: SeccionIcon }) => {
       const indicador = indicadores[id]
       return <li key={id} className="shrink-0">
         <NavLink to={`/configuracion/${id}`} className={({ isActive }) => `group flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${isActive ? 'border-coral/30 bg-white shadow-sm' : 'border-transparent hover:border-slate-200 hover:bg-white/70'}`}>

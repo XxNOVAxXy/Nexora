@@ -20,12 +20,12 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 
-from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, PREFIJO_TABLAS, TABLA_VERSIONES, Base, crear_motor
+from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, PREFIJO_TABLAS, TABLA_VERSIONES, TABLAS_NUEVAS, Base, crear_motor
 from scripts import generar_sql_bd
 
 RAIZ = Path(__file__).resolve().parents[2]
 ESQUEMA = RAIZ / "docs" / "db" / "instalacion_completa.sql"
-HEAD = "0004_prefijo_tablas"
+HEAD = "0005_usuario_pestanas"
 # Las tablas que creó el script a mano (baseline): ningún downgrade las borra. ``sesiones`` (0003) sí se quita al bajar de la 0003.
 TABLAS_BASELINE = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
 VERSION = f"SELECT version_num FROM {TABLA_VERSIONES}"
@@ -100,7 +100,7 @@ class InstalacionCompleta(unittest.TestCase):
         pendientes = [str(ruta.relative_to(RAIZ)) for ruta in generar_sql_bd.desactualizados()]
         self.assertEqual(pendientes, [], "corre: python scripts/generar_sql_bd.py")
         nombres = sorted(ruta.name for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"))
-        self.assertEqual(nombres, ["0001_baseline.sql", "0002_recepcion_origen_detalle.sql", "0003_login.sql", "0004_prefijo_tablas.sql"])
+        self.assertEqual(nombres, ["0001_baseline.sql", "0002_recepcion_origen_detalle.sql", "0003_login.sql", "0004_prefijo_tablas.sql", "0005_usuario_pestanas.sql"])
         for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"):
             texto = ruta.read_text(encoding="utf-8")
             with self.subTest(script=ruta.name):
@@ -109,7 +109,7 @@ class InstalacionCompleta(unittest.TestCase):
 
     def test_cambiar_el_prefijo_de_la_instalacion(self) -> None:
         otro = leer_esquema(generar_sql_bd.con_prefijo(self.texto, "acme_"))
-        self.assertEqual(sorted(otro), sorted([f"acme_{nombre}" for nombre in NOMBRES_BASE] + ["acme_alembic_version"]))
+        self.assertEqual(sorted(otro), sorted([f"acme_{nombre}" for nombre in (*NOMBRES_BASE, *TABLAS_NUEVAS)] + ["acme_alembic_version"]))
         self.assertEqual(otro["acme_envios"]["foraneas"], {"acme_fk_envios_documento": ("documento_id", "acme_documentos.id"),
                                                            "acme_fk_envios_usuario": ("usuario_id", "acme_usuarios.id")})
         self.assertEqual(sorted(otro["acme_envios"]["indices"]), ["acme_ix_envios_documento", "acme_ix_envios_estado"])

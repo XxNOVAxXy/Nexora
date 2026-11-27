@@ -117,7 +117,7 @@ def test_encendido_sin_sesion_responde_401_salvo_salud_y_login(cliente: TestClie
     assert cliente.get("/api/no-existe").status_code == 401
     assert cliente.get("/api/health").status_code == 200
     assert cliente.get("/api/salud/db").status_code == 200
-    assert cliente.get("/api/acceso/estado").json() == {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": False}
+    assert cliente.get("/api/acceso/estado").json() == {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": False, "pestanas": []}
 
 
 def test_login_pone_cookie_httponly_samesite_lax_y_logout_la_quita(cliente: TestClient, reloj: Reloj) -> None:

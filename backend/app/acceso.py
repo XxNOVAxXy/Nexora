@@ -34,7 +34,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .contexto_usuario import USUARIO_SISTEMA
 from .extracciones import escribir_atomico
-from .repos.usuarios import RepoSesiones, RepoUsuarios, UsuarioDuplicado
+from . import pestanas as catalogo_pestanas
+from .repos.usuarios import PestanasMemoria, RepoPestanas, RepoSesiones, RepoUsuarios, UsuarioDuplicado
 from .seguridad import Cifrador, LlaveCifradoInvalida, hash_contrasena, verificar_contrasena
 
 logger = logging.getLogger("nexora.acceso")
@@ -115,6 +116,8 @@ class UsuarioNuevoRequest(BaseModel):
     correo: str | None = Field(default=None, max_length=255)
     rol: Literal["admin", "operador"] = "operador"
     contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+    # Solo operadores. Sin indicar: las predeterminadas (Correos, Extracción, Captura manual y Envíos).
+    pestanas: list[str] | None = Field(default=None, max_length=50)
 
     @field_validator("usuario")
     @classmethod
@@ -158,6 +161,8 @@ class UsuarioEdicionRequest(BaseModel):
     correo: str | None = Field(default=None, max_length=255)
     rol: Literal["admin", "operador"] | None = None
     activo: bool | None = None
+    # Pestañas que ve (solo operadores: un administrador ve todas).
+    pestanas: list[str] | None = Field(default=None, max_length=50)
 
     @field_validator("nombre")
     @classmethod
@@ -301,8 +306,10 @@ RegistrarEvento = Callable[..., Any]
 
 class ServicioAcceso:
     def __init__(self, usuarios: RepoUsuarios, sesiones: RepoSesiones, config: ConfigAcceso, registrar_evento: RegistrarEvento,
-                 reloj: Callable[[], datetime] = _ahora, cifrador: Callable[[], Cifrador] | None = None) -> None:
+                 reloj: Callable[[], datetime] = _ahora, cifrador: Callable[[], Cifrador] | None = None, pestanas: RepoPestanas | None = None) -> None:
         self.usuarios = usuarios
+        # Pestañas de cada operador (Fase 2). Sin almacén (pruebas sueltas): en memoria.
+        self.pestanas: RepoPestanas = pestanas if pestanas is not None else PestanasMemoria()
         # Secreto TOTP cifrado con NEXORA_LLAVE_CIFRADO (se pide hasta que alguien activa el doble factor).
         self.cifrador = cifrador or (lambda: Cifrador(""))
         self.sesiones = sesiones
@@ -355,19 +362,58 @@ class ServicioAcceso:
 
     # --- Usuarios ------------------------------------------------------------------------------
 
+    # --- Pestañas --------------------------------------------------------------------------------
+
+    def _migrar_pestanas(self) -> None:
+        """Modo json, la primera vez: cada operador que ya existe recibe las predeterminadas (igual que la 0005)."""
+        if self.pestanas.inicializado():
+            return
+        asignaciones = {str(u["id"]): list(catalogo_pestanas.PREDETERMINADAS) for u in self.usuarios.listar() if u.get("rol") == "operador"}
+        inicializar = getattr(self.pestanas, "inicializar", None)
+        if inicializar is not None:
+            inicializar(asignaciones)
+        else:
+            for usuario_id, ids in asignaciones.items():
+                self.pestanas.fijar(usuario_id, ids)
+
+    def pestanas_de(self, usuario: dict[str, Any] | None) -> list[str]:
+        """Pestañas efectivas de un usuario: todas para un administrador (o ``sistema``)."""
+        if usuario is None or usuario.get("rol") == "admin":
+            return list(catalogo_pestanas.IDS)
+        self._migrar_pestanas()
+        return catalogo_pestanas.de_usuario(usuario, self.pestanas.de(str(usuario.get("id"))))
+
+    def usuario_con_pestanas(self, usuario: dict[str, Any]) -> dict[str, Any]:
+        return {**usuario_publico(usuario), "pestanas": self.pestanas_de(usuario)}
+
+    @staticmethod
+    def _validar_pestanas(ids: list[str]) -> list[str]:
+        try:
+            return catalogo_pestanas.normalizar(ids)
+        except catalogo_pestanas.PestanaInvalida as error:
+            raise ErrorAcceso(str(error), codigo="pestana_invalida", estado_http=422) from error
+
+    # --- Usuarios (alta) -------------------------------------------------------------------------
+
     def crear_usuario(self, solicitud: UsuarioNuevoRequest, actor: dict[str, Any]) -> dict[str, Any]:
         validar_contrasena(solicitud.contrasena, solicitud.usuario)
+        if solicitud.rol == "admin" and solicitud.pestanas is not None:
+            raise ErrorAcceso("Un administrador ve todas las pestañas: no se le asignan.", codigo="pestana_invalida", estado_http=422)
+        pestanas = self._validar_pestanas(solicitud.pestanas) if solicitud.pestanas is not None else list(catalogo_pestanas.PREDETERMINADAS)
+        self._migrar_pestanas()
         ahora = iso(self.reloj())
         try:
             usuario = self.usuarios.crear({"usuario": solicitud.usuario, "nombre": solicitud.nombre, "correo": solicitud.correo, "rol": solicitud.rol,
                                            "activo": True, "hash_contrasena": hash_contrasena(solicitud.contrasena), "creado": ahora, "actualizado": ahora})
         except UsuarioDuplicado as error:
             raise ErrorAcceso(str(error), codigo="usuario_duplicado", estado_http=409) from error
+        if usuario.get("rol") == "operador":
+            self.pestanas.fijar(str(usuario["id"]), pestanas)
         self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({usuario['rol']}).", usuario=actor.get("usuario"), afectado=usuario["usuario"])
-        return usuario_publico(usuario)
+        return self.usuario_con_pestanas(usuario)
 
     def listar_usuarios(self) -> list[dict[str, Any]]:
-        return [usuario_publico(usuario) for usuario in self.usuarios.listar()]
+        return [self.usuario_con_pestanas(usuario) for usuario in self.usuarios.listar()]
 
     def _obtener(self, usuario_id: str) -> dict[str, Any]:
         usuario = self.usuarios.obtener(usuario_id)
@@ -395,16 +441,40 @@ class ServicioAcceso:
         quita_admin = usuario.get("rol") == "admin" and usuario.get("activo") and (cambios.get("rol", "admin") != "admin" or cambios.get("activo", True) is False)
         if quita_admin and self._otros_admins_activos(usuario_id) == 0:
             raise ErrorAcceso("No se puede quitar al último administrador activo: crea o activa otro primero.", codigo="ultimo_admin", estado_http=409)
-        if not cambios:
-            return usuario_publico(usuario)
-        actualizado = self.usuarios.actualizar(usuario_id, {**cambios, "actualizado": iso(self.reloj())}) or usuario
+        if quita_admin and str(actor.get("id")) == str(usuario_id):
+            raise ErrorAcceso("No puedes quitarte a ti mismo el rol de administrador ni desactivarte: perderías el acceso a Usuarios. Pídeselo a otro administrador.",
+                              codigo="propio_admin", estado_http=409)
+        rol_final = cambios.get("rol", usuario.get("rol"))
+        pestanas: list[str] | None = None
+        if solicitud.pestanas is not None:
+            if rol_final == "admin":
+                raise ErrorAcceso("Un administrador ve todas las pestañas: no se le asignan.", codigo="pestana_invalida", estado_http=422)
+            pestanas = self._validar_pestanas(solicitud.pestanas)
+        elif usuario.get("rol") == "admin" and rol_final == "operador":
+            # Deja de ser administrador: arranca con lo que ve un operador por omisión.
+            self._migrar_pestanas()
+            if not self.pestanas.de(usuario_id):
+                pestanas = list(catalogo_pestanas.PREDETERMINADAS)
+        if not cambios and pestanas is None:
+            return self.usuario_con_pestanas(usuario)
+        actualizado = usuario
+        if cambios:
+            actualizado = self.usuarios.actualizar(usuario_id, {**cambios, "actualizado": iso(self.reloj())}) or usuario
+        if pestanas is not None:
+            self._migrar_pestanas()
+            antes = self.pestanas_de(usuario) if usuario.get("rol") == "operador" else []
+            self.pestanas.fijar(usuario_id, pestanas)
+            if solicitud.pestanas is not None and antes != pestanas:
+                self.evento("usuario_pestanas", f"Pestañas de {usuario['usuario']}: {', '.join(pestanas) or 'ninguna'}.", usuario=actor.get("usuario"),
+                            afectado=usuario["usuario"])
         if cambios.get("activo") is False and usuario.get("activo"):
             self.sesiones.borrar_de_usuario(usuario_id)
             self.evento("usuario_desactivado", f"Usuario {usuario['usuario']} desactivado.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
-        partes = [f"{clave}={valor}" for clave, valor in cambios.items() if clave in {"rol", "activo"}]
-        sufijo = f" ({', '.join(partes)})" if partes else ""
-        self.evento("usuario_editado", f"Usuario {usuario['usuario']} editado{sufijo}.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
-        return usuario_publico(actualizado)
+        if cambios:
+            partes = [f"{clave}={valor}" for clave, valor in cambios.items() if clave in {"rol", "activo"}]
+            sufijo = f" ({', '.join(partes)})" if partes else ""
+            self.evento("usuario_editado", f"Usuario {usuario['usuario']} editado{sufijo}.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        return self.usuario_con_pestanas(actualizado)
 
     def restablecer_contrasena(self, usuario_id: str, solicitud: ContrasenaRequest, actor: dict[str, Any]) -> dict[str, Any]:
         """El administrador pone una contraseña nueva: desbloquea al usuario y cierra sus sesiones abiertas."""

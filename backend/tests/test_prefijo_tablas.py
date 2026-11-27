@@ -22,7 +22,9 @@ from scripts.importar_json_a_db import FaltanTablas, importar
 
 RAIZ = Path(__file__).resolve().parents[2]
 ANTES = "0003_login"
-HEAD = "0004_prefijo_tablas"
+HEAD = "0004_prefijo_tablas"  # la migración que se prueba aquí (la 0005 crea otra tabla, ya con prefijo)
+# Las tablas que renombra la 0004.
+RENOMBRADAS = tuple(tabla(nombre) for nombre in NOMBRES_BASE)
 
 
 def configuracion(conexion: sa.Connection | None = None, salida: io.StringIO | None = None) -> Config:
@@ -40,7 +42,7 @@ def tablas(conexion: sa.Connection) -> set[str]:
 class Prefijo(unittest.TestCase):
     def test_por_defecto_nexora(self) -> None:
         self.assertEqual(PREFIJO_TABLAS, "nexora_")
-        self.assertEqual(NOMBRES_TABLAS, ("nexora_usuarios", "nexora_cuentas_correo", "nexora_documentos", "nexora_envios", "nexora_eventos", "nexora_sesiones"))
+        self.assertEqual(NOMBRES_TABLAS, ("nexora_usuarios", "nexora_cuentas_correo", "nexora_documentos", "nexora_envios", "nexora_eventos", "nexora_sesiones", "nexora_usuario_pestanas"))
         self.assertEqual(TABLA_VERSIONES, "nexora_alembic_version")
 
     def test_todos_los_modelos_llaves_indices_y_unicas_usan_el_prefijo(self) -> None:
@@ -87,14 +89,14 @@ class Migracion0004(unittest.TestCase):
 
     def subir(self) -> None:
         with self.motor.begin() as conexion:
-            command.upgrade(configuracion(conexion), "head")
+            command.upgrade(configuracion(conexion), HEAD)
 
     def test_renombra_sin_perder_datos_indices_ni_llaves(self) -> None:
         self.subir()
         with self.motor.connect() as conexion:
-            self.assertEqual(tablas(conexion), {*NOMBRES_TABLAS, TABLA_VERSIONES})
+            self.assertEqual(tablas(conexion), {*RENOMBRADAS, TABLA_VERSIONES})
             self.assertEqual(conexion.execute(sa.text(f"SELECT version_num FROM {TABLA_VERSIONES}")).scalar(), HEAD)
-            for nombre in NOMBRES_TABLAS:
+            for nombre in RENOMBRADAS:
                 with self.subTest(tabla=nombre):
                     self.assertEqual(conexion.execute(sa.text(f"SELECT COUNT(*) FROM {nombre}")).scalar(), 1)
             inspector = sa.inspect(conexion)
@@ -107,7 +109,7 @@ class Migracion0004(unittest.TestCase):
                              {("nexora_uq_documentos_adjunto", ("cuenta_id", "message_id", "part_id"))})
             self.assertEqual({(f["name"], f["referred_table"]) for f in inspector.get_foreign_keys("nexora_sesiones")}, {("nexora_fk_sesiones_usuario", "nexora_usuarios")})
             # Ningún índice, única ni llave conserva el nombre sin prefijo.
-            for nombre in NOMBRES_TABLAS:
+            for nombre in RENOMBRADAS:
                 objetos = [*(i["name"] for i in inspector.get_indexes(nombre)), *(u["name"] for u in inspector.get_unique_constraints(nombre)),
                            *(f["name"] for f in inspector.get_foreign_keys(nombre))]
                 with self.subTest(tabla=nombre):
@@ -144,7 +146,7 @@ class Migracion0004(unittest.TestCase):
         with self.motor.begin() as conexion:
             conexion.execute(sa.text("CREATE TABLE nexora_envios (id INTEGER PRIMARY KEY)"))
         with self.assertRaisesRegex(RuntimeError, "nexora_envios"), self.motor.begin() as conexion:
-            command.upgrade(configuracion(conexion), "head")
+            command.upgrade(configuracion(conexion), HEAD)
         with self.motor.connect() as conexion:
             self.assertTrue(set(NOMBRES_BASE) <= tablas(conexion))
             self.assertEqual(conexion.execute(sa.text(f"SELECT version_num FROM {TABLA_VERSIONES}")).scalar(), ANTES)
@@ -164,7 +166,7 @@ class TablaDeVersionesAnterior(unittest.TestCase):
 
     def test_se_detiene_y_dice_que_renombrar(self) -> None:
         with self.assertRaises(SystemExit) as error, self.motor.begin() as conexion:
-            command.upgrade(configuracion(conexion), "head")
+            command.upgrade(configuracion(conexion), HEAD)
         self.assertIn(f"RENAME TABLE alembic_version TO {TABLA_VERSIONES}", str(error.exception))
         with self.motor.connect() as conexion:
             self.assertTrue(set(NOMBRES_BASE) <= tablas(conexion))
@@ -172,9 +174,9 @@ class TablaDeVersionesAnterior(unittest.TestCase):
     def test_tras_renombrarla_aplica_la_0004(self) -> None:
         with self.motor.begin() as conexion:
             conexion.execute(sa.text(f"ALTER TABLE alembic_version RENAME TO {TABLA_VERSIONES}"))
-            command.upgrade(configuracion(conexion), "head")
+            command.upgrade(configuracion(conexion), HEAD)
         with self.motor.connect() as conexion:
-            self.assertEqual(tablas(conexion), {*NOMBRES_TABLAS, TABLA_VERSIONES})
+            self.assertEqual(tablas(conexion), {*RENOMBRADAS, TABLA_VERSIONES})
 
     def test_una_alembic_version_ajena_no_se_toca(self) -> None:
         # Otro sistema de la misma base con su propia alembic_version: Nexora la ignora y usa la suya.
@@ -182,7 +184,7 @@ class TablaDeVersionesAnterior(unittest.TestCase):
             conexion.execute(sa.text("UPDATE alembic_version SET version_num = 'a1b2c3d4e5f6'"))
             conexion.execute(sa.text(f"CREATE TABLE {TABLA_VERSIONES} (version_num VARCHAR(32) NOT NULL PRIMARY KEY)"))
             conexion.execute(sa.text(f"INSERT INTO {TABLA_VERSIONES} VALUES ('{ANTES}')"))
-            command.upgrade(configuracion(conexion), "head")
+            command.upgrade(configuracion(conexion), HEAD)
         with self.motor.connect() as conexion:
             self.assertEqual(conexion.execute(sa.text("SELECT version_num FROM alembic_version")).scalar(), "a1b2c3d4e5f6")
 
@@ -203,7 +205,8 @@ class SqlMysql(unittest.TestCase):
         # El índice implícito de la llave (si MySQL lo creó) se renombra solo si existe.
         self.assertIn("AND table_name = 'nexora_envios' AND index_name = 'fk_envios_usuario'", sql)
         self.assertIn("RENAME INDEX `fk_envios_usuario` TO `nexora_fk_envios_usuario`", sql)
-        modelos = {r.name for t in Base.metadata.tables.values() for r in (*t.indexes, *t.constraints) if r.name}
+        # Solo las tablas que renombra la 0004 (las de migraciones posteriores nacen ya con el prefijo).
+        modelos = {r.name for nombre_tabla, t in Base.metadata.tables.items() if nombre_tabla in RENOMBRADAS for r in (*t.indexes, *t.constraints) if r.name}
         for nombre in modelos:
             with self.subTest(nombre=nombre):
                 self.assertIn(f"`{nombre}`", sql)

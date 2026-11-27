@@ -5,8 +5,12 @@ trata como ``admin`` (cerrado por defecto) y ``test_acceso`` falla si aparece un
 
 - ``publico``: salud y el propio login. Nunca piden sesión.
 - ``parcial``: con una sesión a medias (falta el código de doble factor o activarlo).
-- ``sesion``: cualquier usuario con sesión completa (admin u operador).
-- ``admin``: solo administradores.
+- ``sesion``: cualquier usuario con sesión completa (admin u operador): perfil, estado del acceso y lo que se ve en
+  todas las pantallas (estado de Gmail en el menú, la campana de avisos).
+- una tupla de pestañas (Fase 2, catálogo en ``src/compartido/pestanas.json``): el usuario entra si tiene al menos
+  una; sin ninguna, 403. Los administradores entran siempre. Usuarios y Configuración > Acceso son ``solo_admin``:
+  no se asignan a operadores, así que esos endpoints quedan solo para administradores.
+- ``admin``: solo administradores (lo que no esté declarado).
 
 Con el login apagado nadie inicia sesión: cada petición es del usuario ``sistema`` (con permisos de administrador).
 Un 401 por falta de sesión lleva ``X-Nexora-Sesion: requerida`` para no confundirlo con "Gmail sin conectar" (que
@@ -18,13 +22,14 @@ from __future__ import annotations
 import json
 import logging
 import os
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, Union
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import contexto_usuario
+from . import pestanas as catalogo_pestanas
 from pydantic import BaseModel, ConfigDict, Field
 
 from .acceso import (CambioContrasenaRequest, CodigoRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
@@ -42,8 +47,14 @@ CABECERA_AUTOMATICA = "X-Nexora-Automatica"
 CABECERA_VENCE = "X-Nexora-Vence-En"
 
 Nivel = Literal["publico", "parcial", "sesion", "admin"]
+Permiso = Union[Nivel, tuple[str, ...]]
 
-PERMISOS: dict[tuple[str, str], Nivel] = {
+# Pestañas (ids del catálogo). Las lecturas de configuración van ligadas a las pestañas operativas que las usan.
+CORREOS, EXTRACCION, CAPTURA, ENVIOS = ("correos",), ("extraccion",), ("captura",), ("envios",)
+CONEXIONES, SAVEDATA, TIPOS, AUTOMATIZACION = ("config.conexiones",), ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
+ACCESO, IMAP, USUARIOS = ("config.acceso",), ("imap",), ("usuarios",)
+
+PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Públicos: salud y el propio login ---
     ("GET", "/api/health"): "publico",
     ("GET", "/api/salud/db"): "publico",
@@ -52,92 +63,101 @@ PERMISOS: dict[tuple[str, str], Nivel] = {
     ("POST", "/api/acceso/logout"): "publico",
     # "Seguir conectado" y la actividad local del usuario (teclado, clics, scroll): renueva la sesión.
     ("POST", "/api/acceso/seguir"): "sesion",
+    # Catálogo de pestañas (la pantalla Usuarios y el menú).
+    ("GET", "/api/acceso/pestanas"): "sesion",
     # --- Doble factor con la sesión a medias (falta el código o activarlo); el servicio revisa el estado ---
     ("POST", "/api/acceso/login/codigo"): "parcial",
     ("POST", "/api/perfil/doble-factor/iniciar"): "parcial",
     ("POST", "/api/perfil/doble-factor/activar"): "parcial",
     ("POST", "/api/perfil/doble-factor/codigos"): "sesion",
     ("POST", "/api/perfil/doble-factor/quitar"): "sesion",
-    ("DELETE", "/api/usuarios/{usuario_id}/doble-factor"): "admin",
-    # --- Acceso y usuarios: solo administradores ---
-    ("GET", "/api/acceso/config"): "admin",
-    ("PUT", "/api/acceso/config"): "admin",
-    ("GET", "/api/usuarios"): "admin",
-    ("POST", "/api/usuarios"): "admin",
-    ("PUT", "/api/usuarios/{usuario_id}"): "admin",
-    ("POST", "/api/usuarios/{usuario_id}/contrasena"): "admin",
-    ("GET", "/api/usuarios/cuentas"): "admin",
-    ("PUT", "/api/usuarios/cuentas"): "admin",
+    # --- Usuarios y Configuración > Acceso: pestañas solo_admin ---
+    ("DELETE", "/api/usuarios/{usuario_id}/doble-factor"): USUARIOS,
+    ("GET", "/api/acceso/config"): ACCESO,
+    ("PUT", "/api/acceso/config"): ACCESO,
+    ("GET", "/api/usuarios"): USUARIOS,
+    ("POST", "/api/usuarios"): USUARIOS,
+    ("PUT", "/api/usuarios/{usuario_id}"): USUARIOS,
+    ("POST", "/api/usuarios/{usuario_id}/contrasena"): USUARIOS,
+    ("GET", "/api/usuarios/cuentas"): USUARIOS,
+    ("PUT", "/api/usuarios/cuentas"): USUARIOS,
     # --- Mi perfil: cada quien el suyo ---
     ("GET", "/api/perfil"): "sesion",
     ("PUT", "/api/perfil"): "sesion",
     ("POST", "/api/perfil/contrasena"): "sesion",
-    # --- Configuración (pantalla Configuración): leer sí, cambiar solo admin ---
-    ("GET", "/api/auth/gmail/start"): "admin",
-    ("GET", "/api/auth/callback/google"): "admin",
-    ("POST", "/api/gmail/disconnect"): "admin",
-    ("GET", "/api/gemini/status"): "sesion",
-    ("POST", "/api/gemini/config"): "admin",
-    ("DELETE", "/api/gemini/config"): "admin",
-    ("GET", "/api/savedata/config"): "sesion",
-    ("PUT", "/api/savedata/config"): "admin",
-    ("GET", "/api/configuracion/remitentes"): "sesion",
-    ("PUT", "/api/configuracion/remitentes"): "admin",
-    ("GET", "/api/configuracion/campos"): "sesion",
-    ("PUT", "/api/configuracion/campos"): "admin",
-    ("POST", "/api/configuracion/campos/sugerir"): "admin",
-    ("PUT", "/api/automatico"): "admin",
-    ("PUT", "/api/automatico/envio"): "admin",
-    ("GET", "/api/tipos"): "sesion",
-    ("POST", "/api/tipos"): "admin",
-    ("PUT", "/api/tipos/{tipo_id}"): "admin",
-    ("POST", "/api/tipos/{tipo_id}/versiones"): "admin",
-    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}/version-activa"): "admin",
-    ("POST", "/api/tipos/{tipo_id}/estructuras"): "admin",
-    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}"): "admin",
-    ("POST", "/api/tipos/{tipo_id}/restaurar-plantilla"): "admin",
-    ("POST", "/api/tipos/{tipo_id}/sugerencias/{accion}"): "admin",
-    ("GET", "/api/tipos/documentos"): "admin",
-    ("POST", "/api/tipos/sugerir"): "admin",
-    ("POST", "/api/tipos/configurar-documento"): "admin",
-    # --- Cuentas IMAP: solo administradores ---
-    ("GET", "/api/imap/cuentas"): "admin",
-    ("POST", "/api/imap/probar"): "admin",
-    ("POST", "/api/imap/cuentas"): "admin",
-    ("DELETE", "/api/imap/cuentas/{cuenta_id}"): "admin",
-    ("GET", "/api/imap/cuentas/{cuenta_id}/automatico"): "admin",
-    ("PUT", "/api/imap/cuentas/{cuenta_id}/automatico"): "admin",
-    ("POST", "/api/imap/cuentas/{cuenta_id}/revisar"): "admin",
-    # --- Operación: cualquier usuario, solo con las cuentas de correo que tiene asignadas (lo revisa main) ---
+    # --- Configuración > Conexiones (Gmail y Gemini) ---
+    ("GET", "/api/auth/gmail/start"): CONEXIONES,
+    ("GET", "/api/auth/callback/google"): CONEXIONES,
+    ("POST", "/api/gmail/disconnect"): CONEXIONES,
+    ("GET", "/api/gemini/status"): EXTRACCION + CONEXIONES,
+    ("POST", "/api/gemini/config"): CONEXIONES,
+    ("DELETE", "/api/gemini/config"): CONEXIONES,
+    ("GET", "/api/configuracion/remitentes"): CORREOS + CONEXIONES,
+    ("PUT", "/api/configuracion/remitentes"): CONEXIONES,
+    # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---
+    ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
+    ("PUT", "/api/savedata/config"): SAVEDATA,
+    # --- Configuración > Tipos de documento (y campos que se capturan) ---
+    ("GET", "/api/configuracion/campos"): EXTRACCION + TIPOS,
+    ("PUT", "/api/configuracion/campos"): TIPOS,
+    ("POST", "/api/configuracion/campos/sugerir"): TIPOS,
+    ("GET", "/api/tipos"): EXTRACCION + CAPTURA + TIPOS,
+    ("POST", "/api/tipos"): TIPOS,
+    ("PUT", "/api/tipos/{tipo_id}"): TIPOS,
+    ("POST", "/api/tipos/{tipo_id}/versiones"): TIPOS,
+    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}/version-activa"): TIPOS,
+    ("POST", "/api/tipos/{tipo_id}/estructuras"): TIPOS,
+    ("PUT", "/api/tipos/{tipo_id}/estructuras/{estructura_id}"): TIPOS,
+    ("POST", "/api/tipos/{tipo_id}/restaurar-plantilla"): TIPOS,
+    ("POST", "/api/tipos/{tipo_id}/sugerencias/{accion}"): TIPOS,
+    ("GET", "/api/tipos/documentos"): TIPOS,
+    ("POST", "/api/tipos/sugerir"): TIPOS,
+    ("POST", "/api/tipos/configurar-documento"): TIPOS,
+    # --- Configuración > Automatización ---
+    ("PUT", "/api/automatico"): AUTOMATIZACION,
+    ("PUT", "/api/automatico/envio"): AUTOMATIZACION,
+    ("POST", "/api/automatico/revisar"): CORREOS + AUTOMATIZACION,
+    # --- Cuentas IMAP ---
+    ("GET", "/api/imap/cuentas"): IMAP,
+    ("POST", "/api/imap/probar"): IMAP,
+    ("POST", "/api/imap/cuentas"): IMAP,
+    ("DELETE", "/api/imap/cuentas/{cuenta_id}"): IMAP,
+    ("GET", "/api/imap/cuentas/{cuenta_id}/automatico"): IMAP,
+    ("PUT", "/api/imap/cuentas/{cuenta_id}/automatico"): IMAP,
+    ("POST", "/api/imap/cuentas/{cuenta_id}/revisar"): IMAP,
+    # --- Lo que se ve en todas las pantallas: estado de Gmail (menú) y la campana de avisos ---
     ("GET", "/api/gmail/status"): "sesion",
-    ("GET", "/api/gmail/messages"): "sesion",
-    ("GET", "/api/gmail/messages/{message_id}"): "sesion",
-    ("GET", "/api/gmail/messages/{message_id}/attachments/{attachment_id}"): "sesion",
-    ("POST", "/api/gemini/extract"): "sesion",
-    ("POST", "/api/gemini/campos"): "sesion",
-    ("GET", "/api/extracciones"): "sesion",
-    ("GET", "/api/extracciones/{message_id}/{part_id}"): "sesion",
-    ("PUT", "/api/extracciones/{message_id}/{part_id}"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/comparar"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/reprocesar-version"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/eliminar"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar/vista-previa"): "sesion",
-    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar"): "sesion",
-    ("GET", "/api/bandeja"): "sesion",
-    ("POST", "/api/documentos/{message_id}/{part_id}/reintentar"): "sesion",
-    ("POST", "/api/bandeja/{message_id}/{part_id}/reprocesar"): "sesion",
-    ("POST", "/api/bandeja/{message_id}/{part_id}/descartar"): "sesion",
-    ("GET", "/api/documentos/{message_id}/{part_id}/eventos"): "sesion",
-    ("GET", "/api/documentos/{message_id}/{part_id}/original"): "sesion",
-    ("GET", "/api/eventos"): "sesion",
-    ("GET", "/api/envios"): "sesion",
-    ("GET", "/api/clasificaciones"): "sesion",
-    ("PUT", "/api/clasificaciones/{message_id}"): "sesion",
-    ("DELETE", "/api/clasificaciones/{message_id}"): "sesion",
-    ("POST", "/api/clasificaciones/migrar"): "sesion",
     ("GET", "/api/automatico/estado"): "sesion",
-    ("POST", "/api/automatico/revisar"): "sesion",
     ("POST", "/api/automatico/avisos/leidos"): "sesion",
+    # --- Correos ---
+    ("GET", "/api/gmail/messages"): CORREOS,
+    ("GET", "/api/gmail/messages/{message_id}"): CORREOS + EXTRACCION,
+    ("GET", "/api/gmail/messages/{message_id}/attachments/{attachment_id}"): CORREOS + EXTRACCION + CAPTURA,
+    ("GET", "/api/clasificaciones"): CORREOS,
+    ("PUT", "/api/clasificaciones/{message_id}"): CORREOS,
+    ("DELETE", "/api/clasificaciones/{message_id}"): CORREOS,
+    ("POST", "/api/clasificaciones/migrar"): CORREOS,
+    # --- Extracción (la captura manual abre y guarda las mismas extracciones) ---
+    ("POST", "/api/gemini/extract"): EXTRACCION,
+    ("POST", "/api/gemini/campos"): EXTRACCION,
+    ("GET", "/api/extracciones"): CORREOS + EXTRACCION + CAPTURA,
+    ("GET", "/api/extracciones/{message_id}/{part_id}"): EXTRACCION + CAPTURA,
+    ("PUT", "/api/extracciones/{message_id}/{part_id}"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/comparar"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/reprocesar-version"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/eliminar"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar/vista-previa"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/enviar"): EXTRACCION + CAPTURA,
+    # --- Captura manual (bandeja) ---
+    ("GET", "/api/bandeja"): CAPTURA,
+    ("POST", "/api/documentos/{message_id}/{part_id}/reintentar"): CAPTURA,
+    ("POST", "/api/bandeja/{message_id}/{part_id}/reprocesar"): CAPTURA,
+    ("POST", "/api/bandeja/{message_id}/{part_id}/descartar"): CAPTURA,
+    ("GET", "/api/documentos/{message_id}/{part_id}/eventos"): CAPTURA + ENVIOS,
+    ("GET", "/api/documentos/{message_id}/{part_id}/original"): EXTRACCION + CAPTURA + ENVIOS,
+    ("GET", "/api/eventos"): CAPTURA + ENVIOS,
+    # --- Envíos ---
+    ("GET", "/api/envios"): ENVIOS,
 }
 
 # Estados de sesión a medias y qué rutas ``parcial`` puede usar cada uno.
@@ -156,8 +176,19 @@ def rutas_planas(rutas: list[Any]) -> list[Any]:
     return planas
 
 
-def nivel_de(metodo: str, ruta: str) -> Nivel:
+def nivel_de(metodo: str, ruta: str) -> Permiso:
     return PERMISOS.get((metodo.upper(), ruta), "admin")
+
+
+def permitido(permiso: Permiso, rol: str | None, pestanas: list[str] | tuple[str, ...]) -> bool:
+    """Si un usuario con sesión completa puede usar un endpoint (sin contar ``publico``/``parcial``)."""
+    if rol == "admin":
+        return True
+    if permiso == "sesion":
+        return True
+    if isinstance(permiso, tuple):
+        return bool(set(permiso) & set(pestanas))
+    return False
 
 
 def cookie_segura(request: Request) -> bool:
@@ -214,7 +245,7 @@ class MiddlewareAcceso:
                 contexto_usuario.restaurar(token)
             return
         plantilla = self._plantilla(scope)
-        nivel: Nivel = "sesion" if plantilla is None else nivel_de(scope["method"], plantilla)
+        nivel: Permiso = "sesion" if plantilla is None else nivel_de(scope["method"], plantilla)
         cookie = Request(scope).cookies.get(COOKIE)
         from starlette.concurrency import run_in_threadpool
 
@@ -231,9 +262,11 @@ class MiddlewareAcceso:
             if actor["sesion_estado"] in ESTADOS_PARCIALES and nivel != "parcial":
                 await _respuesta(send, 401, actor["sesion_estado"], "Completa el doble factor para continuar.", {CABECERA_SESION: actor["sesion_estado"]})
                 return
-            if nivel == "admin" and actor.get("rol") != "admin":
-                await _respuesta(send, 403, "sin_permiso", "Tu usuario no tiene permiso para esta acción.")
-                return
+            if nivel != "parcial" and actor.get("rol") != "admin" and nivel != "sesion":
+                pestanas = await run_in_threadpool(servicio.pestanas_de, validada[0]) if isinstance(nivel, tuple) else []
+                if not permitido(nivel, actor.get("rol"), pestanas):
+                    await _respuesta(send, 403, "sin_permiso", "Tu usuario no tiene permiso para esta pestaña o acción.")
+                    return
         # Con el login encendido nunca se actúa como "sistema": sin sesión, el contexto es "anónimo" (sin permisos).
         token = contexto_usuario.fijar(actor or ANONIMO)
         enviar = send
@@ -284,7 +317,8 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
     def estado_para(usuario: dict[str, Any], estado_sesion: str) -> dict[str, Any]:
         config = servicio().config.leer()
         return {"habilitado": config["habilitado"], "autenticado": estado_sesion == "activa", "estado_sesion": estado_sesion,
-                "usuario": usuario_publico(usuario) | {"sistema": False}, "exigir_doble_factor": config["exigir_doble_factor"]}
+                "usuario": usuario_publico(usuario) | {"sistema": False}, "exigir_doble_factor": config["exigir_doble_factor"],
+                "pestanas": servicio().pestanas_de(usuario) if estado_sesion == "activa" else []}
 
     @rutas.get("/api/acceso/estado")
     def estado_acceso() -> dict[str, Any]:
@@ -293,12 +327,12 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
         actor = contexto_usuario.usuario_actual()
         if not config["habilitado"]:
             return {"habilitado": False, "autenticado": True, "estado_sesion": "activa", "usuario": {k: actor.get(k) for k in ("id", "usuario", "nombre", "correo", "rol")} | {"sistema": True, "doble_factor": False},
-                    "exigir_doble_factor": config["exigir_doble_factor"]}
+                    "exigir_doble_factor": config["exigir_doble_factor"], "pestanas": list(catalogo_pestanas.IDS)}
         if actor.get("usuario") == "anonimo" or actor.get("id") is None:
-            return {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": config["exigir_doble_factor"]}
+            return {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": config["exigir_doble_factor"], "pestanas": []}
         usuario = servicio().usuarios.obtener(str(actor["id"]))
         if usuario is None:
-            return {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": config["exigir_doble_factor"]}
+            return {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": config["exigir_doble_factor"], "pestanas": []}
         return estado_para(usuario, str(actor.get("sesion_estado") or "activa"))
 
     @rutas.post("/api/acceso/login")
@@ -317,6 +351,11 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
         servicio().cerrar_sesion(request.cookies.get(COOKIE))
         response.delete_cookie(COOKIE, path="/", httponly=True, samesite="lax", secure=cookie_segura(request))
         return {"ok": True}
+
+    @rutas.get("/api/acceso/pestanas")
+    def catalogo() -> dict[str, Any]:
+        """El catálogo de pestañas (el mismo archivo que importa el frontend)."""
+        return {"pestanas": catalogo_pestanas.CATALOGO}
 
     @rutas.post("/api/acceso/seguir")
     def seguir_conectado() -> dict[str, Any]:

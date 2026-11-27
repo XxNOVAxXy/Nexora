@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CuentaCorreo, EstadoAcceso, UsuarioAcceso } from './services/accesoApi'
 import { ErrorApi } from './services/extraccionesApi'
+import { IDS_PESTANAS, PESTANAS_PREDETERMINADAS } from './compartido/pestanas'
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -30,14 +31,15 @@ const { default: App } = await import('./App')
 
 const usuario = (cambios: Partial<UsuarioAcceso>): UsuarioAcceso => ({ id: '1', usuario: 'admin', nombre: 'Admin', correo: null, rol: 'admin', sistema: false, doble_factor: false, activo: true,
   ultimo_acceso: null, creado: null, bloqueado_hasta: null, ...cambios })
-const estadoDe = (rol: 'admin' | 'operador'): EstadoAcceso => ({ habilitado: true, autenticado: true, estado_sesion: 'activa', exigir_doble_factor: false,
+const estadoDe = (rol: 'admin' | 'operador', pestanas: string[] = rol === 'admin' ? IDS_PESTANAS : PESTANAS_PREDETERMINADAS): EstadoAcceso => ({ habilitado: true, autenticado: true,
+  estado_sesion: 'activa', exigir_doble_factor: false, pestanas,
   usuario: usuario({ id: rol === 'admin' ? '1' : '2', usuario: rol === 'admin' ? 'admin' : 'ana', nombre: rol === 'admin' ? 'Admin' : 'Ana', rol }) })
 
 function Ruta() {
   return <div data-testid="ruta">{useLocation().pathname}</div>
 }
-const pintarApp = (rol: 'admin' | 'operador', ruta: string) =>
-  render(<MemoryRouter initialEntries={[ruta]}><ProveedorAccesoFijo estado={estadoDe(rol)}><App /><Ruta /></ProveedorAccesoFijo></MemoryRouter>)
+const pintarApp = (rol: 'admin' | 'operador', ruta: string, pestanas?: string[]) =>
+  render(<MemoryRouter initialEntries={[ruta]}><ProveedorAccesoFijo estado={estadoDe(rol, pestanas)}><App /><Ruta /></ProveedorAccesoFijo></MemoryRouter>)
 
 beforeEach(() => {
   Object.values(api).forEach((simulado) => simulado.mockReset())
@@ -141,5 +143,76 @@ describe('Mi perfil', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cambiar contraseña' }))
     await waitFor(() => expect(api.cambiarContrasena).toHaveBeenCalledWith('la-actual-1', 'la-nueva-12'))
     expect((screen.getByLabelText('Contraseña actual') as HTMLInputElement).value).toBe('')
+  })
+})
+
+describe('Permisos por pestaña', () => {
+  it('el menú muestra solo las pestañas del operador; Configuración aparece con una sola sección', async () => {
+    pintarApp('operador', '/perfil', ['envios', 'config.savedata'])
+    const menu = await screen.findByRole('navigation')
+    const enlaces = within(menu).getAllByRole('link').map((enlace) => enlace.textContent)
+    expect(enlaces.some((texto) => texto?.includes('Envíos'))).toBe(true)
+    expect(enlaces.some((texto) => texto?.includes('Configuración'))).toBe(true)
+    for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /Cuentas IMAP/, /Usuarios/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
+  })
+
+  it('la URL directa a una pestaña no permitida redirige a la primera permitida con un aviso', async () => {
+    pintarApp('operador', '/emails', ['envios'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/envios'))
+    expect(screen.getByRole('alert').textContent).toContain('Correos')
+  })
+
+  it('la primera pantalla tras el login es la primera pestaña permitida', async () => {
+    pintarApp('operador', '/', ['captura', 'envios'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/bandeja'))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('Configuración lleva a la primera sección permitida y bloquea las demás', async () => {
+    pintarApp('operador', '/configuracion', ['config.savedata'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    cleanup()
+    pintarApp('operador', '/configuracion/conexiones', ['config.savedata'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    expect(screen.getByRole('alert').textContent).toContain('Conexiones')
+  })
+
+  it('sin pestañas: aviso de que no tiene ninguna, y Mi perfil sigue disponible', async () => {
+    pintarApp('operador', '/', [])
+    expect(await screen.findByText('Sin pestañas asignadas')).toBeTruthy()
+    expect(screen.getByTestId('ruta').textContent).toBe('/sin-pestanas')
+  })
+
+  it('el admin ve todas aunque no traiga la lista', async () => {
+    api.usuarios.mockResolvedValue({ usuarios: [] })
+    api.cuentas.mockResolvedValue({ cuentas: [] })
+    pintarApp('admin', '/imap', [])
+    const menu = await screen.findByRole('navigation')
+    for (const nombre of [/Correos/, /Configuración/, /Cuentas IMAP/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
+    expect(screen.getByTestId('ruta').textContent).toBe('/imap')
+  })
+
+  it('en Usuarios el admin marca las pestañas de un operador; Usuarios y Acceso no se pueden marcar', async () => {
+    const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', rol: 'operador', pestanas: ['correos', 'extraccion'] })
+    api.usuarios.mockResolvedValue({ usuarios: [usuario({ pestanas: IDS_PESTANAS }), ana] })
+    api.cuentas.mockResolvedValue({ cuentas: [] })
+    api.editarUsuario.mockResolvedValue({ usuario: ana })
+    render(<MemoryRouter><ProveedorAccesoFijo estado={estadoDe('admin')}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
+    const fila = await screen.findByRole('listitem', { name: 'Usuario ana' })
+    expect(fila.textContent).toContain('Pestañas: Correos, Extracción')
+    fireEvent.click(within(fila).getByRole('button', { name: 'Pestañas' }))
+    const grupo = within(fila).getByRole('group', { name: 'Pestañas de ana' })
+    expect((within(grupo).getByRole('checkbox', { name: 'Correos' }) as HTMLInputElement).checked).toBe(true)
+    expect((within(grupo).getByRole('checkbox', { name: 'Usuarios (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
+    expect((within(grupo).getByRole('checkbox', { name: 'Acceso (login) (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Extracción' }))
+    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'SaveData' }))
+    fireEvent.click(within(grupo).getByRole('button', { name: 'Guardar pestañas' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { pestanas: ['correos', 'config.savedata'] }))
+    // Para un administrador no hay casillas: ve todo.
+    const admin = screen.getByRole('listitem', { name: 'Usuario admin' })
+    fireEvent.click(within(admin).getByRole('button', { name: 'Pestañas' }))
+    expect(within(admin).queryAllByRole('checkbox')).toHaveLength(0)
+    expect(admin.textContent).toContain('ve todas las pestañas')
   })
 })

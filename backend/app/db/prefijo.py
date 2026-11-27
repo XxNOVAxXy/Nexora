@@ -12,8 +12,10 @@ import re
 
 from ..config import settings
 
-# Tablas de Nexora sin prefijo (así se llamaban hasta la migración 0004).
+# Tablas de Nexora sin prefijo (así se llamaban hasta la migración 0004, que las renombró).
 NOMBRES_BASE: tuple[str, ...] = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos", "sesiones")
+# Tablas creadas después de la 0004: nacen ya con el prefijo (la 0004 no las toca). 0005: usuario_pestanas.
+TABLAS_NUEVAS: tuple[str, ...] = ("usuario_pestanas",)
 VERSIONES_BASE = "alembic_version"
 
 
@@ -38,5 +40,5 @@ tabla = con_prefijo
 nombre = con_prefijo
 
 
-NOMBRES_TABLAS: tuple[str, ...] = tuple(tabla(nombre) for nombre in NOMBRES_BASE)
+NOMBRES_TABLAS: tuple[str, ...] = tuple(tabla(nombre) for nombre in (*NOMBRES_BASE, *TABLAS_NUEVAS))
 TABLA_VERSIONES = tabla(VERSIONES_BASE)

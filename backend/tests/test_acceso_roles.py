@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from backend.app import main
 from backend.app.acceso import MAX_INTENTOS
 from backend.app.acceso_http import PERMISOS
+from backend.app.pestanas import PREDETERMINADAS
 
 CONTRASENA = "clave-de-prueba-123"
 GMAIL = "cuenta@example.com"
@@ -56,9 +57,10 @@ def _ruta_concreta(plantilla: str) -> str:
 
 # --- Cada endpoint revisa el rol -------------------------------------------------------------------
 
-def test_cada_endpoint_de_admin_rechaza_al_operador(ana: TestClient) -> None:
+def test_cada_endpoint_fuera_de_sus_pestanas_rechaza_al_operador(ana: TestClient) -> None:
+    # Ana tiene las pestañas predeterminadas (Correos, Extracción, Captura manual y Envíos).
     for (metodo, ruta), nivel in sorted(PERMISOS.items()):
-        if nivel != "admin":
+        if not (nivel == "admin" or (isinstance(nivel, tuple) and not set(nivel) & set(PREDETERMINADAS))):
             continue
         respuesta = ana.request(metodo, _ruta_concreta(ruta), json={})
         assert respuesta.status_code == 403, (metodo, ruta, respuesta.status_code)
@@ -110,10 +112,17 @@ def test_no_se_puede_quitar_al_ultimo_admin(admin: TestClient, ids: dict[str, st
     for cambio in ({"rol": "operador"}, {"activo": False}):
         respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json=cambio)
         assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "ultimo_admin"
-    # Con otro admin activo sí se puede.
     otro = admin.post("/api/usuarios", json={"usuario": "otro", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
-    assert admin.put(f"/api/usuarios/{ids['admin']}", json={"rol": "operador"}).status_code == 200
-    assert admin.put(f"/api/usuarios/{otro['id']}", json={"activo": False}).status_code in {403, 409}
+    # Aun con otro admin activo, nadie se quita a sí mismo el rol ni se desactiva (perdería el acceso a Usuarios).
+    for cambio in ({"rol": "operador"}, {"activo": False}):
+        respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json=cambio)
+        assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "propio_admin"
+    # A otro administrador sí se le puede quitar el rol: queda como operador con las pestañas predeterminadas.
+    degradado = admin.put(f"/api/usuarios/{otro['id']}", json={"rol": "operador"})
+    assert degradado.status_code == 200
+    assert degradado.json()["usuario"]["pestanas"] == ["correos", "extraccion", "captura", "envios"]
+    # Ya es el último admin activo otra vez.
+    assert admin.put(f"/api/usuarios/{ids['admin']}", json={"activo": False}).json()["detail"]["code"] == "ultimo_admin"
 
 
 def test_restablecer_contrasena_desbloquea_y_cierra_sesiones(admin: TestClient, ana: TestClient, ids: dict[str, str]) -> None:

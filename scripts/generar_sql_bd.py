@@ -27,7 +27,7 @@ from alembic import command  # noqa: E402
 from alembic.config import Config  # noqa: E402
 from alembic.script import Script, ScriptDirectory  # noqa: E402
 
-from backend.app.db import NOMBRES_BASE, PREFIJO_TABLAS, TABLA_VERSIONES  # noqa: E402
+from backend.app.db import NOMBRES_BASE, PREFIJO_TABLAS, TABLA_VERSIONES, TABLAS_NUEVAS  # noqa: E402
 from backend.app.db.prefijo import VERSIONES_BASE  # noqa: E402
 
 CARPETA = RAIZ / "docs" / "db"
@@ -127,7 +127,7 @@ def con_prefijo(texto: str, prefijo: str) -> str:
     if actual is None or actual[1] == prefijo:
         return texto
     # Tablas, tabla de versiones, índices (ix_), restricciones únicas (uq_) y llaves foráneas (fk_).
-    nombres = "|".join([*(re.escape(nombre) for nombre in (*NOMBRES_BASE, f"{VERSIONES_BASE}_pkc", VERSIONES_BASE)), r"(?:ix|uq|fk)_\w+"])
+    nombres = "|".join([*(re.escape(nombre) for nombre in (*NOMBRES_BASE, *TABLAS_NUEVAS, f"{VERSIONES_BASE}_pkc", VERSIONES_BASE)), r"(?:ix|uq|fk)_\w+"])
     texto = re.sub(rf"\b{re.escape(actual[1])}({nombres})\b", lambda m: prefijo + m[1], texto)
     return texto.replace(f"-- Prefijo de tablas: {actual[1]}", f"-- Prefijo de tablas: {prefijo}", 1)
 

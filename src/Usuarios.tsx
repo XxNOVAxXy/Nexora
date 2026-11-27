@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { KeyRound, Loader2, Mail, RefreshCw, UserPlus, Users } from 'lucide-react'
+import { KeyRound, LayoutGrid, Loader2, Mail, RefreshCw, UserPlus, Users } from 'lucide-react'
 import { accesoApi, type CuentaCorreo, type Rol, type UsuarioAcceso } from './services/accesoApi'
 import { SeccionDobleFactor, useAcceso } from './Acceso'
 import { formatoMexico } from './services/fechas'
+import { CATALOGO_PESTANAS, PESTANAS_ASIGNABLES, type Pestana } from './compartido/pestanas'
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 const fechaHora = (valor: string | null | undefined) => (valor ? formatoMexico({ dateStyle: 'medium', timeStyle: 'short' }).format(new Date(valor)) : '—')
@@ -23,6 +24,19 @@ function Encabezado({ titulo, descripcion, children }: { titulo: string; descrip
 
 const nuevoVacio = { usuario: '', nombre: '', correo: '', rol: 'operador' as Rol, contrasena: '' }
 
+const GRUPOS = ['Operación', 'Configuración', 'Sistema'] as const
+
+/** Casillas de pestañas de un operador, por grupo. Usuarios y Configuración > Acceso son solo de administradores. */
+export function SelectorPestanas({ usuario, seleccion, onCambiar, deshabilitado = false }: { usuario: string; seleccion: string[]; onCambiar: (seleccion: string[]) => void; deshabilitado?: boolean }) {
+  const alternar = (pestana: Pestana) => onCambiar(seleccion.includes(pestana.id) ? seleccion.filter((id) => id !== pestana.id) : [...seleccion, pestana.id])
+  return <div className="grid gap-4 sm:grid-cols-3">{GRUPOS.map((grupo) => <fieldset key={grupo} aria-label={`${grupo} (${usuario})`}>
+    <legend className="mb-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-400">{grupo}</legend>
+    {CATALOGO_PESTANAS.filter((pestana) => pestana.grupo === grupo).map((pestana) => pestana.solo_admin
+      ? <div key={pestana.id} className="flex items-center gap-2 py-0.5 text-xs text-slate-400" title="Solo administradores"><input type="checkbox" disabled checked={false} aria-label={`${pestana.etiqueta} (solo administradores)`} />{pestana.etiqueta} <span className="text-[10px]">(solo administradores)</span></div>
+      : <label key={pestana.id} className="flex items-center gap-2 py-0.5 text-xs text-slate-700"><input type="checkbox" aria-label={pestana.etiqueta} checked={seleccion.includes(pestana.id)} disabled={deshabilitado} onChange={() => alternar(pestana)} />{pestana.etiqueta}</label>)}
+  </fieldset>)}</div>
+}
+
 /** Usuarios (solo administradores): crear, editar, activar o desactivar, cambiar rol, restablecer contraseña y asignar cuentas. */
 export function UsuariosPage() {
   const { estado } = useAcceso()
@@ -34,6 +48,7 @@ export function UsuariosPage() {
   const [ocupado, setOcupado] = useState<string | null>(null)
   const [editando, setEditando] = useState<{ id: string; nombre: string; correo: string } | null>(null)
   const [restableciendo, setRestableciendo] = useState<{ id: string; contrasena: string } | null>(null)
+  const [pestanas, setPestanas] = useState<{ id: string; seleccion: string[] } | null>(null)
 
   const cargar = useCallback(() => {
     setError(null)
@@ -60,7 +75,7 @@ export function UsuariosPage() {
     void accion(`editar-${usuario.id}`, async () => { await accesoApi.editarUsuario(String(usuario.id), cambios); return texto })
 
   return <div className="space-y-5">
-    <Encabezado titulo="Usuarios" descripcion="Quién puede entrar a Nexora y con qué rol. El administrador ve todo; el operador no ve Configuración, Cuentas IMAP ni Usuarios, y solo ve las cuentas de correo que tiene asignadas.">
+    <Encabezado titulo="Usuarios" descripcion="Quién puede entrar a Nexora, con qué rol y qué pestañas ve. El administrador ve todo; a cada operador le marcas sus pestañas (al crearlo recibe Correos, Extracción, Captura manual y Envíos) y solo ve las cuentas de correo que tiene asignadas.">
       <button type="button" onClick={cargar} className="btn-soft shrink-0"><RefreshCw size={15} />Actualizar</button>
     </Encabezado>
     {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero Nexora no los pide hasta que lo enciendas en Configuración → Acceso.</div>}
@@ -94,11 +109,13 @@ export function UsuariosPage() {
                   {usuario.doble_factor && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">Doble factor</span>}
                 </div>
                 <div className="mt-0.5 text-[11px] text-slate-500">{usuario.correo || 'Sin correo'} · Último acceso: {fechaHora(usuario.ultimo_acceso)}</div>
+                <div className="mt-0.5 text-[11px] text-slate-500">Pestañas: {usuario.rol === 'admin' ? 'todas (administrador)' : (usuario.pestanas ?? []).length === 0 ? 'ninguna' : PESTANAS_ASIGNABLES.filter((p) => usuario.pestanas?.includes(p.id)).map((p) => p.etiqueta).join(', ')}</div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select aria-label={`Rol de ${usuario.usuario}`} value={usuario.rol} disabled={ocupado !== null} onChange={(e) => editar(usuario, { rol: e.target.value as Rol }, `${usuario.usuario} ahora es ${ROL[e.target.value as Rol].toLowerCase()}.`)} className="input w-auto py-1.5 text-xs"><option value="operador">Operador</option><option value="admin">Administrador</option></select>
                 <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => editar(usuario, { activo: !usuario.activo }, usuario.activo ? `${usuario.usuario} desactivado: ya no puede entrar.` : `${usuario.usuario} activado.`)}>{usuario.activo ? 'Desactivar' : 'Activar'}</button>
                 <button type="button" className="btn-soft py-1.5 text-xs" onClick={() => setEditando(enEdicion ? null : { id, nombre: usuario.nombre, correo: usuario.correo ?? '' })}>Editar</button>
+                <button type="button" className="btn-soft py-1.5 text-xs" aria-expanded={pestanas?.id === id} onClick={() => setPestanas(pestanas?.id === id ? null : { id, seleccion: usuario.pestanas ?? [] })}><LayoutGrid size={13} />Pestañas</button>
                 <button type="button" className="btn-soft py-1.5 text-xs" onClick={() => setRestableciendo(restableciendo?.id === id ? null : { id, contrasena: '' })}><KeyRound size={13} />Restablecer contraseña</button>
                 {usuario.doble_factor && <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => void accion(`2fa-${id}`, async () => { await accesoApi.quitarDobleFactorDe(id); return `Doble factor de ${usuario.usuario} quitado (teléfono perdido): se cerraron sus sesiones.` })}>Quitar doble factor</button>}
               </div>
@@ -107,6 +124,17 @@ export function UsuariosPage() {
               <label className="text-[11px] font-bold text-slate-500">Nombre<input aria-label={`Nombre de ${usuario.usuario}`} value={editando.nombre} onChange={(e) => setEditando({ ...editando, nombre: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
               <label className="text-[11px] font-bold text-slate-500">Correo<input aria-label={`Correo de ${usuario.usuario}`} value={editando.correo} onChange={(e) => setEditando({ ...editando, correo: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
               <button type="button" className="btn-primary py-1.5 text-xs" disabled={!editando.nombre.trim() || ocupado !== null} onClick={() => { editar(usuario, { nombre: editando.nombre.trim(), correo: editando.correo.trim() || null }, `Datos de ${usuario.usuario} guardados.`); setEditando(null) }}>Guardar</button>
+            </div>}
+            {pestanas?.id === id && <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4" aria-label={`Pestañas de ${usuario.usuario}`} role="group">
+              {usuario.rol === 'admin'
+                ? <p className="text-xs text-slate-600">Un administrador ve todas las pestañas, incluidas Usuarios y Configuración &gt; Acceso. Para limitarlo, cámbialo a operador.</p>
+                : <>
+                  <SelectorPestanas usuario={usuario.usuario} seleccion={pestanas.seleccion} deshabilitado={ocupado !== null} onCambiar={(seleccion) => setPestanas({ id, seleccion })} />
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <button type="button" className="btn-primary py-1.5 text-xs" disabled={ocupado !== null} onClick={() => { const seleccion = PESTANAS_ASIGNABLES.map((p) => p.id).filter((p) => pestanas.seleccion.includes(p)); setPestanas(null); editar(usuario, { pestanas: seleccion }, seleccion.length ? `Pestañas de ${usuario.usuario} guardadas.` : `${usuario.usuario} quedó sin pestañas: solo verá Mi perfil.`) }}>Guardar pestañas</button>
+                    <span className="text-[11px] text-slate-500">El cambio vale desde su siguiente acción; el backend rechaza lo que no tenga asignado.</span>
+                  </div>
+                </>}
             </div>}
             {restableciendo?.id === id && <div className="mt-3 flex flex-wrap items-end gap-2">
               <label className="text-[11px] font-bold text-slate-500">Contraseña nueva (mínimo 8)<input aria-label={`Contraseña nueva de ${usuario.usuario}`} type="password" autoComplete="new-password" value={restableciendo.contrasena} onChange={(e) => setRestableciendo({ id, contrasena: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
