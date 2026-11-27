@@ -32,6 +32,7 @@ import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocument
 import { TiposDocumentoSeccion } from './TiposDocumento'
 import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
 import { EVENTO_GUARDAR_BORRADORES } from './services/sesionFetch'
+import { esCuerpoCorreo, ID_CUERPO, NOMBRE_CUERPO, VisorCuerpoCorreo } from './CuerpoCorreo'
 import { pestanaDeRuta, pestanaPorId, pestanasPermitidas, primeraRuta, puedeVer } from './compartido/pestanas'
 import { PerfilPage, UsuariosPage } from './Usuarios'
 import {
@@ -350,7 +351,8 @@ export function FilteredGmailInboxPage() {
   const pendienteAdjunto = (message: GmailMessage, attachment: GmailAttachment) => pendienteEnvioAutomatico(automatico, attachment.partId ? estadosExtraccion[claveEstado(message.id, attachment.partId)] : undefined, message.id, attachment.partId ?? null, message.receivedAt)
   const indicador = conectadoGmail(status) ? textoIndicador(automatico) : null
   const avisoEnvio = conectadoGmail(status) ? textoAvisoEnvioAutomatico(automatico) : null
-  const estadoCorreo = (message: GmailMessage) => resumirEstados(message.attachments.filter(esAdjuntoDocumental).map((attachment) => estadoAdjunto(message, attachment)))
+  // El cuerpo del correo como opción secundaria no cuenta para el estado del correo (lo principal es el adjunto).
+  const estadoCorreo = (message: GmailMessage) => resumirEstados(message.attachments.filter((attachment) => esAdjuntoDocumental(attachment) && !attachment.secundario).map((attachment) => estadoAdjunto(message, attachment)))
   const visibleSelected = selected && messages.some((message) => message.id === selected.id) ? selected : messages[0] ?? null
   const conectado = Boolean(status?.connected)
 
@@ -403,7 +405,7 @@ const estiloEstadoDocumento: Record<EstadoDocumento, { etiqueta: string; clase: 
   error_envio: { etiqueta: 'Error al enviar', clase: 'bg-red-50 text-red-700' },
   incierto_envio: { etiqueta: 'Incierto, verificar', clase: 'bg-amber-100 text-amber-800' },
 }
-const esAdjuntoDocumental = (attachment: GmailAttachment) => attachmentMime(attachment) === 'application/pdf' || attachmentMime(attachment).startsWith('image/')
+const esAdjuntoDocumental = (attachment: GmailAttachment) => esCuerpoCorreo(attachment) || attachmentMime(attachment) === 'application/pdf' || attachmentMime(attachment).startsWith('image/')
 
 /** Estado de un correo a partir de sus documentos: borrador si alguno lo es; revisado solo si todos lo están. */
 function resumirEstados(estados: EstadoDocumento[]): ResumenEstados | null {
@@ -444,12 +446,21 @@ function GmailFoldersReadOnly({ folder, setFolder, status }: { folder: MailFolde
 }
 
 function GmailAttachmentCard({ attachment, estado, pendienteEnvio = false, onPreview, marcado, onAlternar, onAbrir = null }: { attachment: GmailAttachment; estado: EstadoDocumento | null; pendienteEnvio?: boolean; onPreview: () => void; marcado: boolean; onAlternar: (() => void) | null; onAbrir?: (() => void) | null }) {
-  const previewable = attachmentMime(attachment) === 'application/pdf' || attachmentMime(attachment).startsWith('image/')
-  // Solo PDF e imágenes se pueden marcar para extraer; los ya extraídos también (al abrirlos se carga lo guardado).
-  return <div className={`flex max-w-md flex-wrap items-center gap-3 rounded-xl border bg-white p-3 ${marcado ? 'border-coral ring-1 ring-coral/30' : 'border-slate-200'}`}>{onAlternar ? <input type="checkbox" checked={marcado} onChange={onAlternar} aria-label={`Marcar ${attachment.filename} para extraer`} className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-coral focus:ring-coral" /> : <span className="h-4 w-4 shrink-0" aria-hidden="true" />}<div className="flex h-10 w-10 items-center justify-center rounded-lg bg-red-50 text-red-500">{attachmentMime(attachment).startsWith('image/') ? <FileImage size={20} /> : <FileText size={20} />}</div><div className="min-w-0 flex-1"><div className="truncate text-xs font-semibold text-ink">{attachment.filename}</div><div className="mt-0.5 text-[11px] text-slate-400">{attachmentMime(attachment)} · {formatBytes(attachment.size)}</div>{(estado || pendienteEnvio) && <div className="mt-1.5 flex flex-wrap gap-1">{estado && <EstadoDocumentoBadge estado={estado} />}{pendienteEnvio && <span className="inline-flex rounded-full bg-violet-50 px-2 py-1 text-[9px] font-bold text-violet-700">Pendiente de envío automático</span>}</div>}</div>{previewable && <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onPreview() }} className="btn-soft px-2.5 py-2 text-[11px]"><FileSearch size={13} />Visualizar</button>}{onAbrir && <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onAbrir() }} className="btn-soft px-2.5 py-2 text-[11px]"><Sparkles size={13} />Abrir en Extracción</button>}</div>
+  const previewable = esCuerpoCorreo(attachment) || attachmentMime(attachment) === 'application/pdf' || attachmentMime(attachment).startsWith('image/')
+  // Solo PDF, imágenes y el cuerpo del correo se pueden marcar para extraer; los ya extraídos también (al abrirlos se carga lo guardado).
+  return <div className={`flex max-w-md flex-wrap items-center gap-3 rounded-xl border bg-white p-3 ${marcado ? 'border-coral ring-1 ring-coral/30' : 'border-slate-200'}`}>{onAlternar ? <input type="checkbox" checked={marcado} onChange={onAlternar} aria-label={`Marcar ${attachment.filename} para extraer`} className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-coral focus:ring-coral" /> : <span className="h-4 w-4 shrink-0" aria-hidden="true" />}<div className="flex h-10 w-10 items-center justify-center rounded-lg bg-red-50 text-red-500">{attachmentMime(attachment).startsWith('image/') ? <FileImage size={20} /> : <FileText size={20} />}</div><div className="min-w-0 flex-1"><div className="truncate text-xs font-semibold text-ink">{attachment.filename}</div><div className="mt-0.5 text-[11px] text-slate-400">{esCuerpoCorreo(attachment) ? (attachment.secundario ? 'Datos dentro del correo (HTML) · opción secundaria: el correo también trae un adjunto' : 'Datos dentro del correo (HTML)') : <>{attachmentMime(attachment)} · {formatBytes(attachment.size)}</>}</div>{(estado || pendienteEnvio) && <div className="mt-1.5 flex flex-wrap gap-1">{estado && <EstadoDocumentoBadge estado={estado} />}{pendienteEnvio && <span className="inline-flex rounded-full bg-violet-50 px-2 py-1 text-[9px] font-bold text-violet-700">Pendiente de envío automático</span>}</div>}</div>{previewable && <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onPreview() }} className="btn-soft px-2.5 py-2 text-[11px]"><FileSearch size={13} />Visualizar</button>}{onAbrir && <button type="button" onClick={(event) => { event.preventDefault(); event.stopPropagation(); onAbrir() }} className="btn-soft px-2.5 py-2 text-[11px]"><Sparkles size={13} />Abrir en Extracción</button>}</div>
 }
 
+/** Vista previa en Correos: el cuerpo del correo en su visor seguro; PDF e imágenes como siempre. */
 function AttachmentPreview({ messageId, attachment, onClose }: { messageId: string; attachment: GmailAttachment; onClose: () => void }) {
+  if (!esCuerpoCorreo(attachment)) return <AttachmentPreviewArchivo messageId={messageId} attachment={attachment} onClose={onClose} />
+  return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-4" onClick={onClose}><div role="dialog" aria-label="Cuerpo del correo" className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl" onClick={(event) => event.stopPropagation()}>
+    <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3"><div className="text-sm font-semibold text-ink">Cuerpo del correo <span className="ml-1 text-[11px] font-normal text-slate-400">(vista segura: sin scripts ni contenido remoto)</span></div><button type="button" onClick={onClose} aria-label="Cerrar" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"><X size={18} /></button></div>
+    <div className="min-h-0 flex-1 overflow-auto"><VisorCuerpoCorreo url={gmailApi.attachmentUrl(messageId, ID_CUERPO)} className="h-[80vh] w-full" /></div>
+  </div></div>
+}
+
+function AttachmentPreviewArchivo({ messageId, attachment, onClose }: { messageId: string; attachment: GmailAttachment; onClose: () => void }) {
   const url = gmailApi.attachmentUrl(messageId, attachment.id)
   const previewMime = attachmentMime(attachment)
   const isImage = previewMime.startsWith('image/')
@@ -1769,7 +1780,14 @@ function EmptyDocumentViewer() {
   return <div className="panel flex h-full min-h-[520px] items-center justify-center overflow-hidden"><div className="max-w-xs px-6 text-center"><div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-100 text-slate-400"><FileSearch size={24} /></div><div className="mt-4 text-sm font-bold text-ink">No hay documento seleccionado</div><div className="mt-1.5 text-xs leading-5 text-slate-400">Abre un PDF o imagen desde Correos y pulsa Extraer para visualizarlo aquí.</div></div></div>
 }
 
-function GmailDocumentPreview({ messageId, attachmentId, filename, page, setPage, verificacion }: { messageId: string; attachmentId: string; filename: string; page: number; setPage: (page: number) => void; verificacion: VerificacionVisor | null }) {
+/** Visor de Extracción: el cuerpo del correo en su visor seguro (sin verificación visual: no es un PDF). */
+function GmailDocumentPreview(props: { messageId: string; attachmentId: string; filename: string; page: number; setPage: (page: number) => void; verificacion: VerificacionVisor | null }) {
+  if (props.attachmentId !== ID_CUERPO && props.filename !== NOMBRE_CUERPO) return <GmailArchivoPreview {...props} />
+  return <div className="panel flex h-full flex-col overflow-hidden"><div className="flex shrink-0 items-center gap-2 border-b border-slate-200 px-4 py-3 text-xs font-semibold text-ink"><FileText size={16} className="shrink-0 text-coral" />Cuerpo del correo<span className="font-normal text-slate-400">· vista segura, sin scripts ni contenido remoto</span></div>
+    <div className="min-h-0 flex-1 overflow-auto"><VisorCuerpoCorreo url={gmailApi.attachmentUrl(props.messageId, ID_CUERPO)} /></div></div>
+}
+
+function GmailArchivoPreview({ messageId, attachmentId, filename, page, setPage, verificacion }: { messageId: string; attachmentId: string; filename: string; page: number; setPage: (page: number) => void; verificacion: VerificacionVisor | null }) {
   const url = gmailApi.attachmentUrl(messageId, attachmentId)
   const isPdf = filename.toLowerCase().endsWith('.pdf')
   const isImage = /\.(png|jpe?g|webp|gif)$/i.test(filename)

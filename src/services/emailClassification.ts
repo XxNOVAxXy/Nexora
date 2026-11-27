@@ -56,6 +56,8 @@ export function detectStatementEmail(message: MensajeClasificable): PreliminaryD
     matched: matchedTerms.length > 0,
     matchedTerms,
     hasDocumentAttachment: message.attachments.some((attachment) => {
+      // El cuerpo del correo con datos (HTML) también es un documento.
+      if ((attachment as { cuerpo?: boolean }).cuerpo) return true
       const mimeType = attachment.mimeType.toLowerCase()
       return mimeType === 'application/pdf' || mimeType.startsWith('image/') || /\.(pdf|png|jpe?g|webp|gif)$/i.test(attachment.filename)
     }),

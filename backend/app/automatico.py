@@ -900,7 +900,9 @@ class ExtractorAutomatico:
                 self._descartar(email, ctx, message_id, "asunto_no_coincide", message_id=message_id, mensaje=mensaje)
                 self._avanzar(email, "revisado_hasta", _iso(recibido))
                 continue
-            adjuntos = list(mensaje.get("attachments") or [])
+            # El cuerpo del correo como opción secundaria (el correo ya trae un PDF o imagen) no se extrae solo: queda
+            # para que el usuario lo elija a mano en Correos.
+            adjuntos = [a for a in (mensaje.get("attachments") or []) if not a.get("secundario")]
             validos = [a for a in adjuntos if filtro_estados.es_documento_extraible(a) and ID_DOCUMENTO_SEGURO.fullmatch(str(a.get("partId") or ""))]
             otros = [a for a in adjuntos if a not in validos]
             if self.recepcion is not None:

@@ -22,6 +22,7 @@ from googleapiclient.errors import HttpError
 
 from .adjuntos import TIPOS_DOCUMENTALES, nombre_desde_cabeceras, nombre_seguro
 from .config import settings
+from . import cuerpo_html
 from .remitentes import CONSULTAS_CARPETA
 
 
@@ -265,6 +266,8 @@ class GmailClient:
         cached = self._attachments.get(key)
         if cached is not None:
             return cached
+        if attachment_id == cuerpo_html.ID_CUERPO:
+            return self._cuerpo(message_id)
         service = self.service()
         # Resolved before taking the attachment lock so the two lock kinds never nest.
         message = self._message(service, message_id)
@@ -284,7 +287,7 @@ class GmailClient:
                 declared_type = attachment_info["mimeType"] if attachment_info else ""
                 # El nombre del listado ya está saneado; sin listado se usa un nombre genérico seguro.
                 filename = attachment_info["filename"] if attachment_info else nombre_seguro("", declared_type)
-                document = base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+                document = cuerpo_html.neutralizar_adjunto(base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)))
                 media_type = _media_type_for(filename, declared_type)
                 document, media_type = validate_attachment_payload(document, media_type, filename)
             except (binascii.Error, ValueError) as error:
@@ -300,6 +303,46 @@ class GmailClient:
             result = (document, media_type, filename)
             self._attachments.put(key, result, size=len(document))
             return result
+
+    def _cuerpo(self, message_id: str) -> tuple[bytes, str, str]:
+        """"Cuerpo del correo": el HTML del mensaje (y sus partes inline ``cid:``) como documento limpio."""
+        key = (message_id, cuerpo_html.ID_CUERPO)
+        service = self.service()
+        with self._key_lock(("attachment", *key)):
+            cached = self._attachments.get(key)
+            if cached is not None:
+                return cached
+            raw = _execute(service.users().messages().get(userId="me", id=message_id, format="full"))
+            payload = raw.get("payload", {})
+            parte_html = _parte_html(payload)
+            if parte_html is None:
+                raise GmailAttachmentError("El correo no tiene cuerpo HTML.")
+            html_texto = _texto_de(parte_html, self._bytes_parte(service, message_id, parte_html))
+            referenciados = cuerpo_html.cids_referenciados(html_texto)
+            inline: dict[str, tuple[bytes, str]] = {}
+            for parte in _partes_inline(payload):
+                cid = _content_id(parte)
+                if cid in referenciados and len(inline) < cuerpo_html.MAX_IMAGENES * 3:
+                    inline[cid] = (self._bytes_parte(service, message_id, parte), str(parte.get("mimeType") or ""))
+            cabeceras = _cabeceras(payload)
+            documento = cuerpo_html.construir(html_texto, inline, {"De": cabeceras.get("from"), "Asunto": cabeceras.get("subject"), "Fecha": cabeceras.get("date")})
+            if documento is None:
+                raise GmailAttachmentError("El cuerpo del correo no tiene información útil (texto o imágenes).")
+            logger.info("Gmail cuerpo del correo armado message_id=%s size=%d imagenes_inline=%d", message_id, len(documento), len(inline))
+            result = (documento, cuerpo_html.MIME_CUERPO, cuerpo_html.NOMBRE_CUERPO)
+            self._attachments.put(key, result, size=len(documento))
+            return result
+
+    @staticmethod
+    def _bytes_parte(service: Resource, message_id: str, parte: dict[str, Any]) -> bytes:
+        cuerpo = parte.get("body", {})
+        datos = cuerpo.get("data")
+        if not datos and cuerpo.get("attachmentId"):
+            datos = _execute(service.users().messages().attachments().get(userId="me", messageId=message_id, id=cuerpo["attachmentId"])).get("data", "")
+        try:
+            return base64.urlsafe_b64decode((datos or "") + "=" * (-len(datos or "") % 4))
+        except (binascii.Error, ValueError):
+            return b""
 
     def clear_cache(self) -> None:
         self._messages.clear()
@@ -345,7 +388,7 @@ class GmailClient:
             "body": _plain_text(payload),
             "receivedAt": _received_at(raw.get("internalDate")),
             "unread": "UNREAD" in raw.get("labelIds", []),
-            "attachments": _attachments(payload),
+            "attachments": _adjuntos_con_cuerpo(payload),
             "labels": raw.get("labelIds", []),
         }
 
@@ -392,8 +435,73 @@ def _plain_text(payload: dict[str, Any]) -> str:
     return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", html_body))).strip()
 
 
-def _attachments(payload: dict[str, Any]) -> list[dict[str, Any]]:
+def _cabeceras(parte: dict[str, Any]) -> dict[str, str]:
+    return {str(item.get("name", "")).lower(): str(item.get("value", "")) for item in parte.get("headers", []) or []}
+
+
+def _content_id(parte: dict[str, Any]) -> str:
+    return cuerpo_html.normalizar_cid(_cabeceras(parte).get("content-id", ""))
+
+
+def _disposicion(parte: dict[str, Any]) -> str:
+    return _cabeceras(parte).get("content-disposition", "").split(";", 1)[0].strip().lower()
+
+
+def _recorrer(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    partes = [payload]
+    for hija in payload.get("parts", []) or []:
+        partes.extend(_recorrer(hija))
+    return partes
+
+
+def _parte_html(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """La primera parte text/html que no es un archivo adjunto (el cuerpo del correo)."""
+    return next((p for p in _recorrer(payload) if str(p.get("mimeType", "")).lower() == "text/html" and _disposicion(p) != "attachment"
+                 and not p.get("filename")), None)
+
+
+def _partes_inline(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Imágenes con Content-ID que no son archivos adjuntos: las que el HTML usa con ``cid:``."""
+    return [p for p in _recorrer(payload) if _content_id(p) and _disposicion(p) != "attachment" and str(p.get("mimeType", "")).lower().startswith("image/")]
+
+
+def _texto_de(parte: dict[str, Any], datos: bytes) -> str:
+    tipo = _cabeceras(parte).get("content-type", "")
+    charset = re.search(r"charset=\"?([A-Za-z0-9_.:-]+)", tipo)
+    try:
+        return datos.decode(charset.group(1) if charset else "utf-8", errors="replace")
+    except LookupError:
+        return datos.decode("utf-8", errors="replace")
+
+
+def _adjuntos_con_cuerpo(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """Adjuntos del correo y, si el cuerpo HTML tiene información útil, el "Cuerpo del correo" al final.
+
+    Las imágenes inline que el HTML usa con ``cid:`` son parte del cuerpo, no adjuntos sueltos. Si el correo ya trae un
+    PDF o imagen, el cuerpo queda como opción secundaria (la extracción automática usa el adjunto)."""
+    from .filtro_estados import es_documento_extraible
+
+    parte_html = _parte_html(payload)
+    datos_html = parte_html.get("body", {}).get("data") if parte_html else None
+    html_texto = _texto_de(parte_html, base64.urlsafe_b64decode(datos_html + "=" * (-len(datos_html) % 4))) if parte_html and datos_html else None
+    inline = _partes_inline(payload) if parte_html else []
+    # Sin el HTML a la mano (Gmail lo manda aparte si es grande), toda imagen inline se toma como parte del cuerpo.
+    referenciados = cuerpo_html.cids_referenciados(html_texto) if html_texto is not None else {_content_id(p) for p in inline}
+    del_cuerpo = {p.get("partId") for p in inline if _content_id(p) in referenciados}
+    adjuntos = _attachments(payload, excluir=del_cuerpo)
+    if parte_html is None:
+        return adjuntos
+    tamanos = {_content_id(p): int(p.get("body", {}).get("size") or 0) for p in inline if p.get("partId") in del_cuerpo}
+    util = cuerpo_html.evaluar_para_listado(html_texto, tamanos) if html_texto is not None else int(parte_html.get("body", {}).get("size") or 0) > 0
+    if util:
+        tamano = int(parte_html.get("body", {}).get("size") or 0) + sum(tamanos.values())
+        adjuntos.append(cuerpo_html.entrada_listado(secundario=any(es_documento_extraible(a) for a in adjuntos), tamano=tamano))
+    return adjuntos
+
+
+def _attachments(payload: dict[str, Any], excluir: set[Any] | None = None) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
+    excluir = excluir or set()
 
     def collect(part: dict[str, Any]) -> None:
         body = part.get("body", {})
@@ -402,7 +510,7 @@ def _attachments(payload: dict[str, Any]) -> list[dict[str, Any]]:
         raw_name = part.get("filename") or nombre_desde_cabeceras(part.get("headers"))
         # Las partes sin nombre solo se listan si son documentos (PDF o imagen): un cuerpo HTML grande
         # también llega con attachmentId y no es un adjunto.
-        if body.get("attachmentId") and (raw_name or declared_type.lower() in TIPOS_DOCUMENTALES):
+        if body.get("attachmentId") and part.get("partId") not in excluir and (raw_name or declared_type.lower() in TIPOS_DOCUMENTALES):
             filename = nombre_seguro(raw_name, declared_type)
             result.append(
                 {

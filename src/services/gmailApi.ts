@@ -10,6 +10,10 @@ export type GmailAttachment = {
   size: number
   /** Estable entre consultas (el id del adjunto no lo es): identifica el documento guardado. */
   partId: string
+  /** "Cuerpo del correo": el HTML del correo con datos, como documento (id y partId ``cuerpo-html``). */
+  cuerpo?: boolean
+  /** El cuerpo cuando el correo además trae un PDF o imagen: la extracción automática usa el adjunto. */
+  secundario?: boolean
 }
 
 export type GmailMessage = {

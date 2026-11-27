@@ -180,6 +180,11 @@ def leer_documento(data: bytes, mime_type: str, *, usar_ocr: bool | None = None)
     """Texto por página y tablas (pdfplumber; pypdf de respaldo). Páginas sin texto: OCR si está disponible.
 
     Devuelve ``{"paginas": [texto], "tablas": [[fila]], "ocr": bool, "paginas_sin_texto": int}``."""
+    from .cuerpo_html import es_cuerpo, texto_y_tablas
+
+    if es_cuerpo(data):
+        # Cuerpo del correo: el texto y las tablas salen del HTML (sin OCR).
+        return texto_y_tablas(data)
     ocr = ocr_disponible() if usar_ocr is None else usar_ocr
     if not data.startswith(b"%PDF-"):
         # Imagen (PNG/JPG/WebP): solo con OCR.

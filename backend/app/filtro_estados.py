@@ -119,6 +119,9 @@ def tiene_pdf(adjuntos: Iterable[dict[str, Any]]) -> bool:
 
 
 def es_documento_extraible(adjunto: dict[str, Any]) -> bool:
+    if adjunto.get("cuerpo"):
+        # "Cuerpo del correo" (HTML con datos): lo arma cuerpo_html, solo si tiene información útil.
+        return True
     mime = str(adjunto.get("mimeType", "")).lower()
     return mime in TIPOS_EXTRAIBLES or str(adjunto.get("filename", "")).lower().endswith(EXTENSIONES_EXTRAIBLES)
 

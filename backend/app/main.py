@@ -26,6 +26,7 @@ from .seguridad import Cifrador, LlaveCifradoInvalida
 from .automatico import MAX_INTENTOS, ExtractorAutomatico, intervalo_desde_entorno
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
 from .config import settings
+from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import CONSULTAS_CARPETA, ListaRemitentesInvalida, coincide, construir_query
 from . import filtro_estados
@@ -630,7 +631,7 @@ def download_gmail_attachment(message_id: str, attachment_id: str) -> StreamingR
     return StreamingResponse(
         iter([data]),
         media_type=media_type,
-        headers={"Content-Disposition": disposicion},
+        headers={"Content-Disposition": disposicion, **_cabeceras_documento(data)},
     )
 
 
@@ -1036,7 +1037,12 @@ def descargar_original(message_id: str, part_id: str) -> StreamingResponse:
     if original is None:
         raise HTTPException(status_code=404, detail="El original no esta guardado en disco.")
     data, mime, nombre = original
-    return StreamingResponse(iter([data]), media_type=mime, headers={"Content-Disposition": content_disposition(nombre, mime)})
+    return StreamingResponse(iter([data]), media_type=mime, headers={"Content-Disposition": content_disposition(nombre, mime), **_cabeceras_documento(data)})
+
+
+def _cabeceras_documento(data: bytes) -> dict[str, str]:
+    """El cuerpo del correo es HTML servido desde Nexora: aunque se abra directo en el navegador, sin scripts ni nada remoto."""
+    return dict(cuerpo_html.CABECERAS_SEGURAS) if cuerpo_html.es_cuerpo(data) else {"X-Content-Type-Options": "nosniff"}
 
 
 # --- SaveData ----------------------------------------------------------------------------------

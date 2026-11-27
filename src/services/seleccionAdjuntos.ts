@@ -1,4 +1,5 @@
 import type { GmailAttachment } from './gmailApi'
+import { esCuerpoCorreo } from '../CuerpoCorreo'
 
 /**
  * Adjuntos marcados en Correos para extraer en lote. Vive en memoria (como la caché de la bandeja): se conserva al
@@ -11,9 +12,10 @@ export const LIMITE_LOTE = 20
 
 export const claveArchivo = (messageId: string, partId: string) => `${messageId}__${partId}`
 
-/** Solo PDF e imágenes, y con partId (la clave estable con que se guarda la extracción). */
-export function esSeleccionable(attachment: Pick<GmailAttachment, 'mimeType' | 'filename' | 'partId'>): boolean {
+/** Solo PDF, imágenes y el cuerpo del correo, y con partId (la clave estable con que se guarda la extracción). */
+export function esSeleccionable(attachment: Pick<GmailAttachment, 'mimeType' | 'filename' | 'partId'> & Partial<Pick<GmailAttachment, 'id' | 'cuerpo'>>): boolean {
   if (!attachment.partId) return false
+  if (esCuerpoCorreo(attachment)) return true
   const mime = attachment.mimeType.toLowerCase()
   return mime === 'application/pdf' || mime.startsWith('image/') || /\.(pdf|png|jpe?g|webp|gif)$/i.test(attachment.filename)
 }

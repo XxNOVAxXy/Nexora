@@ -29,6 +29,7 @@ from email.message import Message
 from email.parser import BytesParser
 from typing import Any, Callable
 
+from . import cuerpo_html
 from .gmail import GmailNotConnectedError
 
 logger = logging.getLogger("nexora.imap")
@@ -125,6 +126,29 @@ def _bytes_de(datos: Any) -> bytes:
 def _partes(mensaje: Message) -> list[tuple[str, Message]]:
     """Partes hoja del mensaje, numeradas (``part-1``…), igual que ``_parts`` del proyecto anterior."""
     return [(f"part-{indice}", parte) for indice, parte in enumerate(mensaje.walk(), start=1) if not parte.is_multipart()]
+
+
+def _cuerpo_html(mensaje: Message) -> tuple[str | None, dict[str, Message]]:
+    """(HTML del cuerpo, {cid: parte inline que el HTML usa}). Sin cuerpo HTML: (None, {})."""
+    parte_html = None
+    try:
+        parte_html = mensaje.get_body(preferencelist=("html",))  # type: ignore[attr-defined]
+    except Exception:
+        parte_html = None
+    if parte_html is None or parte_html.get_content_disposition() == "attachment":
+        return None, {}
+    try:
+        html = parte_html.get_content()
+    except Exception:
+        contenido = parte_html.get_payload(decode=True)
+        html = contenido.decode("utf-8", errors="replace") if isinstance(contenido, bytes) else ""
+    referenciados = cuerpo_html.cids_referenciados(html)
+    inline: dict[str, Message] = {}
+    for _parte_id, parte in _partes(mensaje):
+        cid = cuerpo_html.normalizar_cid(str(parte.get("Content-ID") or ""))
+        if cid and cid in referenciados and parte.get_content_disposition() != "attachment" and parte.get_content_maintype() == "image":
+            inline[cid] = parte
+    return html, inline
 
 
 @dataclass
@@ -251,27 +275,49 @@ class ClienteImap:
             fecha = None
         if fecha is not None and fecha.tzinfo is None:
             fecha = fecha.replace(tzinfo=timezone.utc)
+        cuerpo, inline = _cuerpo_html(mensaje)
+        del_cuerpo = {id(parte) for parte in inline.values()}
         adjuntos = []
         for indice, (parte_id, parte) in enumerate(_partes(mensaje), start=1):
             nombre = _texto_encabezado(parte.get_filename())
             if not nombre and parte.get_content_disposition() != "attachment":
                 continue
+            # Las imágenes inline que el HTML usa con cid: son parte del cuerpo del correo, no adjuntos sueltos.
+            if id(parte) in del_cuerpo:
+                continue
             contenido = parte.get_payload(decode=True)
             adjuntos.append({"id": parte_id, "filename": nombre or f"adjunto-{indice}", "mimeType": parte.get_content_type(),
                              "size": len(contenido) if isinstance(contenido, bytes) else 0, "partId": str(indice)})
+        if cuerpo is not None and self._documento_cuerpo(mensaje) is not None:
+            from .filtro_estados import es_documento_extraible
+
+            adjuntos.append(cuerpo_html.entrada_listado(secundario=any(es_documento_extraible(a) for a in adjuntos), tamano=len(cuerpo.encode("utf-8"))))
         return {"id": message_id, "subject": _texto_encabezado(mensaje.get("Subject")), "sender": remitente, "senderEmail": remitente,
                 "receivedAt": None if fecha is None else fecha.astimezone(timezone.utc).isoformat(timespec="seconds"), "attachments": adjuntos,
                 "snippet": "", "unread": False}
 
+    def _documento_cuerpo(self, mensaje: Message) -> bytes | None:
+        html, inline = _cuerpo_html(mensaje)
+        if html is None:
+            return None
+        partes = {cid: (parte.get_payload(decode=True) or b"", parte.get_content_type()) for cid, parte in inline.items()}
+        return cuerpo_html.construir(html, partes, {"De": _texto_encabezado(mensaje.get("From")), "Asunto": _texto_encabezado(mensaje.get("Subject")),
+                                                    "Fecha": str(mensaje.get("Date") or "") or None})
+
     def attachment(self, message_id: str, attachment_id: str) -> tuple[bytes, str, str]:
         mensaje = BytesParser(policy=policy.default).parsebytes(self._crudo(message_id))
+        if attachment_id == cuerpo_html.ID_CUERPO:
+            documento = self._documento_cuerpo(mensaje)
+            if documento is None:
+                raise ImapError("El cuerpo del correo no tiene información útil (texto o imágenes).")
+            return documento, cuerpo_html.MIME_CUERPO, cuerpo_html.NOMBRE_CUERPO
         parte = next((item for parte_id, item in _partes(mensaje) if parte_id == attachment_id), None)
         if parte is None:
             raise ImapError("El adjunto no existe en el mensaje IMAP.")
         contenido = parte.get_payload(decode=True)
         if not isinstance(contenido, bytes) or not contenido:
             raise ImapError("El adjunto IMAP esta vacio.")
-        return contenido, parte.get_content_type(), _texto_encabezado(parte.get_filename()) or "adjunto"
+        return cuerpo_html.neutralizar_adjunto(contenido), parte.get_content_type(), _texto_encabezado(parte.get_filename()) or "adjunto"
 
     def clear_cache(self) -> None:
         self._cache.clear()

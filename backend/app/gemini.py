@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .cuerpo_html import MIME_CUERPO, es_cuerpo, partes_para_ia
 from .config import settings
 from .contabilidad import (
     CAMPOS_MONTO_RESUMEN,
@@ -439,10 +440,16 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
 
     try:
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90000))
+        if es_cuerpo(data):
+            # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
+            texto, imagenes = partes_para_ia(data)
+            documento = [types.Part.from_text(text=texto), *(types.Part.from_bytes(data=imagen, mime_type=mime) for imagen, mime in imagenes)]
+        else:
+            documento = [types.Part.from_bytes(data=data, mime_type=mime_type)]
         response = client.models.generate_content(
             model=model,
             contents=[
-                types.Part.from_bytes(data=data, mime_type=mime_type),
+                *documento,
                 prompt if prompt is not None else _extraction_prompt(filename),
             ],
             config=types.GenerateContentConfig(
@@ -536,6 +543,8 @@ def _registrar_uso(model: str, response: Any) -> None:
 def _validate_document_input(data: bytes, mime_type: str, filename: str) -> tuple[bytes, str]:
     if not data:
         raise GeminiRequestError("El documento esta vacio.", code="empty_document", status_code=400)
+    if es_cuerpo(data):
+        return data, MIME_CUERPO
     has_pdf_signature = data.startswith(b"%PDF-")
     is_pdf = filename.lower().endswith(".pdf") or mime_type == "application/pdf" or has_pdf_signature
     if is_pdf and not data.startswith(b"%PDF-"):

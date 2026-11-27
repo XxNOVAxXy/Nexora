@@ -8,6 +8,8 @@ El tipo se decide por el contenido (la firma del archivo), no por lo que dice Gm
   (menos de ``MIN_CARACTERES_POR_PAGINA`` por página en las primeras ``PAGINAS_REVISADAS``) → ``pdf_escaneado``; el
   texto se cuenta con pdfplumber (MIT) y, si falla, con pypdf.
 - Imagen PNG, JPEG o WebP con su firma válida → ``ok``.
+- "Cuerpo del correo" (HTML limpio que arma ``cuerpo_html``, empieza con su marca) → ``ok`` con formato ``html``.
+  Un ``.html`` adjunto cualquiera no lleva la marca: sigue siendo ``formato_no_soportado``.
 - Cualquier otra cosa → ``formato_no_soportado``.
 
 Nunca lanza excepciones: cualquier fallo al leer es un diagnóstico.
@@ -37,11 +39,15 @@ MENSAJES: dict[str, str] = {
     "formato_no_soportado": "El archivo no es PDF ni imagen (PNG, JPG o WebP).",
 }
 
-EXTENSIONES = {"pdf": ".pdf", "png": ".png", "jpeg": ".jpg", "webp": ".webp"}
-MIMES = {"pdf": "application/pdf", "png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp"}
+EXTENSIONES = {"pdf": ".pdf", "png": ".png", "jpeg": ".jpg", "webp": ".webp", "html": ".html"}
+MIMES = {"pdf": "application/pdf", "png": "image/png", "jpeg": "image/jpeg", "webp": "image/webp", "html": "text/html"}
 
 
 def formato_por_firma(data: bytes) -> str | None:
+    from .cuerpo_html import es_cuerpo
+
+    if es_cuerpo(data):
+        return "html"
     if data.startswith(b"%PDF-"):
         return "pdf"
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -129,7 +135,7 @@ def diagnosticar(data: bytes, mime_type: str = "", filename: str = "") -> dict[s
     formato = formato_por_firma(data)
     if formato == "pdf":
         return diagnosticar_pdf(data)
-    if formato in {"png", "jpeg", "webp"}:
+    if formato in {"png", "jpeg", "webp", "html"}:
         return _resultado("ok", formato=formato)
     if declarado == "pdf":
         return _resultado("pdf_danado", formato="pdf", mensaje="El PDF esta danado: no comienza con la firma %PDF-.")
