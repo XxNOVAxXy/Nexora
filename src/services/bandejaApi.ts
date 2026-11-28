@@ -1,7 +1,7 @@
 /**
  * Bandeja de captura manual y eventos del proceso (lectura, diagnóstico, extracción y envío), a través del backend.
  */
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
+import { API_URL } from './apiBase'
 
 export type CodigoDiagnostico = 'ok' | 'pdf_protegido' | 'pdf_danado' | 'pdf_escaneado' | 'formato_no_soportado'
 export type CodigoBandeja = Exclude<CodigoDiagnostico, 'ok'> | 'error_extraccion' | 'ia_no_disponible'

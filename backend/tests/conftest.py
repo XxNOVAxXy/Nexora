@@ -28,7 +28,8 @@ os.environ["NEXORA_DATOS_DIR"] = str(_TEMPORAL_CORRIDA / "data")
 os.environ["NEXORA_STORAGE_DIR"] = str(_TEMPORAL_CORRIDA / "storage")
 # Variables del .env que la app lee directamente: vacías para que nada apunte a servicios o datos reales.
 for _variable in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_GEMINI_API_KEY", "GEMINI_API_KEY", "SAVEDATA_URL",
-                  "NEXORA_PREFIJO_TABLAS", "NEXORA_COOKIE_SEGURA", "NEXORA_INTERVALO_MINUTOS"):
+                  "NEXORA_PREFIJO_TABLAS", "NEXORA_COOKIE_SEGURA", "NEXORA_INTERVALO_MINUTOS", "NEXORA_ENTORNO", "FRONTEND_URL",
+                  "GOOGLE_REDIRECT_URI"):
     os.environ[_variable] = ""
 
 # Las pruebas nunca usan la base de datos real: aunque el .env diga NEXORA_ALMACEN=db, aquí todo es JSON y sin

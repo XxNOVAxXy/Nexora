@@ -1,7 +1,5 @@
+import { API_URL } from './apiBase'
 import { automatica } from './sesionFetch'
-
-const configuredApiUrl = (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
-const API_URL = import.meta.env.DEV ? '/api' : configuredApiUrl
 
 export type GmailAttachment = {
   id: string

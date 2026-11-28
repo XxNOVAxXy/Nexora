@@ -1,0 +1,37 @@
+# Backend de Nexora como servicio systemd (Linux). Ver docs/despliegue/INSTALACION.md.
+#
+#   sudo cp docs/despliegue/servicio/nexora-backend.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now nexora-backend
+#   journalctl -u nexora-backend -f        (log)
+#
+# Cambia /opt/nexora (raíz del proyecto, donde está el .env) y el usuario "nexora" si usas otros.
+
+[Unit]
+Description=Nexora API (FastAPI / uvicorn)
+After=network-online.target mysql.service mariadb.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nexora
+Group=nexora
+WorkingDirectory=/opt/nexora
+# El .env se lee desde la raíz del proyecto (backend/app/config.py); no hace falta EnvironmentFile.
+#
+# - Sin --reload (eso es solo para desarrollo).
+# - Solo escucha en 127.0.0.1: Apache es la única puerta de entrada.
+# - --proxy-headers + --forwarded-allow-ips=127.0.0.1: confía en X-Forwarded-Proto/For solo si vienen de Apache
+#   en este mismo equipo, para que la cookie salga Secure y el log muestre la IP real del usuario.
+# - Un solo worker: la extracción automática y el lector IMAP corren como hilos dentro del proceso; con varios
+#   workers se duplicarían.
+ExecStart=/opt/nexora/.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1 --workers 1
+Restart=on-failure
+RestartSec=5
+# Endurecimiento básico (/usr, /boot y /etc de solo lectura para el servicio; /opt/nexora sigue escribible).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

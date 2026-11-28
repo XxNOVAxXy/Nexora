@@ -3,7 +3,7 @@ import type { FormatoNumerico, ValidacionContable } from './contabilidad'
 import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
 import { automatica } from './sesionFetch'
 
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
+import { API_URL } from './apiBase'
 
 export type EstadoExtraccion = 'borrador' | 'revisado' | 'enviado'
 

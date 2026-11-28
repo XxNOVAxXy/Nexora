@@ -1,7 +1,7 @@
 import { ErrorApi, request } from './extraccionesApi'
 import type { CampoPlantilla, Plantilla, SugerenciaPlantilla } from './plantillaCampos'
 
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
+import { API_URL } from './apiBase'
 
 export const plantillaCamposApi = {
   obtener: () => request<Plantilla>('/configuracion/campos'),

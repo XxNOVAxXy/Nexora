@@ -5,7 +5,7 @@
 import type { EstadoEnvioAutomatico } from './automaticoApi'
 import { ErrorApi, type EstadoExtraccion, type ExtraccionGuardada, type IntentoEnvio, type ResultadoIntento } from './extraccionesApi'
 
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
+import { API_URL } from './apiBase'
 
 export type ConfigSaveData = { sucursal_predeterminada: number | null; url_configurada: boolean; url: string | null }
 

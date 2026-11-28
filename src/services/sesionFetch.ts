@@ -8,6 +8,9 @@
  * se publica con ``EVENTO_VENCE_EN``. Las consultas automáticas (estado del ciclo, contadores, recarga silenciosa de la
  * bandeja) se marcan con ``automatica()``: el backend las valida pero no las cuenta como actividad del usuario.
  */
+
+import { API_URL } from './apiBase'
+
 export const EVENTO_SESION = 'nexora:sesion-requerida'
 export const CABECERA_SESION = 'X-Nexora-Sesion'
 export const CABECERA_AUTOMATICA = 'X-Nexora-Automatica'
@@ -16,8 +19,6 @@ export const CABECERA_VENCE = 'X-Nexora-Vence-En'
 export const EVENTO_VENCE_EN = 'nexora:sesion-vence-en'
 /** Antes de cerrar la sesión por inactividad: cada pantalla con cambios sin guardar escribe su borrador local ya. */
 export const EVENTO_GUARDAR_BORRADORES = 'nexora:guardar-borradores'
-
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
 
 const urlDe = (entrada: RequestInfo | URL) => (typeof entrada === 'string' ? entrada : entrada instanceof URL ? entrada.href : entrada.url)
 

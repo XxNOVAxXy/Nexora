@@ -2,7 +2,7 @@
 import type { EmailClassification } from './emailClassification'
 import { ErrorApi } from './extraccionesApi'
 
-const API_URL = import.meta.env.DEV ? '/api' : (import.meta.env.VITE_API_URL ?? '/api').replace(/\/$/, '')
+import { API_URL } from './apiBase'
 
 export type ConfigRemitentes = { remitentes: string[]; actualizado: string | null; firma: string }
 export type ClasificacionGuardada = { classification: EmailClassification; fingerprint: string; actualizado?: string; migrado?: boolean }

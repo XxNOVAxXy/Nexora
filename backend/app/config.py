@@ -24,7 +24,12 @@ class Settings:
         "GOOGLE_REDIRECT_URI",
         "http://localhost:8000/api/auth/callback/google",
     )
-    frontend_url: str = os.getenv("FRONTEND_URL", "http://localhost:5173")
+    # URL pública del frontend (a donde vuelve el OAuth de Gmail). Puede ser una lista separada por comas: la primera es
+    # la principal y todas se aceptan en CORS. Detrás de Apache: https://nexora.empresa.com
+    frontend_url: str = ""  # se calcula en __post_init__: la primera de FRONTEND_URL
+    frontend_urls: str = os.getenv("FRONTEND_URL", "")
+    # "desarrollo" (por defecto) o "produccion". En producción CORS solo acepta FRONTEND_URL (nada de localhost:5173).
+    entorno: str = os.getenv("NEXORA_ENTORNO", "desarrollo").strip().lower() or "desarrollo"
     host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "8000"))
     token_path: Path = DATOS_DIR / "gmail_token.json"
@@ -58,6 +63,51 @@ class Settings:
     # Prefijo de TODAS las tablas de Nexora (y de la tabla de versiones de Alembic), para distinguirlas en una base
     # compartida. Vacío o sin definir = "nexora_". Cambiarlo en una base ya instalada exige renombrar las tablas.
     prefijo_tablas: str = os.getenv("NEXORA_PREFIJO_TABLAS", "").strip() or "nexora_"
+
+    def __post_init__(self) -> None:
+        if not self.frontend_url:
+            object.__setattr__(self, "frontend_url", url_principal(self.frontend_urls))
+
+
+def url_principal(frontend_urls: str) -> str:
+    """La primera URL de FRONTEND_URL (sin barra final); sin definir, el Vite de desarrollo."""
+    primera = next((url.strip() for url in frontend_urls.split(",") if url.strip()), "")
+    return (primera or "http://localhost:5173").rstrip("/")
+
+
+ORIGENES_DESARROLLO = ("http://localhost:5173", "http://127.0.0.1:5173")
+
+
+def es_produccion(entorno: str) -> bool:
+    return entorno in {"produccion", "producción", "production", "prod"}
+
+
+def origenes_cors(entorno: str, frontend_urls: str) -> list[str]:
+    """Orígenes que CORS acepta: los de FRONTEND_URL y, solo en desarrollo, el servidor de Vite.
+
+    Detrás de Apache el frontend y la API comparten origen, así que CORS ni siquiera interviene; esto solo evita que
+    un sitio ajeno o un Vite olvidado en el servidor puedan llamar a la API con la cookie del usuario.
+    """
+    origenes = [url.strip().rstrip("/") for url in frontend_urls.split(",") if url.strip()]
+    if not es_produccion(entorno):
+        origenes = origenes or [ORIGENES_DESARROLLO[0]]
+        origenes += [origen for origen in ORIGENES_DESARROLLO if origen not in origenes]
+    return list(dict.fromkeys(origenes))
+
+
+def advertencias_produccion(config: "Settings") -> list[str]:
+    """Configuración que en producción casi seguro está mal (se avisa en el log al arrancar; no impide arrancar)."""
+    if not es_produccion(config.entorno):
+        return []
+    avisos = []
+    locales = ("localhost", "127.0.0.1")
+    if not config.frontend_urls.strip() or any(local in config.frontend_urls for local in locales):
+        avisos.append("FRONTEND_URL apunta a localhost o no está definida: pon la URL pública (https://...).")
+    if any(local in config.google_redirect_uri for local in locales):
+        avisos.append("GOOGLE_REDIRECT_URI apunta a localhost: usa https://<dominio>/api/auth/callback/google y regístrala en Google Cloud.")
+    if os.getenv("NEXORA_COOKIE_SEGURA", "").strip().lower() in {"0", "false", "no"}:
+        avisos.append("NEXORA_COOKIE_SEGURA=0 en producción: la cookie de sesión viajaría también por http.")
+    return avisos
 
 
 settings = Settings()

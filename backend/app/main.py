@@ -25,7 +25,7 @@ from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuen
 from .seguridad import Cifrador, LlaveCifradoInvalida
 from .automatico import MAX_INTENTOS, ExtractorAutomatico, intervalo_desde_entorno
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
-from .config import settings
+from .config import advertencias_produccion, origenes_cors, settings
 from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import CONSULTAS_CARPETA, ListaRemitentesInvalida, coincide, construir_query
@@ -59,6 +59,8 @@ logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(name)s: %(mess
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    for aviso in advertencias_produccion(settings):
+        logger.warning("Configuración de producción: %s", aviso)
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
     automatico.iniciar()
     gestor_imap.iniciar()
@@ -75,7 +77,7 @@ app = FastAPI(title="Nexora API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(MiddlewareAcceso, servicio=lambda: servicio_acceso, rutas=lambda: app.router.routes)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list({settings.frontend_url, "http://localhost:5173", "http://127.0.0.1:5173"}),
+    allow_origins=origenes_cors(settings.entorno, settings.frontend_urls),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

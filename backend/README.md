@@ -4,6 +4,8 @@ Backend local de Nexora con FastAPI. La primera integración implementada es Gma
 
 ## Ejecutar
 
+Esto es para desarrollo. Para un servidor (Apache, servicio sin `--reload`, HTTPS) sigue `docs/despliegue/INSTALACION.md`.
+
 Desde la raíz del proyecto:
 
 ```powershell
