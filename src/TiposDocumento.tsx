@@ -18,6 +18,7 @@ import {
   type SugerenciaEstructura,
   type TipoDocumento,
   type ModoExtraccion,
+  type SiDifiere,
 } from './services/tiposDocumentoApi'
 import { formatoMexico } from './services/fechas'
 
@@ -440,16 +441,17 @@ function FormularioTipo({ tipo, tipos, onGuardado, onError }: { tipo?: TipoDocum
   const [color, setColor] = useState(tipo?.color ?? '#7c3aed')
   const [seccion, setSeccion] = useState(tipo?.seccion?.nombre ?? '')
   const [modo, setModo] = useState<ModoExtraccion>(tipo?.modo ?? 'manual')
+  const [siDifiere, setSiDifiere] = useState<SiDifiere>(tipo?.si_difiere ?? 'enviar_manual')
   const [guardando, setGuardando] = useState(false)
   const codigoLimpio = codigo.trim().toUpperCase()
   const error = !nombre.trim() ? 'Escribe el nombre del tipo.'
     : !/^[A-Z0-9]{1,5}$/.test(codigoLimpio) ? 'El código admite de 1 a 5 letras o números.'
       : tipos.some((otro) => otro.id !== tipo?.id && otro.codigo === codigoLimpio) ? `El código ${codigoLimpio} ya lo usa otro tipo.` : null
-  const cambio = !tipo || nombre !== tipo.nombre || codigoLimpio !== tipo.codigo || color !== tipo.color || seccion.trim() !== (tipo.seccion?.nombre ?? '') || modo !== (tipo.modo ?? 'manual')
+  const cambio = !tipo || nombre !== tipo.nombre || codigoLimpio !== tipo.codigo || color !== tipo.color || seccion.trim() !== (tipo.seccion?.nombre ?? '') || modo !== (tipo.modo ?? 'manual') || siDifiere !== (tipo.si_difiere ?? 'enviar_manual')
   const guardar = async () => {
     setGuardando(true)
     try {
-      const solicitud = { nombre: nombre.trim(), codigo: codigoLimpio, color, modo, seccion: seccion.trim() ? { nombre: seccion.trim() } : null, campos: (tipo?.campos ?? []).map((campo) => (seccion.trim() ? campo : { ...campo, alcance: 'documento' as const })) }
+      const solicitud = { nombre: nombre.trim(), codigo: codigoLimpio, color, modo, si_difiere: siDifiere, seccion: seccion.trim() ? { nombre: seccion.trim() } : null, campos: (tipo?.campos ?? []).map((campo) => (seccion.trim() ? campo : { ...campo, alcance: 'documento' as const })) }
       const respuesta = tipo ? await tiposDocumentoApi.editar(tipo.id, solicitud) : await tiposDocumentoApi.crear(solicitud)
       onGuardado(respuesta.tipos, respuesta.tipo)
     } catch (requestError) { onError(mensaje(requestError, 'No se pudo guardar el tipo.')) } finally { setGuardando(false) }
@@ -460,7 +462,8 @@ function FormularioTipo({ tipo, tipos, onGuardado, onError }: { tipo?: TipoDocum
       <label className="text-[11px] font-bold text-slate-500">Nombre<input aria-label="Nombre del tipo" value={nombre} maxLength={80} onChange={(event) => setNombre(event.target.value)} placeholder="Gastos médicos mayores" className="input mt-1 py-1.5 text-xs" /></label>
       <label className="text-[11px] font-bold text-slate-500">Código para la base de datos<input aria-label="Código del tipo" value={codigo} maxLength={5} onChange={(event) => setCodigo(event.target.value.toUpperCase())} placeholder="G" className="input mt-1 py-1.5 text-xs uppercase" /></label>
       <label className="text-[11px] font-bold text-slate-500">Sección repetible (opcional)<input aria-label="Sección repetible" value={seccion} maxLength={60} onChange={(event) => setSeccion(event.target.value)} placeholder="Incisos, Asegurados, Coberturas…" className="input mt-1 py-1.5 text-xs" /></label>
-      <label className="text-[11px] font-bold text-slate-500">Extracción<select aria-label="Modo de extracción" value={modo} onChange={(event) => setModo(event.target.value as ModoExtraccion)} className="input mt-1 py-1.5 text-xs"><option value="manual">Manual: por reglas, sin IA</option><option value="ia">IA: la extrae Gemini</option></select><span className="mt-0.5 block font-normal text-slate-400">{modo === 'manual' ? 'No se llama a Gemini. Usa las reglas de cada campo (botón «Reglas»).' : 'Gemini extrae los campos de este tipo.'}</span></label>
+      <label className="text-[11px] font-bold text-slate-500">Extracción<select aria-label="Modo de extracción" value={modo} onChange={(event) => setModo(event.target.value as ModoExtraccion)} className="input mt-1 py-1.5 text-xs"><option value="manual">Manual: por reglas, sin IA</option><option value="ia">IA: la extrae Gemini</option></select><span className="mt-0.5 block font-normal text-slate-400">{modo === 'manual' ? 'Extrae con las reglas de cada campo (botón «Reglas»). Si «Comparar automáticamente con IA» está encendido, la IA solo se usa para comparar.' : 'Gemini extrae los campos de este tipo.'}</span></label>
+      {modo === 'manual' && <label className="text-[11px] font-bold text-slate-500">Si hay diferencias con la IA<select aria-label="Si hay diferencias con la IA" value={siDifiere} onChange={(event) => setSiDifiere(event.target.value as SiDifiere)} className="input mt-1 py-1.5 text-xs"><option value="enviar_manual">Enviar con el valor manual</option><option value="revisar">Detener y marcar para revisión</option></select><span className="mt-0.5 block font-normal text-slate-400">{siDifiere === 'enviar_manual' ? 'Se envía con lo que extrajeron las reglas; la diferencia queda registrada y visible en el flujo del documento.' : 'No se envía solo: queda como «Requiere revisión» con los campos que difieren.'}</span></label>}
       <label className="text-[11px] font-bold text-slate-500">Color<span className="mt-1 flex items-center gap-2"><input type="color" aria-label="Color del tipo" value={color} onChange={(event) => setColor(event.target.value)} className="h-8 w-12 cursor-pointer rounded border border-slate-200" /><EtiquetaTipo nombre={nombre || 'Vista previa'} codigo={codigoLimpio || null} color={color} /></span></label>
     </div>
     {error && (nombre || codigo) && <p role="alert" className="mt-2 text-[10px] text-red-600">{error}</p>}

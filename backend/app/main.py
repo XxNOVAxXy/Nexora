@@ -23,6 +23,7 @@ from .almacenamiento import crear_repositorios, salud_db
 from .cuentas_imap import CuentaImapRequest
 from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuenta_de_id, es_id_imap
 from .seguridad import Cifrador, LlaveCifradoInvalida
+from .comparaciones import AlmacenComparaciones
 from .automatico import MAX_INTENTOS, ExtractorAutomatico, IntervaloInvalido, ProgramacionAutomatico, intervalo_desde_entorno, minutos_de
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
 from .config import advertencias_produccion, origenes_cors, settings
@@ -141,8 +142,10 @@ envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lamb
                        registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs))
 # Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20). Lo comparten Gmail e IMAP.
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
+# Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).
+comparaciones = AlmacenComparaciones(settings.comparaciones_path)
 automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
-                                 recepcion=recepcion, programacion=programacion)
+                                 recepcion=recepcion, programacion=programacion, comparaciones=comparaciones)
 oauth_states: dict[str, datetime] = {}
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
@@ -186,7 +189,7 @@ class GestorImap:
         cliente = ClienteImap(datos)
         extractor = ExtractorAutomatico(settings.automatico_path / f"imap-{datos.id}", cliente, gemini, almacen,
                                         plantillas=_ConfigCompartida(plantillas), envios=envios, tipos=_ConfigCompartida(tipos), recepcion=recepcion,
-                                        programacion=programacion)
+                                        programacion=programacion, comparaciones=comparaciones)
         return cliente, extractor, datos.correo
 
     def _asegurar(self, cuenta_id: str) -> tuple[ClienteImap, ExtractorAutomatico, str] | None:
@@ -421,6 +424,17 @@ def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
         return gemini.probar(api_key, payload.model)
     except GeminiUnavailableError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+class CompararAutoRequest(BaseModel):
+    activo: bool
+
+
+@app.put("/api/gemini/comparar-auto")
+def configurar_comparar_auto(payload: CompararAutoRequest) -> dict[str, Any]:
+    """Configuración de IA > «Comparar automáticamente con IA»: el ciclo compara el mapeo manual con la IA."""
+    logger.info("Comparacion automatica con IA: %s", "encendida" if payload.activo else "apagada")
+    return gemini.guardar_comparar_auto(payload.activo)
 
 
 @app.delete("/api/gemini/config")

@@ -54,6 +54,14 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
     setOcupado('guardar')
     try { aplicar(await geminiApi.save(apiKey, modelo)); setApiKey(''); onNotice('La IA quedó configurada y activada.') } catch (error) { onError(mensaje(error, 'No se pudo guardar la configuración de IA.')) } finally { setOcupado(null) }
   }
+  const alternarComparar = async () => {
+    if (!estado) return
+    const activo = estado.compararAuto === false
+    try {
+      aplicar(await geminiApi.compararAuto(activo))
+      onNotice(activo ? 'La comparación automática con IA quedó encendida.' : 'La comparación automática con IA quedó apagada: el ciclo usará solo las reglas.')
+    } catch (error) { onError(mensaje(error, 'No se pudo cambiar la comparación automática.')) }
+  }
   const desactivar = async () => {
     setOcupado('desactivar')
     try { aplicar(await geminiApi.disable()); onNotice('La IA quedó desactivada.') } catch (error) { onError(mensaje(error, 'No se pudo desactivar la IA.')) } finally { setOcupado(null) }
@@ -87,6 +95,17 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
         {prueba.ok ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}
         {prueba.ok ? `Conectado · ${prueba.modelo} · ${prueba.latencia_ms} ms (key ${prueba.clave})` : `Sin conexión: ${prueba.mensaje}`}
       </p>}
+    </section>
+    <section className="panel p-5 sm:p-6" aria-labelledby="titulo-comparar-auto">
+      <div className="flex items-start justify-between gap-4">
+        <div><h3 id="titulo-comparar-auto" className="font-display text-base font-bold text-ink">Comparar automáticamente con IA</h3>
+          <p className="mt-1 text-xs text-slate-500">En los tipos con mapeo manual, el ciclo automático compara lo que extrajeron las reglas con lo que extrae la IA y guarda la comparación. Qué hacer si difieren se elige en cada tipo de documento (Tipos de documento › «Si hay diferencias con la IA»).</p>
+          {estado && !estado.enabled && <p className="mt-2 text-[11px] text-amber-800">La IA está desactivada: no se comparará hasta activarla.</p>}</div>
+        <button type="button" role="switch" aria-checked={estado?.compararAuto !== false} aria-label="Comparar automáticamente con IA" onClick={() => void alternarComparar()} disabled={!estado} className="flex shrink-0 items-center gap-2 text-xs font-semibold text-slate-500">
+          <span className={`relative h-5 w-9 rounded-full transition ${estado?.compararAuto !== false ? 'bg-emerald-500' : 'bg-slate-200'}`}><span className={`absolute top-1 h-3 w-3 rounded-full bg-white shadow transition ${estado?.compararAuto !== false ? 'left-5' : 'left-1'}`} /></span>
+          {estado?.compararAuto !== false ? 'Encendido' : 'Apagado'}
+        </button>
+      </div>
     </section>
   </div>
 }

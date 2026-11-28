@@ -62,6 +62,7 @@ from .extracciones import (
 )
 from .gemini import GeminiRequestError, GeminiUnavailableError, clave_campo, normalizar_campos_solicitados
 from .gmail import GmailNotConnectedError, GmailRateLimitError
+from .comparaciones import SI_DIFIERE_PREDETERMINADO, AlmacenComparaciones, comparar_campos, texto_diferencias
 from .orden_fechas import ordenar_por_fecha
 from .plantilla_campos import AlmacenPlantillas, deducir_campos
 from .recepcion import ServicioRecepcion
@@ -427,8 +428,11 @@ class ExtractorAutomatico:
         tipos: AlmacenTipos | None = None,
         recepcion: ServicioRecepcion | None = None,
         programacion: ProgramacionAutomatico | None = None,
+        comparaciones: AlmacenComparaciones | None = None,
     ) -> None:
         self.raiz = raiz
+        # Comparación manual vs IA más reciente de cada documento (la automática y la de «Comparar con IA»).
+        self.comparaciones = comparaciones
         # Intervalo del ciclo (compartido entre extractores y editable desde la pantalla); sin él, el valor fijo dado.
         self.programacion = programacion or ProgramacionAutomatico(None, intervalo_minutos)
         # Inicio del último ciclo de este hilo: la próxima ejecución es este momento más el intervalo vigente.
@@ -1176,9 +1180,15 @@ class ExtractorAutomatico:
         except Exception as error:
             logger.exception("Extraccion automatica: no se pudo guardar %s", clave)
             return self._fallo(email, clave, intentos + 1, str(error) or error.__class__.__name__, ctx, error.__class__.__name__)
+        # Comparación manual vs IA (tipos con mapeo manual): nunca hace fallar la extracción ya guardada.
+        try:
+            detener_por_ia = self._comparar_automatico(email, message_id, part_id, deteccion, campos_tipo, resultado, data, media_type, nombre or filename)
+        except Exception:
+            logger.exception("Comparacion automatica: error inesperado en %s", clave)
+            detener_por_ia = None
         # Solo lo extraído con el envío automático encendido se envía solo.
         enviar_auto = bool(self._leer(email).get("envio_activo"))
-        self._anotar(email, clave, estado="extraido", error=None, version=documento.get("version"), enviar_auto=enviar_auto, proximo_intento=None)
+        self._anotar(email, clave, estado="extraido", error=None, version=documento.get("version"), enviar_auto=enviar_auto, proximo_intento=None, detener_por_ia=detener_por_ia)
         self._evento(email, "extraccion", "ok", texto_extraccion(deteccion, resultado), message_id, part_id, detalle=detalle_extraccion(deteccion, resultado, documento))
         self._marcar_extraido(email, message_id, part_id, deteccion)
         resumen["extraidos"] += 1
@@ -1264,25 +1274,45 @@ class ExtractorAutomatico:
 
     def comparar(self, email: str, message_id: str, part_id: str, attachment_id: str | None = None) -> dict[str, Any]:
         """Corre las reglas y Gemini sobre el mismo documento y devuelve los valores de cada campo lado a lado, más los
-        campos que la IA encontró y que la estructura no tiene ("Tienes 5 campos, la IA encontró 10")."""
+        campos que la IA encontró y que la estructura no tiene ("Tienes 5 campos, la IA encontró 10"). Queda guardada
+        como la comparación del documento (la vista de flujo la muestra)."""
         tipo, tipo_documento, _actual = self._tipo_del_guardado(email, message_id, part_id)
         if tipo is None:
             raise KeyError("El documento no tiene un tipo; configúralo antes de comparar.")
         if not self.gemini.status().get("enabled"):
             raise GeminiUnavailableError("Gemini no esta configurado: la comparacion necesita la IA.")
         data, media_type, nombre = self._original(email, message_id, part_id, attachment_id)
-        contable = bool(tipo.get("contable"))
-        if contable:
-            campos, numero = self.campos_configurados(email), None
-        else:
-            campos, numero = campos_version(tipo, tipo_documento.get("estructura_id"), tipo_documento.get("version_campos"))
+        campos, numero = self._campos_para_comparar(email, tipo, tipo_documento)
         lectura = leer_documento(data, media_type)
-        reglas = extraer_por_reglas(data, media_type, nombre, campos, seccion=(tipo.get("seccion") or {}).get("nombre"), contable=contable, codigo_tipo=tipo.get("codigo"), lectura=lectura)
+        reglas = extraer_por_reglas(data, media_type, nombre, campos, seccion=(tipo.get("seccion") or {}).get("nombre"), contable=bool(tipo.get("contable")),
+                                    codigo_tipo=tipo.get("codigo"), lectura=lectura)
+        ia = self._extraer_ia_para_comparar(tipo, campos, data, media_type, nombre)
+        comparacion = self._armar_comparacion(tipo, tipo_documento, campos, numero, reglas, ia, origen="manual")
+        self._evento(email, "extraccion", "comparacion", f"Comparacion reglas vs IA: reglas {reglas.get('encontrados')} de {len(campos)}, IA {comparacion['ia_encontrados']} campos.",
+                     message_id, part_id, origen="manual", detalle={"version": numero, "sugerencias": len(comparacion["sugerencias"]), "diferencias": comparacion["diferencias"]})
+        self._guardar_comparacion(email, message_id, part_id, comparacion)
+        return comparacion
+
+    def _campos_para_comparar(self, email: str, tipo: dict[str, Any], tipo_documento: dict[str, Any]) -> tuple[list[dict[str, Any]], int | None]:
+        if tipo.get("contable"):
+            return self.campos_configurados(email), None
+        return campos_version(tipo, tipo_documento.get("estructura_id"), tipo_documento.get("version_campos"))
+
+    def _extraer_ia_para_comparar(self, tipo: dict[str, Any], campos: list[dict[str, Any]], data: bytes, media_type: str, nombre: str) -> dict[str, Any]:
+        """La IA sobre el documento con los campos mapeados. Mismos argumentos en el ciclo y en «Comparar con IA»: la
+        caché de Gemini evita repetir la llamada sobre el mismo documento."""
         extraer = tipo_para_extraer(tipo)
-        ia = self.gemini.extract_document(data, media_type, nombre, campos_solicitados=[campo["nombre"] for campo in campos], **({} if extraer is None else {"tipo": extraer}))
+        return self.gemini.extract_document(data, media_type, nombre, campos_solicitados=[campo["nombre"] for campo in campos], **({} if extraer is None else {"tipo": extraer}))
+
+    def _armar_comparacion(self, tipo: dict[str, Any], tipo_documento: dict[str, Any], campos: list[dict[str, Any]], numero: int | None, reglas: dict[str, Any],
+                           ia: dict[str, Any], *, origen: str) -> dict[str, Any]:
+        contable = bool(tipo.get("contable"))
         manual_valores = valores_por_campo(reglas)
         ia_valores = valores_por_campo(ia)
-        configurados = {clave_campo(campo["nombre"]) for campo in campos}
+        nombres = [campo["nombre"] for campo in campos]
+        # Filas solo de los campos mapeados: las sugerencias de la IA nunca cuentan como diferencia.
+        resultado = comparar_campos(nombres, manual_valores, ia_valores)
+        configurados = {clave_campo(nombre) for nombre in nombres}
         sugerencias = []
         for sugerencia in ia.get("sugerencias_campos") or []:
             nombre_campo = str(sugerencia.get("nombre") or "").strip()
@@ -1293,12 +1323,10 @@ class ExtractorAutomatico:
             ejemplo = str(sugerencia.get("valor_documento") or (valores[0] if valores else ""))[:200]
             sugerencias.append({"nombre": nombre_campo, "alcance": alcance, "ejemplo": ejemplo})
             ia_valores[nombre_campo] = ejemplo or " | ".join(valores)[:500]
-        estructura = None if contable else next((item for item in tipo.get("estructuras") or [] if item.get("id") == tipo_documento.get("estructura_id")), None)
         from .tipos_documento import estructura_de
 
-        estructura = None if contable else (estructura or estructura_de(tipo, tipo_documento.get("estructura_id")))
-        self._evento(email, "extraccion", "comparacion", f"Comparacion reglas vs IA: reglas {reglas.get('encontrados')} de {len(campos)}, IA {sum(1 for v in ia_valores.values() if v)} campos.",
-                     message_id, part_id, origen="manual", detalle={"version": numero, "sugerencias": len(sugerencias)})
+        estructura = None if contable else (next((item for item in tipo.get("estructuras") or [] if item.get("id") == tipo_documento.get("estructura_id")), None)
+                                            or estructura_de(tipo, tipo_documento.get("estructura_id")))
         return {
             "tipo": {"id": tipo["id"], "nombre": tipo["nombre"], "codigo": tipo["codigo"], "contable": contable},
             "estructura": None if estructura is None else {"id": estructura["id"], "nombre": estructura["nombre"], "version_activa": estructura.get("version_activa") or 1,
@@ -1311,7 +1339,71 @@ class ExtractorAutomatico:
             "campos_configurados": len(campos),
             "ia_encontrados": sum(1 for valor in ia_valores.values() if valor),
             "modelo": ia.get("model"),
+            # Filas con estado, resumen y los campos que cuentan como diferencia (punto 7).
+            "filas": resultado["filas"],
+            "resumen": resultado["resumen"],
+            "diferencias": resultado["diferencias"],
+            "origen": origen,
+            "fecha": _iso(self.reloj()),
+            "estado": "ok",
         }
+
+    def _guardar_comparacion(self, email: str, message_id: str, part_id: str, comparacion: dict[str, Any]) -> None:
+        if self.comparaciones is None:
+            return
+        try:
+            self.comparaciones.guardar(email, message_id, part_id, comparacion)
+        except Exception:
+            logger.exception("No se pudo guardar la comparacion de %s__%s", message_id, part_id)
+
+    def _comparar_automatico(self, email: str, message_id: str, part_id: str, deteccion: dict[str, Any], campos: list[dict[str, Any]], reglas: dict[str, Any],
+                             data: bytes, media_type: str, nombre: str) -> str | None:
+        """Punto 7: en el ciclo, compara el mapeo manual con la IA y guarda la comparación. Devuelve el motivo para
+        DETENER el envío (tipo con «Si hay diferencias: detener y marcar para revisión»), o None para seguir.
+
+        Solo para tipos en modo manual con campos mapeados, con la IA activa y el interruptor global encendido. Un
+        fallo de la IA nunca detiene nada: la comparación queda como «no disponible» y el envío sigue sus reglas.
+        """
+        if deteccion.get("modo") != "manual" or not campos or not deteccion.get("tipo_id"):
+            return None
+        try:
+            estado_ia = self.gemini.status()
+        except Exception:
+            return None
+        if not estado_ia.get("enabled") or estado_ia.get("compararAuto", True) is False:
+            return None
+        tipo = next((item for item in self.tipos.leer(email) if item["id"] == deteccion.get("tipo_id")), None)
+        if tipo is None:
+            return None
+        numero = deteccion.get("version_campos")
+        try:
+            ia = self._extraer_ia_para_comparar(tipo, campos, data, media_type, nombre)
+        except Exception as error:
+            mensaje = str(error) or error.__class__.__name__
+            logger.warning("Comparacion automatica no disponible message_id=%s part_id=%s: %s", message_id, part_id, error.__class__.__name__)
+            self._guardar_comparacion(email, message_id, part_id, {
+                "tipo": {"id": tipo["id"], "nombre": tipo["nombre"], "codigo": tipo["codigo"], "contable": bool(tipo.get("contable"))},
+                "estado": "no_disponible", "mensaje": mensaje[:300], "origen": "automatico", "fecha": _iso(self.reloj()), "manual": valores_por_campo(reglas), "ia": {},
+                "filas": [], "diferencias": [], "sugerencias": [], "campos": [{"nombre": c["nombre"], "alcance": c.get("alcance")} for c in campos], "decision": "sin_comparar"})
+            self._evento(email, "extraccion", "comparacion_no_disponible", f"Comparacion con IA no disponible: {mensaje}"[:500], message_id, part_id)
+            return None
+        comparacion = self._armar_comparacion(tipo, deteccion, campos, numero, reglas, ia, origen="automatico")
+        si_difiere = tipo.get("si_difiere") or SI_DIFIERE_PREDETERMINADO
+        diferencias = comparacion["diferencias"]
+        if not diferencias:
+            comparacion["decision"] = "sin_diferencias"
+        elif si_difiere == "revisar":
+            comparacion["decision"] = "detener"
+        else:
+            comparacion["decision"] = "enviar_con_manual"
+        comparacion["si_difiere"] = si_difiere
+        self._guardar_comparacion(email, message_id, part_id, comparacion)
+        texto = (f"Comparacion con IA: {comparacion['resumen']['coincide']} coinciden"
+                 + (f"; {texto_diferencias(diferencias)}" if diferencias else "; sin diferencias")
+                 + (" (se detiene para revision)." if comparacion["decision"] == "detener" else "."))
+        self._evento(email, "extraccion", "comparacion", texto[:500], message_id, part_id,
+                     detalle={"diferencias": diferencias, "decision": comparacion["decision"], "modelo": comparacion["modelo"]})
+        return texto_diferencias(diferencias) if comparacion["decision"] == "detener" else None
 
     def reprocesar_version(self, email: str, message_id: str, part_id: str, version: int, attachment_id: str | None = None) -> dict[str, Any]:
         """Vuelve a extraer el documento con OTRA versión de los campos de su estructura y reemplaza la extracción guardada
@@ -1645,6 +1737,10 @@ class ExtractorAutomatico:
             if tipo_documento.get("requiere_revision"):
                 # Tipo sin configurar, confianza baja o tipo sin campos: se extrajo lo posible, pero nunca se envía solo.
                 motivo = tipo_documento.get("motivo") or "El tipo de documento requiere revision."
+                return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[motivo], problemas=[motivo])
+            if entrada.get("detener_por_ia"):
+                # La IA difiere de las reglas y el tipo pide detener: se extrajo, pero se revisa antes de enviar.
+                motivo = str(entrada["detener_por_ia"])
                 return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[motivo], problemas=[motivo])
             if sin_datos_extraidos(documento):
                 return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[SIN_DATOS], problemas=[SIN_DATOS])

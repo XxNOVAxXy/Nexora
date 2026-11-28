@@ -26,6 +26,8 @@ export type TipoDocumento = {
   estructuras: Estructura[]
   /** manual: extracción por reglas, sin IA (predeterminado). ia: la extrae Gemini. */
   modo?: ModoExtraccion
+  /** Comparación automática con IA (tipos con mapeo manual): qué hacer si la IA difiere. */
+  si_difiere?: SiDifiere
   /** Solo Estado de cuenta: columnas fijas y validación contable. */
   contable: boolean
   configurado: boolean
@@ -118,7 +120,10 @@ export type DocumentoRecibido = EntradaListado & {
 
 export type ListaTipos = { tipos: TipoDocumento[]; umbral_confianza: number }
 
-export type SolicitudTipo = { nombre: string; codigo: string; color: string; seccion: { nombre: string } | null; campos: CampoPlantilla[]; modo?: ModoExtraccion }
+/** enviar_manual: se envía con el valor manual y la diferencia queda registrada; revisar: se detiene y marca para revisión. */
+export type SiDifiere = 'enviar_manual' | 'revisar'
+
+export type SolicitudTipo = { nombre: string; codigo: string; color: string; seccion: { nombre: string } | null; campos: CampoPlantilla[]; modo?: ModoExtraccion; si_difiere?: SiDifiere }
 
 export type SolicitudConfigurarDocumento = {
   messageId: string
@@ -167,7 +172,7 @@ export const tiposDocumentoApi = {
 }
 
 /** Solicitud de edición de un tipo a partir de su estado actual (con otros campos). */
-export const solicitudDe = (tipo: TipoDocumento, campos: CampoPlantilla[] = tipo.campos): SolicitudTipo => ({ nombre: tipo.nombre, codigo: tipo.codigo, color: tipo.color, seccion: tipo.seccion, campos, ...(tipo.modo ? { modo: tipo.modo } : {}) })
+export const solicitudDe = (tipo: TipoDocumento, campos: CampoPlantilla[] = tipo.campos): SolicitudTipo => ({ nombre: tipo.nombre, codigo: tipo.codigo, color: tipo.color, seccion: tipo.seccion, campos, ...(tipo.modo ? { modo: tipo.modo } : {}), ...(tipo.si_difiere ? { si_difiere: tipo.si_difiere } : {}) })
 
 /**
  * Tipos vigentes en memoria (como `plantillaVigente`): la pantalla de Extracción los usa para saber los campos y la

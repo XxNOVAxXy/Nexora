@@ -295,6 +295,28 @@ describe('Pólizas: datos legibles, sección con su nombre y sin verificación d
     expect(screen.queryByText(/tabla de movimientos/)).toBeNull()
   })
 
+  it('modo manual: «Si hay diferencias con la IA» (enviar con el valor manual por defecto o detener) se guarda en el tipo', async () => {
+    const manual: TipoDocumento = { ...GMM, modo: 'manual' }
+    listarMock.mockImplementation(async () => ({ tipos: [EC, manual], umbral_confianza: 0.7 }))
+    editarMock.mockImplementation(async (_id: string, solicitud: { si_difiere: string }) => {
+      const tipo = { ...manual, si_difiere: solicitud.si_difiere } as TipoDocumento
+      return { tipos: [EC, tipo], umbral_confianza: 0.7, tipo }
+    })
+    render(<TiposDocumentoSeccion onNotice={vi.fn()} onError={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Tipos y reglas' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Gastos médicos mayores/ }))
+    const opcion = screen.getByLabelText('Si hay diferencias con la IA') as HTMLSelectElement
+    expect(opcion.value).toBe('enviar_manual')
+    fireEvent.change(opcion, { target: { value: 'revisar' } })
+    expect(screen.getByText('No se envía solo: queda como «Requiere revisión» con los campos que difieren.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar tipo' }))
+    await waitFor(() => expect(editarMock).toHaveBeenCalledTimes(1))
+    expect(editarMock.mock.calls[0][1].si_difiere).toBe('revisar')
+    // En modo IA la opción no aplica.
+    fireEvent.change(screen.getByLabelText('Modo de extracción'), { target: { value: 'ia' } })
+    expect(screen.queryByLabelText('Si hay diferencias con la IA')).toBeNull()
+  })
+
   it('en Tipos y reglas se agrega la sección a un tipo existente y sus campos por fila', async () => {
     const sinSeccion: TipoDocumento = { ...GMM, seccion: null, campos: GMM.campos.filter((campo) => campo.alcance === 'documento') }
     listarMock.mockImplementation(async () => ({ tipos: [EC, sinSeccion], umbral_confianza: 0.7 }))

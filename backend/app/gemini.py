@@ -221,7 +221,19 @@ class GeminiSettings:
             "enabled": bool(api_key) and bool(values.get("enabled", False)),
             "model": values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")),
             "maskedKey": f"....{api_key[-4:]}" if api_key else None,
+            # El ciclo automático compara las reglas manuales con la IA (encendido por defecto).
+            "compararAuto": values.get("compararAuto", True) is not False,
         }
+
+    def comparar_auto(self) -> bool:
+        return self._read().get("compararAuto", True) is not False
+
+    def guardar_comparar_auto(self, activo: bool) -> dict[str, Any]:
+        """Interruptor «Comparar automáticamente con IA». Se guarda aunque todavía no haya API key."""
+        values = self._read()
+        values["compararAuto"] = bool(activo)
+        self._write(values)
+        return self.status()
 
     def save(self, api_key: str | None, model: str) -> dict[str, Any]:
         values = self._read()

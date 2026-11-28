@@ -12,6 +12,8 @@ export type GeminiStatus = {
   enabled: boolean
   model: string
   maskedKey: string | null
+  /** El ciclo automático compara el mapeo manual con la IA (encendido por defecto). */
+  compararAuto?: boolean
 }
 
 export type GeminiExtractionResponse = {
@@ -81,6 +83,8 @@ export const geminiApi = {
     return request<GeminiStatus>('/gemini/config', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
   },
   disable: () => request<GeminiStatus>('/gemini/config', { method: 'DELETE' }),
+  /** Interruptor «Comparar automáticamente con IA». */
+  compararAuto: (activo: boolean) => request<GeminiStatus>('/gemini/comparar-auto', { method: 'PUT', body: JSON.stringify({ activo }) }),
   /** «Probar conexión»: con la key escrita o, si va vacía, con la guardada. No guarda nada. */
   probar: (apiKey: string, model: string) => {
     const key = apiKey.trim()

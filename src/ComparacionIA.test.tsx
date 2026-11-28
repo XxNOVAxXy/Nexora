@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { compararResultados, filtrarComparacion, resumirComparacion, textoOferta } from './services/compararResultados'
+import { compararResultados, filasDeResultado, filtrarComparacion, resumirComparacion, textoOferta } from './services/compararResultados'
 
 const { compararMock, crearVersionMock, reprocesarMock } = vi.hoisted(() => ({ compararMock: vi.fn(), crearVersionMock: vi.fn(), reprocesarMock: vi.fn() }))
 vi.mock('./services/compararResultados', async (original) => ({
@@ -35,11 +35,25 @@ const resultado = {
   campos: [{ nombre: 'Placas', alcance: 'documento' }, { nombre: 'Número de póliza', alcance: 'documento' }],
   manual: { Placas: 'XYZ-123-A', 'Número de póliza': 'AUT-1' },
   ia: { Placas: 'XYZ-123-B', 'Número de póliza': 'AUT-1', Color: 'ROJO' },
-  sugerencias: [{ nombre: 'Color', alcance: 'documento', ejemplo: 'ROJO' }],
+  sugerencias: [{ nombre: 'Color', alcance: 'documento' as const, ejemplo: 'ROJO' }],
   campos_configurados: 2,
   ia_encontrados: 3,
   modelo: 'gemini-ficticio',
 }
+
+describe('filas calculadas por el backend', () => {
+  it('usa el estado del backend (fechas e importes normalizados) y agrega las sugerencias como «Solo IA» sin configurar', () => {
+    const filas = filasDeResultado({
+      ...resultado,
+      campos: [{ nombre: 'Prima', alcance: 'documento' }, { nombre: 'Vigencia', alcance: 'documento' }],
+      manual: { Prima: '$1,234.50', Vigencia: '05/11/2026' },
+      ia: { Prima: '1234.5', Vigencia: '5 nov 2026', Color: 'ROJO' },
+      filas: [{ campo: 'Prima', manual: '$1,234.50', ia: '1234.5', estado: 'coincide', cuenta: false }, { campo: 'Vigencia', manual: '05/11/2026', ia: '5 nov 2026', estado: 'coincide', cuenta: false }],
+      diferencias: [],
+    })
+    expect(filas.map((f) => [f.campo, f.estado, f.configurado])).toEqual([['Prima', 'coincide', true], ['Vigencia', 'coincide', true], ['Color', 'solo_ia', false]])
+  })
+})
 
 describe('Comparar con IA', () => {
   it('muestra lado a lado, filtra y crea la versión nueva al aceptar', async () => {

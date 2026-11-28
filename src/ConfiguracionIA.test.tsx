@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GeminiStatus, PruebaConexionIa } from './services/geminiApi'
 
-const { statusMock, saveMock, disableMock, probarMock } = vi.hoisted(() => ({ statusMock: vi.fn(), saveMock: vi.fn(), disableMock: vi.fn(), probarMock: vi.fn() }))
-vi.mock('./services/geminiApi', () => ({ geminiApi: { status: statusMock, save: saveMock, disable: disableMock, probar: probarMock } }))
+const { statusMock, saveMock, disableMock, probarMock, compararAutoMock } = vi.hoisted(() => ({ statusMock: vi.fn(), saveMock: vi.fn(), disableMock: vi.fn(), probarMock: vi.fn(), compararAutoMock: vi.fn() }))
+vi.mock('./services/geminiApi', () => ({ geminiApi: { status: statusMock, save: saveMock, disable: disableMock, probar: probarMock, compararAuto: compararAutoMock } }))
 
 const { SeccionConfiguracionIA, PROVEEDORES_IA } = await import('./ConfiguracionIA')
 
@@ -54,6 +54,17 @@ describe('Configuración de IA', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Probar conexión' }))
     expect(onError).toHaveBeenCalledWith('Escribe una API key para probar la conexión.')
     expect(probarMock).not.toHaveBeenCalled()
+  })
+
+  it('«Comparar automáticamente con IA» está encendido por defecto y se puede apagar', async () => {
+    compararAutoMock.mockResolvedValue({ ...guardado, compararAuto: false })
+    const { onNotice } = pintar()
+    const interruptor = await screen.findByRole('switch', { name: 'Comparar automáticamente con IA' })
+    await waitFor(() => expect(interruptor.getAttribute('aria-checked')).toBe('true'))
+    fireEvent.click(interruptor)
+    await waitFor(() => expect(interruptor.getAttribute('aria-checked')).toBe('false'))
+    expect(compararAutoMock).toHaveBeenCalledWith(false)
+    expect(onNotice).toHaveBeenCalledWith('La comparación automática con IA quedó apagada: el ciclo usará solo las reglas.')
   })
 
   it('guardar envía la key y el modelo y limpia el campo', async () => {

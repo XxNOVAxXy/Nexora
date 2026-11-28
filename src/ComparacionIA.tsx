@@ -3,7 +3,7 @@ import { GitCompare, Loader2, Plus, RefreshCw, X } from 'lucide-react'
 import {
   ESTADO_COMPARACION,
   comparacionApi,
-  compararResultados,
+  filasDeResultado,
   filtrarComparacion,
   resumirComparacion,
   textoOferta,
@@ -33,7 +33,7 @@ export function ComparacionIA({ messageId, partId, attachmentId, onReprocesado }
   const [version, setVersion] = useState<number | null>(null)
   const [ocupado, setOcupado] = useState(false)
 
-  const filas = useMemo(() => (resultado ? compararResultados(resultado.manual, resultado.ia, resultado.campos.map((campo) => campo.nombre)) : []), [resultado])
+  const filas = useMemo(() => (resultado ? filasDeResultado(resultado) : []), [resultado])
   const resumen = useMemo(() => resumirComparacion(filas), [filas])
 
   const comparar = async () => {

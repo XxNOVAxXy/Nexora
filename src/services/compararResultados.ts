@@ -62,6 +62,18 @@ export type ResultadoComparacion = {
   campos_configurados: number
   ia_encontrados: number
   modelo: string | null
+  /** Filas de los campos mapeados con el estado calculado en el backend (fechas, importes y textos normalizados). */
+  filas?: { campo: string; manual: string; ia: string; estado: EstadoComparacion; cuenta: boolean }[]
+  /** Campos que cuentan como diferencia (diferente o solo IA en un campo mapeado). */
+  diferencias?: string[]
+}
+
+/** Las filas del backend (si vienen) más las sugerencias de la IA como «Solo IA» sin configurar; si no, el cálculo local. */
+export function filasDeResultado(resultado: ResultadoComparacion): FilaComparacion[] {
+  if (!resultado.filas) return compararResultados(resultado.manual, resultado.ia, resultado.campos.map((campo) => campo.nombre))
+  const mapeadas: FilaComparacion[] = resultado.filas.map((fila) => ({ clave: comparable(fila.campo), campo: fila.campo, manual: fila.manual, ia: fila.ia, estado: fila.estado, configurado: true }))
+  const sugeridas: FilaComparacion[] = resultado.sugerencias.map((s) => ({ clave: comparable(s.nombre), campo: s.nombre, manual: '', ia: resultado.ia[s.nombre] ?? s.ejemplo, estado: 'solo_ia', configurado: false }))
+  return [...mapeadas, ...sugeridas]
 }
 
 const ruta = (messageId: string, partId: string) => `${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}`

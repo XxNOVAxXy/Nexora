@@ -38,6 +38,7 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import estructura_sugerida, filtro_estados, plantillas_tipos
+from .comparaciones import SI_DIFIERE, SI_DIFIERE_PREDETERMINADO
 from .extracciones import MAX_CAMPOS_EXTRA, TIPO_EC_ID as TIPO_EC_ID_EXTRACCIONES, cuenta_id, escribir_atomico
 from .plantilla_campos import AlmacenPlantillas, CampoPlantilla, PlantillaRequest, comparable, validar_campos
 from .remitentes import ReglaInvalida, coincide, normalizar_remitente
@@ -143,6 +144,8 @@ class TipoRequest(BaseModel):
     nombre: str = Field(min_length=1, max_length=80)
     # manual: extracción por reglas, sin IA (no se llama a Gemini). ia: Gemini extrae. Sin valor: se queda el que tenía.
     modo: Literal["manual", "ia"] | None = None
+    # Comparación automática con IA (tipos con mapeo manual): qué hacer si la IA difiere. Sin valor: se queda el que tenía.
+    si_difiere: Literal["enviar_manual", "revisar"] | None = None
     codigo: str = Field(min_length=1, max_length=5)
     color: str = Field(default="#7c3aed", pattern=r"^#[0-9a-fA-F]{6}$")
     seccion: SeccionTipo | None = None
@@ -259,6 +262,8 @@ class AlmacenTipos:
             **({"sugerencias_estructura": [], "campos_ausentes": []} if ec else estructura_sugerida.publico({**tipo, "campos": campos})),
             "campos": campos,
             "modo": tipo.get("modo") if tipo.get("modo") in MODOS else modo_predeterminado(),
+            # Si la comparación automática con IA encuentra diferencias: enviar con el valor manual (predeterminado) o detener.
+            "si_difiere": tipo.get("si_difiere") if tipo.get("si_difiere") in SI_DIFIERE else SI_DIFIERE_PREDETERMINADO,
             "contable": ec,
             # Estado de cuenta funciona aunque no tenga campos adicionales (como siempre).
             "configurado": ec or bool(campos),
@@ -333,6 +338,7 @@ class AlmacenTipos:
                 # Estado de cuenta conserva su sección de movimientos (columnas fijas y validación contable).
                 seccion={"nombre": "Movimientos"} if ec else (solicitud.seccion.model_dump() if solicitud.seccion else None),
                 modo=solicitud.modo or actual.get("modo") or modo_predeterminado(),
+                si_difiere=solicitud.si_difiere or actual.get("si_difiere") or SI_DIFIERE_PREDETERMINADO,
                 campos=[] if ec else [campo.model_dump(exclude_none=True) for campo in solicitud.campos],
             )
             self._validar_unicos(tipos)

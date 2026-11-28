@@ -41,6 +41,8 @@ class Settings:
     automatico_path: Path = DATOS_DIR / "automatico"
     # Intervalo del ciclo automático guardado desde la pantalla (NEXORA_INTERVALO_MINUTOS es solo el valor inicial).
     programacion_path: Path = DATOS_DIR / "programacion.json"
+    # Comparación manual vs IA más reciente de cada documento (la vista de flujo la muestra).
+    comparaciones_path: Path = DATOS_DIR / "comparaciones"
     plantilla_campos_path: Path = DATOS_DIR / "plantilla_campos"
     tipos_documento_path: Path = DATOS_DIR / "tipos_documento"
     # Repositorios en JSON (después, la base de datos): documentos recibidos y eventos del proceso.

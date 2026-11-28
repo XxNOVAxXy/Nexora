@@ -94,6 +94,7 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("POST", "/api/gemini/config"): IA,
     ("DELETE", "/api/gemini/config"): IA,
     ("POST", "/api/gemini/probar"): IA,
+    ("PUT", "/api/gemini/comparar-auto"): IA,
     ("GET", "/api/configuracion/remitentes"): CORREOS + CONEXIONES,
     ("PUT", "/api/configuracion/remitentes"): CONEXIONES,
     # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---

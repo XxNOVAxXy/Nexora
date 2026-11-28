@@ -88,9 +88,10 @@ class Base_:
 
     def test_comparar_reglas_contra_ia(self) -> None:
         self.recibir("m1")
-        self.assertEqual(self.gemini.llamadas, [])  # el ciclo (modo manual) no usó la IA
-        comparacion = self.extractor.comparar(EMAIL, "m1", "1")
+        # El ciclo extrae por reglas (modo manual) y solo llama a la IA para la comparación automática (punto 7).
         self.assertEqual(len(self.gemini.llamadas), 1)
+        comparacion = self.extractor.comparar(EMAIL, "m1", "1")
+        self.assertEqual(len(self.gemini.llamadas), 2)  # el doble de prueba no tiene la caché de GeminiSettings
         self.assertEqual(comparacion["manual"]["Placas"], "XYZ-123-A")
         self.assertEqual(comparacion["ia"]["Placas"], "XYZ-123-B")
         self.assertEqual(comparacion["manual"]["Número de serie"], "")
@@ -120,7 +121,8 @@ class Base_:
         self.assertNotIn("Color", [campo["nombre"] for campo in de_vuelta["campos_extra"]])
         with self.assertRaises(KeyError):
             self.extractor.reprocesar_version(EMAIL, "m1", "1", 9)
-        self.assertEqual(self.gemini.llamadas, [])  # modo manual: ni al reprocesar
+        # Modo manual: reprocesar nunca llama a la IA (la única llamada es la comparación automática al recibirlo).
+        self.assertEqual(len(self.gemini.llamadas), 1)
 
 
 class ComparacionJson(Base_, unittest.TestCase):
