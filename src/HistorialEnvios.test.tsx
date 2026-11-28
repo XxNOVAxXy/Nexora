@@ -40,6 +40,8 @@ describe('Historial de envíos', () => {
     expect(await screen.findByText('estado.pdf')).toBeTruthy()
     expect(screen.getByText('RFC')).toBeTruthy()
     expect(screen.getByText(/Se envió sin:/)).toBeTruthy()
+    // Cada documento enlaza a su vista de flujo.
+    expect(screen.getByRole('link', { name: 'Ver el flujo de estado.pdf' }).getAttribute('href')).toMatch(/^\/flujo\/[^/]+\/1$/)
 
     fireEvent.click(screen.getByRole('button', { name: /Abrir y completar/ }))
     const ubicacion = await screen.findByTestId('ubicacion')

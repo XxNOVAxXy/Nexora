@@ -145,6 +145,8 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("POST", "/api/gemini/extract"): EXTRACCION,
     ("POST", "/api/gemini/campos"): EXTRACCION,
     ("GET", "/api/extracciones"): CORREOS + EXTRACCION + CAPTURA,
+    # Vista de flujo del documento: se abre desde la revisión (Extracción), desde Envíos y desde Correos.
+    ("GET", "/api/documentos/{message_id}/{part_id}/flujo"): CORREOS + EXTRACCION + ENVIOS,
     ("GET", "/api/extracciones/{message_id}/{part_id}"): EXTRACCION + CAPTURA,
     ("PUT", "/api/extracciones/{message_id}/{part_id}"): EXTRACCION + CAPTURA,
     ("POST", "/api/extracciones/{message_id}/{part_id}/comparar"): EXTRACCION + CAPTURA,

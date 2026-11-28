@@ -173,9 +173,18 @@ Qué respaldar y con qué frecuencia sugerida:
 | Qué | Cómo | Frecuencia |
 |---|---|---|
 | Tablas de Nexora en la base | `mysqldump -u <usuario> -p --single-transaction <base> $(tablas nexora_*) > nexora_AAAAMMDD.sql` (o el respaldo general de la base del cliente) | Diario |
-| `backend/data/` | Copia de la carpeta (configuración, tipos de documento, extracciones en JSON, token de Gmail) | Diario |
+| `backend/data/` | Copia de la carpeta (configuración, tipos de documento, extracciones en JSON, comparaciones con IA, token de Gmail) | Diario |
 | `storage/` | Copia de la carpeta (archivos originales de los correos) | Diario o incremental |
 | `.env` (sobre todo `NEXORA_LLAVE_CIFRADO`) | Copia en un lugar seguro, fuera del servidor | Cada vez que cambie |
+
+**Importante: no todo vive en la base.** Estos archivos de `backend/data/` no están en ninguna tabla y deben
+respaldarse **junto con la base** (el mismo día), o al restaurar se pierden:
+
+- `comparaciones/`: la comparación manual contra IA de cada documento (lo que muestra el paso 4 del flujo del documento).
+- `programacion.json`: el intervalo del ciclo automático elegido en Configuración › Automatización
+  (sin él, se vuelve al valor inicial de `NEXORA_INTERVALO_MINUTOS`).
+- `gemini_settings.json`: la configuración de IA (API key, modelo y el interruptor «Comparar automáticamente con IA»).
+- `tipos_documento/`: los tipos, su mapeo manual y la opción «Si hay diferencias con la IA» de cada tipo.
 
 Para listar las tablas de Nexora en el `mysqldump`:
 

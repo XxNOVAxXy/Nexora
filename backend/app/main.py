@@ -24,6 +24,7 @@ from .cuentas_imap import CuentaImapRequest
 from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuenta_de_id, es_id_imap
 from .seguridad import Cifrador, LlaveCifradoInvalida
 from .comparaciones import AlmacenComparaciones
+from .flujo import armar_flujo
 from .automatico import MAX_INTENTOS, ExtractorAutomatico, IntervaloInvalido, ProgramacionAutomatico, intervalo_desde_entorno, minutos_de
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
 from .config import advertencias_produccion, origenes_cors, settings
@@ -1072,6 +1073,28 @@ def listar_eventos(etapa: str | None = Query(None, pattern="^(lectura|diagnostic
         eventos.extend(recepcion.eventos.listar(None, etapa=etapa, desde=desde, hasta=hasta, limite=limite))
     eventos.sort(key=lambda evento: str(evento.get("fecha") or ""), reverse=True)
     return {"eventos": eventos[:limite]}
+
+
+@app.get("/api/documentos/{message_id}/{part_id}/flujo")
+def flujo_documento(message_id: str, part_id: str) -> dict[str, Any]:
+    """Vista de flujo: documento → campos mapeados → lo que extrajo la IA → comparación → objeto enviado → estado del
+    envío. Solo lee lo guardado (nunca llama a la IA ni a SaveData); igual para documentos manuales y automáticos."""
+    _ids_validos(message_id, part_id)
+    email = _email_de(message_id)
+    documento = almacen.leer_completo(email, message_id, part_id)
+    recibido = recepcion.documentos.obtener(email, message_id, part_id)
+    if documento is None and recibido is None:
+        raise HTTPException(status_code=404, detail="No hay registro de este documento.")
+    entrada_auto = _automatico_de(message_id).registro_adjuntos(email).get(f"{message_id}__{part_id}")
+    vista = None
+    if documento is not None and not documento.get("envios"):
+        try:
+            # El objeto no depende de la sucursal ni del artículo (solo se registran en el intento).
+            vista = envios.vista_previa(email, message_id, part_id, sucursal=int(savedata_config.leer().get("sucursal_predeterminada") or 1), articulo="-", carga_inicial=False)
+        except Exception:
+            logger.exception("Flujo: no se pudo armar la vista previa de %s__%s", message_id, part_id)
+    return armar_flujo(message_id=message_id, part_id=part_id, documento=documento, recibido=recibido, entrada_auto=entrada_auto,
+                       comparacion=comparaciones.obtener(email, message_id, part_id), vista_previa=vista)
 
 
 @app.get("/api/documentos/{message_id}/{part_id}/original")

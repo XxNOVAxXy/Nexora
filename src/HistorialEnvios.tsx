@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { AlertTriangle, ChevronDown, ChevronRight, FileText, Loader2, RefreshCw, Trash2 } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { AlertTriangle, ChevronDown, ChevronRight, FileText, Loader2, RefreshCw, Trash2, Workflow } from 'lucide-react'
+import { urlFlujo } from './services/flujoApi'
 import { ejecutarEliminacion, savedataApi, type DocumentoEnviado, type IntentoHistorial } from './services/savedataApi'
 import { gmailApi } from './services/gmailApi'
 import type { ResultadoIntento } from './services/extraccionesApi'
@@ -111,6 +112,7 @@ export function HistorialEnviosPage() {
             {!eliminado && ultimo && ultimo.faltantes.length > 0 && <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-amber-800"><AlertTriangle size={13} />Se envió sin: {ultimo.faltantes.map((campo) => <span key={campo} className="rounded bg-amber-50 px-1.5 py-0.5 font-semibold">{campo}</span>)}</div>}
           </button>
           <button type="button" onClick={() => void abrir(documento)} disabled={abriendo !== null} className={`${pendiente ? 'btn-primary' : 'btn-soft'} shrink-0 justify-center`}>{abriendo === clave ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />}{pendiente ? 'Abrir y completar' : 'Abrir'}</button>
+          <Link to={urlFlujo(documento.messageId, documento.partId)} className="btn-soft shrink-0 justify-center" aria-label={`Ver el flujo de ${documento.filename || 'Documento'}`}><Workflow size={15} />Ver flujo</Link>
           {documento.en_savedata === 'presente' && <button type="button" onClick={() => setConfirmarEliminar(clave)} disabled={eliminando !== null} className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{eliminando === clave ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}Eliminar de SaveData</button>}
         </div>
         {confirmarEliminar === clave && <div role="alertdialog" aria-labelledby={`eliminar-${clave}`} className="mx-4 mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id={`eliminar-${clave}`} className="font-bold">¿Eliminar «{documento.filename || 'Documento'}» de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {documento.id ?? '—'}. En Nexora el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar(documento, clave)} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmarEliminar(null)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}

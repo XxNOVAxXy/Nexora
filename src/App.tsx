@@ -30,6 +30,8 @@ import { ComparacionIA } from './ComparacionIA'
 import { CuentasImapPage } from './CuentasImap'
 import { SeccionConfiguracionIA } from './ConfiguracionIA'
 import { EditorIntervalo, textoIntervalo } from './IntervaloAutomatico'
+import { FlujoDocumentoPage } from './FlujoDocumento'
+import { urlFlujo } from './services/flujoApi'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
 import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
@@ -97,10 +99,11 @@ type EstadoSinPermiso = { sinPermiso?: string }
 
 /** Pantalla de una pestaña: sin permiso (p. ej. escribiendo la dirección) vuelve a la primera permitida con un aviso.
  * El backend también lo revisa (403): esto solo evita mostrar una pantalla que no podría usar. */
-function ConPestana({ id, children }: { id: string; children: React.ReactNode }) {
+function ConPestana({ id, children }: { id: string | string[]; children: React.ReactNode }) {
   const { estado } = useAcceso()
   const { pathname } = useLocation()
-  if (puedeVer(estado, id)) return <>{children}</>
+  // Con varias pestañas basta con tener una (p. ej. el flujo del documento: Correos, Extracción o Envíos).
+  if ((Array.isArray(id) ? id : [id]).some((pestana) => puedeVer(estado, pestana))) return <>{children}</>
   const etiqueta = pestanaDeRuta(pathname)?.etiqueta ?? 'esa pantalla'
   return <Navigate to={primeraRuta(estado)} replace state={{ sinPermiso: etiqueta } satisfies EstadoSinPermiso} />
 }
@@ -162,6 +165,7 @@ function App() {
             <Route path="/bandeja" element={<ConPestana id="captura"><BandejaCapturaPage /></ConPestana>} />
             <Route path="/imap" element={<ConPestana id="imap"><CuentasImapPage /></ConPestana>} />
             <Route path="/usuarios" element={<ConPestana id="usuarios"><UsuariosPage /></ConPestana>} />
+            <Route path="/flujo/:messageId/:partId" element={<ConPestana id={['extraccion', 'envios', 'correos']}><FlujoDocumentoPage /></ConPestana>} />
             <Route path="/perfil" element={<PerfilPage />} />
             <Route path="/sin-pestanas" element={<SinPestanas />} />
             <Route path="/settings" element={<Navigate to="/configuracion" replace />} />
@@ -1351,6 +1355,7 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
     </div>
     {barraPestanas}
     {contable && <PanelValidacion validacion={validacion} transacciones={transactions} conResumen={documento.resumen !== null} />}
+    {partId && <div className="flex justify-end"><Link to={urlFlujo(messageId, partId)} className="btn-soft"><Workflow size={14} />Ver el flujo del documento</Link></div>}
     {partId && <ComparacionIA key={`comparar-${documentKey ?? 'sin-documento'}`} messageId={messageId} partId={partId} attachmentId={attachmentId} />}
     <PanelEnvioSaveData key={documentKey ?? 'sin-documento'} messageId={messageId} partId={partId} guardado={versionGuardada} sinGuardar={sinGuardar} modificadoTrasEnvio={modificadoTrasEnvio} onActualizado={alActualizarEnvio} />
     {contable && <ResumenEditable filename={filename} modelo={documento.modelo} resumen={documento.resumen} movimientos={transactions.length} warnings={deEsteDocumento ? lista.warnings : []} habilitado={cargaLista} destino={verificando && destino?.tipo === 'resumen' ? destino.campo : null} onCambiar={cambiarResumen} onEnfocar={enfocarCampoResumen} />}
