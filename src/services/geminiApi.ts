@@ -6,6 +6,8 @@ import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
 import { API_URL } from './apiBase'
 
 export type GeminiStatus = {
+  /** Proveedor de IA (por ahora solo "gemini"). */
+  proveedor?: string
   configured: boolean
   enabled: boolean
   model: string
@@ -32,6 +34,17 @@ export type GeminiExtractionResponse = {
   campos_tipo?: CampoPlantilla[] | null
   /** Aseguradora (o emisor) que la IA leyó en el documento. */
   aseguradora?: string
+}
+
+/** Resultado de «Probar conexión»: nunca incluye la key. */
+export type PruebaConexionIa = {
+  ok: boolean
+  proveedor: string
+  modelo: string
+  latencia_ms: number | null
+  codigo: string | null
+  mensaje: string
+  clave: 'escrita' | 'guardada'
 }
 
 /** Respuesta de "Llenar con IA": valores por índice de las filas enviadas, o un valor único del documento. */
@@ -68,6 +81,11 @@ export const geminiApi = {
     return request<GeminiStatus>('/gemini/config', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
   },
   disable: () => request<GeminiStatus>('/gemini/config', { method: 'DELETE' }),
+  /** «Probar conexión»: con la key escrita o, si va vacía, con la guardada. No guarda nada. */
+  probar: (apiKey: string, model: string) => {
+    const key = apiKey.trim()
+    return request<PruebaConexionIa>('/gemini/probar', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
+  },
   /** `forzar` ignora la caché del backend (re-extracción); `signal` cancela la petición al cambiar de documento. */
   /** `campos` son los nombres de las columnas manuales que Gemini debe buscar en el documento. */
   /** Sin `tipoId` el backend detecta el tipo (reglas o IA); con `tipoId` extrae con ese tipo. */

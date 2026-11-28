@@ -28,6 +28,7 @@ import { HistorialEnviosPage } from './HistorialEnvios'
 import { BandejaCapturaPage } from './BandejaCaptura'
 import { ComparacionIA } from './ComparacionIA'
 import { CuentasImapPage } from './CuentasImap'
+import { SeccionConfiguracionIA } from './ConfiguracionIA'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
 import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
@@ -88,7 +89,7 @@ type ExtractionMode = 'manual' | 'gemini'
  * usuario tiene al menos una de sus secciones y lleva a la primera permitida. */
 const navSections: { label: string; items: { to: string; label: string; icon: Icon; pestanas: string[] }[] }[] = [
   { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail, pestanas: ['correos'] }, { to: '/extraction', label: 'Extracción', icon: FileSearch, pestanas: ['extraccion'] }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen, pestanas: ['captura'] }, { to: '/envios', label: 'Envíos', icon: Send, pestanas: ['envios'] }] },
-  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.conexiones', 'config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.acceso'] }, { to: '/imap', label: 'Cuentas IMAP', icon: Server, pestanas: ['imap'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }] },
+  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.conexiones', 'config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.ia', 'config.acceso'] }, { to: '/imap', label: 'Cuentas IMAP', icon: Server, pestanas: ['imap'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }] },
 ]
 
 type EstadoSinPermiso = { sinPermiso?: string }
@@ -1830,8 +1831,6 @@ export function SettingsPageV3() {
   const navigate = useNavigate()
   const [gmailStatus, setGmailStatus] = useState<GmailStatus | null>(null)
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null)
-  const [apiKey, setApiKey] = useState('')
-  const [model, setModel] = useState('gemini-3.5-flash-lite')
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [savedata, setSavedata] = useState<ConfigSaveData | null>(null)
@@ -1847,22 +1846,14 @@ export function SettingsPageV3() {
   }
   const loadSettings = async () => {
     try {
-      const [nextGmail, nextGemini] = await Promise.all([inboxStore.loadStatus(), verSeccion('conexiones') ? geminiApi.status() : Promise.resolve(null)])
+      const [nextGmail, nextGemini] = await Promise.all([inboxStore.loadStatus(), verSeccion('ia') ? geminiApi.status() : Promise.resolve(null)])
       setGmailStatus(nextGmail)
       setGeminiStatus(nextGemini)
-      if (nextGemini) setModel(nextGemini.model)
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración.') }
   }
   useEffect(() => { void loadSettings() }, [])
   const handleGmail = async () => {
     if (gmailStatus?.connected) { await gmailApi.disconnect(); inboxStore.clear(); await loadSettings() } else gmailApi.startAuth()
-  }
-  const saveGemini = async () => {
-    if (!apiKey.trim() && !geminiStatus?.configured) { setError('Escribe una API key de Gemini para activar la integración.'); return }
-    try { setGeminiStatus(await geminiApi.save(apiKey.trim(), model)); setApiKey(''); setNotice('Gemini quedó configurado y activado en FastAPI.'); setError(null) } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'No se pudo guardar Gemini.') }
-  }
-  const disableGemini = async () => {
-    try { setGeminiStatus(await geminiApi.disable()); setNotice('Gemini quedó desactivado.'); setError(null) } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'No se pudo desactivar Gemini.') }
   }
   // Estado de la extracción automática para el punto del menú: una consulta al abrir y, después, el evento que publica la tarjeta.
   const [estadoAuto, setEstadoAuto] = useState<EstadoAutomatico | null>(null)
@@ -1879,7 +1870,8 @@ export function SettingsPageV3() {
   if (!activa) return <Navigate to="/configuracion" replace />
   const gmailConectado = Boolean(gmailStatus?.connected)
   const indicadores: Record<SeccionConfig, IndicadorSeccion | null> = {
-    conexiones: gmailStatus && geminiStatus ? (gmailConectado && geminiStatus.enabled ? { ok: true, texto: 'Gmail y Gemini conectados' } : { ok: false, texto: 'Falta conectar Gmail o Gemini' }) : { ok: null, texto: 'Consultando' },
+    conexiones: gmailStatus ? (gmailConectado ? { ok: true, texto: 'Gmail conectado' } : { ok: false, texto: 'Falta conectar Gmail' }) : { ok: null, texto: 'Consultando' },
+    ia: geminiStatus ? (geminiStatus.enabled ? { ok: true, texto: 'IA activa' } : { ok: false, texto: 'IA desactivada' }) : { ok: null, texto: 'Consultando' },
     savedata: savedata ? (savedata.url ? { ok: true, texto: 'URL configurada' } : { ok: false, texto: 'URL sin configurar' }) : { ok: null, texto: 'Consultando' },
     'tipos-documento': null,
     automatizacion: estadoAuto ? (estadoAuto.activo ? { ok: true, texto: 'Activa' } : { ok: false, texto: 'En pausa' }) : { ok: null, texto: 'Consultando' },
@@ -1888,10 +1880,11 @@ export function SettingsPageV3() {
   const sinGmail = gmailStatus !== null && !gmailConectado
   const avisoSinGmail = <div className="panel flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="flex items-center gap-2.5 text-sm text-slate-600"><CircleHelp size={17} className="shrink-0 text-amber-600" /><span>Conecta Gmail en Conexiones para ver esta sección</span></div><button type="button" onClick={() => navigate('/configuracion/conexiones')} className="btn-primary shrink-0"><Plug size={14} />Ir a Conexiones</button></div>
   const contenido: Record<SeccionConfig, React.ReactNode> = {
-    conexiones: <><div className="mb-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500"><div className="flex items-center gap-2"><ShieldCheck size={16} className="text-emerald-600" /><span>Las claves se guardan en FastAPI y nunca se muestran completas ni se almacenan en el navegador.</span></div></div><div className="grid gap-5 2xl:grid-cols-2 2xl:items-start"><IntegrationCard icon={Globe2} iconClass="bg-blue-50 text-blue-600" title="Gmail" description="Conexión real mediante OAuth 2.0." connected={Boolean(gmailStatus?.connected)} onToggle={() => void handleGmail()}><div className="grid gap-4 sm:grid-cols-2"><SettingField label="Cuenta asociada" value={gmailStatus?.email ?? 'No conectada'} /><SettingField label="Estado" value={gmailStatus?.connected ? 'OAuth activo · Gmail API' : 'Esperando autorización'} /></div></IntegrationCard><IntegrationCard icon={Gem} iconClass="bg-violet-50 text-violet-600" title="Gemini" description="Guarda tu API key y activa la extracción desde esta pantalla." connected={Boolean(geminiStatus?.enabled)} onToggle={() => void (geminiStatus?.enabled ? disableGemini() : saveGemini())}><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">API key de Gemini</span><input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} className="input" placeholder={geminiStatus?.maskedKey ?? 'Pega aquí tu API key'} autoComplete="new-password" /></label><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Modelo</span><select value={model} onChange={(event) => setModel(event.target.value)} className="input"><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite</option><option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite · respaldo</option><option value="gemini-3.8-flash">Gemini 3.8 Flash · documentos complejos</option></select></label></div><div className="mt-4 flex flex-wrap items-center gap-2"><button onClick={() => void saveGemini()} className="btn-primary"><Check size={14} />Guardar y activar</button><button onClick={() => void disableGemini()} className="btn-soft" disabled={!geminiStatus?.configured}><X size={14} />Desactivar</button>{geminiStatus?.configured && <span className="text-xs text-slate-500">Key guardada: {geminiStatus.maskedKey}</span>}</div></IntegrationCard></div><div className="mt-5 grid gap-4 sm:grid-cols-2"><SmallSetting icon={ShieldCheck} title="Privacidad" description="Key protegida en el servidor" /><SmallSetting icon={Sparkles} title="Modelo activo" description={geminiStatus?.model ?? model} /><div className="sm:col-span-2"><SmallSetting icon={Code2} title="API FastAPI" description="Configuración persistente" /></div></div></>,
+    conexiones: <><div className="mb-5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-500"><div className="flex items-center gap-2"><ShieldCheck size={16} className="text-emerald-600" /><span>Las claves se guardan en FastAPI y nunca se muestran completas ni se almacenan en el navegador. La IA se configura en Configuración de IA.</span></div></div><div className="grid gap-5 2xl:grid-cols-2 2xl:items-start"><IntegrationCard icon={Globe2} iconClass="bg-blue-50 text-blue-600" title="Gmail" description="Conexión real mediante OAuth 2.0." connected={Boolean(gmailStatus?.connected)} onToggle={() => void handleGmail()}><div className="grid gap-4 sm:grid-cols-2"><SettingField label="Cuenta asociada" value={gmailStatus?.email ?? 'No conectada'} /><SettingField label="Estado" value={gmailStatus?.connected ? 'OAuth activo · Gmail API' : 'Esperando autorización'} /></div></IntegrationCard></div><div className="mt-5 grid gap-4 sm:grid-cols-2"><SmallSetting icon={ShieldCheck} title="Privacidad" description="Token de Gmail protegido en el servidor" /><SmallSetting icon={Code2} title="API FastAPI" description="Configuración persistente" /></div></>,
     savedata: <section className="panel p-5 sm:p-6" aria-labelledby="titulo-config-savedata"><div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Send size={19} /></div><div><h3 id="titulo-config-savedata" className="font-display text-base font-bold text-ink">SaveData</h3><p className="mt-1 text-xs text-slate-500">Envío de extracciones revisadas. La URL se define en el backend con SAVEDATA_URL; el navegador nunca la llama directamente.</p></div></div><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal predeterminada</span><input type="text" inputMode="numeric" value={sucursalPredeterminada} onChange={(event) => setSucursalPredeterminada(event.target.value)} className="input" placeholder="Ej. 3102" /></label><SettingField label="URL de SaveData" value={savedata ? savedata.url ?? 'Sin configurar (SAVEDATA_URL)' : 'Consultando…'} /></div><div className="mt-4"><button type="button" onClick={() => void guardarSucursal()} className="btn-primary"><Check size={14} />Guardar sucursal</button></div></section>,
     'tipos-documento': gmailConectado ? <TiposDocumentoSeccion onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} editorEstadoDeCuenta={<TarjetaCamposConfigurados onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} />} /> : sinGmail ? avisoSinGmail : null,
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
+    ia: <SeccionConfiguracionIA onNotice={avisar} onError={setError} onEstado={setGeminiStatus} />,
     acceso: activa.id === 'acceso' ? <SeccionAcceso onNotice={avisar} onError={setError} /> : null,
   }
   return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra Gmail y Gemini desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
@@ -1906,13 +1899,14 @@ export function SettingsPageV3() {
   </div></>
 }
 
-type SeccionConfig = 'conexiones' | 'savedata' | 'tipos-documento' | 'automatizacion' | 'acceso'
+type SeccionConfig = 'conexiones' | 'savedata' | 'tipos-documento' | 'automatizacion' | 'ia' | 'acceso'
 type IndicadorSeccion = { ok: boolean | null; texto: string }
 const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string; detalle: string; icon: Icon }[] = [
-  { id: 'conexiones', label: 'Conexiones', descripcion: 'Gmail y Gemini', detalle: 'Cuentas y servicios que Nexora usa para leer los correos y extraer los datos.', icon: Plug },
+  { id: 'conexiones', label: 'Conexiones', descripcion: 'Cuenta de Gmail', detalle: 'La cuenta de Gmail de la que Nexora lee los correos.', icon: Plug },
   { id: 'savedata', label: 'SaveData', descripcion: 'URL y sucursal predeterminada', detalle: 'Destino de las extracciones revisadas.', icon: Send },
   { id: 'tipos-documento', label: 'Tipos de documento', descripcion: 'Tipos, reglas y campos', detalle: 'Cómo se reconoce cada documento que llega (pólizas, estados de cuenta…) y qué datos se capturan de cada tipo.', icon: FileStack },
   { id: 'automatizacion', label: 'Automatización', descripcion: 'Extracción y envío automáticos', detalle: 'Extracción y envío automáticos, estado del proceso, último ciclo, avisos y descartados.', icon: Workflow },
+  { id: 'ia', label: 'Configuración de IA', descripcion: 'Clave, modelo y prueba', detalle: 'Proveedor de IA, API key (nunca se muestra completa), modelo y prueba de conexión.', icon: Gem },
   { id: 'acceso', label: 'Acceso', descripcion: 'Login y sesión', detalle: 'Quién puede entrar a Nexora: el interruptor «Habilitar login» y cuánto dura la sesión sin actividad.', icon: KeyRound },
 ]
 

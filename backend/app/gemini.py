@@ -43,6 +43,7 @@ class GeminiRequestError(RuntimeError):
 
 # Cambia esta versión cada vez que cambie el prompt o el esquema: invalida los resultados en caché.
 PROMPT_VERSION = "2026-11-20.1"
+PROVEEDOR = "gemini"
 CACHE_MAX_ITEMS = 16
 # Máximo de los modelos Flash actuales. Los tokens de razonamiento también cuentan contra este límite.
 MAX_OUTPUT_TOKENS_PREDETERMINADO = 65536
@@ -214,6 +215,8 @@ class GeminiSettings:
         values = self._read()
         api_key = values.get("apiKey", "")
         return {
+            # Proveedor de IA: por ahora solo Gemini (la pantalla ya tiene el selector para otros).
+            "proveedor": PROVEEDOR,
             "configured": bool(api_key),
             "enabled": bool(api_key) and bool(values.get("enabled", False)),
             "model": values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")),
@@ -223,8 +226,26 @@ class GeminiSettings:
     def save(self, api_key: str | None, model: str) -> dict[str, Any]:
         values = self._read()
         key = api_key.strip() if api_key and api_key.strip() else values.get("apiKey", "")
-        self._write({"apiKey": key, "model": model.strip(), "enabled": True})
+        # Se conservan las demás opciones guardadas (p. ej. la comparación automática).
+        self._write({**values, "apiKey": key, "model": model.strip(), "enabled": True})
         return self.status()
+
+    def probar(self, api_key: str | None, model: str) -> dict[str, Any]:
+        """Prueba de conexión con la key escrita o, si viene vacía, la guardada. No guarda nada ni devuelve la key."""
+        key = (api_key or "").strip() or self._read().get("apiKey", "")
+        if not key:
+            raise GeminiUnavailableError("No hay una API key guardada: escribe una para probar la conexion.")
+        inicio = time.monotonic()
+        try:
+            _probar_sdk(key, model.strip())
+        except GeminiRequestError as error:
+            logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", model, error.code)
+            return {"ok": False, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": None, "codigo": error.code, "mensaje": str(error),
+                    "clave": "escrita" if (api_key or "").strip() else "guardada"}
+        latencia = int((time.monotonic() - inicio) * 1000)
+        logger.info("Prueba de conexion de Gemini correcta model=%s latencia_ms=%d", model, latencia)
+        return {"ok": True, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": latencia, "codigo": None,
+                "mensaje": f"Conexion correcta con {model.strip()}.", "clave": "escrita" if (api_key or "").strip() else "guardada"}
 
     def disable(self) -> dict[str, Any]:
         values = self._read()
@@ -470,23 +491,49 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
     except GeminiRequestError:
         raise
     except Exception as error:
-        message = str(error) or "Error no especificado"
-        lowered = message.lower()
-        if "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
-            raise GeminiRequestError("La API key de Gemini no es valida o no tiene permisos.", code="authentication", status_code=502) from error
-        if "429" in lowered or "quota" in lowered or "rate limit" in lowered:
-            raise GeminiRequestError("Gemini rechazo la solicitud por cuota o limite de velocidad.", code="quota", status_code=429, retryable=True) from error
-        if "timeout" in lowered or "deadline" in lowered or "timed out" in lowered:
-            raise GeminiRequestError("Gemini agoto el tiempo de espera.", code="timeout", status_code=504, retryable=True) from error
-        # Caída temporal del servicio o del modelo (500, 502, 503, 504): se reintenta con los modelos de respaldo. Va antes de
-        # "modelo no disponible" porque estos mensajes también dicen "model" ("The model is overloaded").
-        estado_http = _estado_http(error)
-        if estado_http in {500, 502, 503, 504} or any(texto in lowered for texto in ("overloaded", "unavailable", "internal error", "bad gateway")):
-            estado_http = estado_http if estado_http in {500, 502, 503, 504} else 503
-            raise GeminiRequestError(f"Gemini no esta disponible por ahora ({estado_http}) con el modelo {model}.", code="unavailable", status_code=estado_http, retryable=True) from error
-        if "404" in lowered or "not found" in lowered or "model" in lowered and "not" in lowered:
-            raise GeminiRequestError(f"El modelo de Gemini no esta disponible: {model}.", code="model_unavailable", status_code=502, retryable=False) from error
-        raise GeminiRequestError(f"No se pudo completar la solicitud a Gemini: {message}", code="request", retryable=True) from error
+        raise _traducir_error_sdk(error, model) from error
+
+
+def _traducir_error_sdk(error: Exception, model: str) -> GeminiRequestError:
+    """Error del SDK de Gemini → GeminiRequestError con un mensaje entendible (nunca incluye la API key)."""
+    message = str(error) or "Error no especificado"
+    lowered = message.lower()
+    if "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
+        return GeminiRequestError("La API key de Gemini no es valida o no tiene permisos.", code="authentication", status_code=502)
+    if "429" in lowered or "quota" in lowered or "rate limit" in lowered:
+        return GeminiRequestError("Gemini rechazo la solicitud por cuota o limite de velocidad.", code="quota", status_code=429, retryable=True)
+    if "timeout" in lowered or "deadline" in lowered or "timed out" in lowered:
+        return GeminiRequestError("Gemini agoto el tiempo de espera.", code="timeout", status_code=504, retryable=True)
+    # Caída temporal del servicio o del modelo (500, 502, 503, 504): se reintenta con los modelos de respaldo. Va antes de
+    # "modelo no disponible" porque estos mensajes también dicen "model" ("The model is overloaded").
+    estado_http = _estado_http(error)
+    if estado_http in {500, 502, 503, 504} or any(texto in lowered for texto in ("overloaded", "unavailable", "internal error", "bad gateway")):
+        estado_http = estado_http if estado_http in {500, 502, 503, 504} else 503
+        return GeminiRequestError(f"Gemini no esta disponible por ahora ({estado_http}) con el modelo {model}.", code="unavailable", status_code=estado_http, retryable=True)
+    if "404" in lowered or "not found" in lowered or "model" in lowered and "not" in lowered:
+        return GeminiRequestError(f"El modelo de Gemini no esta disponible: {model}.", code="model_unavailable", status_code=502, retryable=False)
+    if any(texto in lowered for texto in ("connection", "getaddrinfo", "name resolution", "network", "unreachable")):
+        return GeminiRequestError("No se pudo conectar con Gemini: revisa la conexion a internet del servidor.", code="sin_red", status_code=503, retryable=True)
+    return GeminiRequestError(f"No se pudo completar la solicitud a Gemini: {message}", code="request", retryable=True)
+
+
+PRUEBA_TIMEOUT_MS = 20000
+
+
+def _probar_sdk(api_key: str, model: str) -> None:
+    """Llamada mínima al modelo (sin documento) para comprobar la API key y el modelo. Falla con GeminiRequestError."""
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as error:
+        raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
+    try:
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        client.models.generate_content(model=model, contents=["Responde solo: OK"], config=types.GenerateContentConfig(temperature=0, max_output_tokens=5))
+    except GeminiRequestError:
+        raise
+    except Exception as error:
+        raise _traducir_error_sdk(error, model) from error
 
 
 def _estado_http(error: Exception) -> int | None:

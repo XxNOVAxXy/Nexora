@@ -13,7 +13,7 @@ let savedata: ConfigSaveData
 let estadoAuto: EstadoAutomatico
 const { estadoMock, configurarMock } = vi.hoisted(() => ({ estadoMock: vi.fn(), configurarMock: vi.fn() }))
 vi.mock('./services/automaticoApi', () => ({ automaticoApi: { estado: estadoMock, configurar: configurarMock, configurarEnvio: vi.fn(), revisarAhora: vi.fn(), marcarAvisosLeidos: vi.fn(async () => undefined) } }))
-vi.mock('./services/geminiApi', () => ({ geminiApi: { status: vi.fn(async () => gemini), save: vi.fn(), disable: vi.fn() } }))
+vi.mock('./services/geminiApi', () => ({ geminiApi: { status: vi.fn(async () => gemini), save: vi.fn(), disable: vi.fn(), probar: vi.fn() } }))
 vi.mock('./services/savedataApi', async (importOriginal) => {
   const real = await importOriginal<typeof import('./services/savedataApi')>()
   return { ...real, savedataApi: { ...real.savedataApi, config: vi.fn(async () => savedata), guardarConfig: vi.fn() } }
@@ -83,7 +83,7 @@ describe('Configuración por secciones', () => {
   it('el menú lleva a cada sección por URL, resalta la activa y Atrás regresa a la anterior', async () => {
     pintar('/configuracion/conexiones')
     expect(await screen.findByText('Conexión real mediante OAuth 2.0.')).toBeTruthy()
-    expect(screen.getByText('Las claves se guardan en FastAPI y nunca se muestran completas ni se almacenan en el navegador.')).toBeTruthy()
+    expect(screen.getByText('Las claves se guardan en FastAPI y nunca se muestran completas ni se almacenan en el navegador. La IA se configura en Configuración de IA.')).toBeTruthy()
     fireEvent.click(enlace('SaveData'))
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata')
     expect(enlace('SaveData').getAttribute('aria-current')).toBe('page')
@@ -116,21 +116,23 @@ describe('Configuración por secciones', () => {
     expect((screen.getByPlaceholderText('Ej. 3102') as HTMLInputElement).value).toBe('45')
   })
 
-  it('indicadores en verde: Gmail y Gemini conectados, URL configurada y automatización activa', async () => {
+  it('indicadores en verde: Gmail conectado, IA activa, URL configurada y automatización activa', async () => {
     pintar('/configuracion/conexiones')
     await waitFor(() => expect(indicador('conexiones')).toBe('ok'))
+    await waitFor(() => expect(indicador('ia')).toBe('ok'))
     await waitFor(() => expect(indicador('savedata')).toBe('ok'))
     await waitFor(() => expect(indicador('automatizacion')).toBe('ok'))
     expect(screen.queryByTestId('indicador-tipos-documento')).toBeNull()
     expect(enlace('Automatización').textContent).toContain('Activa')
   })
 
-  it('indicadores en rojo: Gemini desactivado, sin URL y automatización en pausa', async () => {
+  it('indicadores en rojo: IA desactivada, sin URL y automatización en pausa; Conexiones solo depende de Gmail', async () => {
     gemini = { ...gemini, enabled: false }
     savedata = { ...savedata, url_configurada: false, url: null }
     estadoAuto = estadoBase({ activo: false })
     pintar('/configuracion/conexiones')
-    await waitFor(() => expect(indicador('conexiones')).toBe('error'))
+    await waitFor(() => expect(indicador('ia')).toBe('error'))
+    expect(indicador('conexiones')).toBe('ok')
     await waitFor(() => expect(indicador('savedata')).toBe('error'))
     await waitFor(() => expect(indicador('automatizacion')).toBe('error'))
     expect(enlace('Automatización').textContent).toContain('En pausa')
@@ -163,6 +165,16 @@ describe('Configuración por secciones', () => {
     fireEvent.click(within(auto).getByRole('button', { name: 'Ir a Conexiones' }))
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conexiones')
     expect(screen.getByRole('button', { name: 'Conectar Gmail' })).toBeTruthy()
+  })
+
+  it('Gemini ya no está en Conexiones: tiene su propia sección «Configuración de IA»', async () => {
+    pintar('/configuracion/conexiones')
+    expect(await screen.findByText('Conexión real mediante OAuth 2.0.')).toBeTruthy()
+    expect(within(seccion('conexiones')).queryByText('Gemini')).toBeNull()
+    fireEvent.click(enlace('Configuración de IA'))
+    expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/ia')
+    expect(visible('ia')).toBe(true)
+    expect(await within(seccion('ia')).findByRole('button', { name: 'Probar conexión' })).toBeTruthy()
   })
 
   it('el menú principal lleva a Configuración y la barra superior muestra su título', async () => {

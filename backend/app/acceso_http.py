@@ -52,7 +52,7 @@ Permiso = Union[Nivel, tuple[str, ...]]
 # Pestañas (ids del catálogo). Las lecturas de configuración van ligadas a las pestañas operativas que las usan.
 CORREOS, EXTRACCION, CAPTURA, ENVIOS = ("correos",), ("extraccion",), ("captura",), ("envios",)
 CONEXIONES, SAVEDATA, TIPOS, AUTOMATIZACION = ("config.conexiones",), ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
-ACCESO, IMAP, USUARIOS = ("config.acceso",), ("imap",), ("usuarios",)
+ACCESO, IMAP, USUARIOS, IA = ("config.acceso",), ("imap",), ("usuarios",), ("config.ia",)
 
 PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Públicos: salud y el propio login ---
@@ -85,13 +85,15 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/perfil"): "sesion",
     ("PUT", "/api/perfil"): "sesion",
     ("POST", "/api/perfil/contrasena"): "sesion",
-    # --- Configuración > Conexiones (Gmail y Gemini) ---
+    # --- Configuración > Conexiones (Gmail) ---
     ("GET", "/api/auth/gmail/start"): CONEXIONES,
     ("GET", "/api/auth/callback/google"): CONEXIONES,
     ("POST", "/api/gmail/disconnect"): CONEXIONES,
-    ("GET", "/api/gemini/status"): EXTRACCION + CONEXIONES,
-    ("POST", "/api/gemini/config"): CONEXIONES,
-    ("DELETE", "/api/gemini/config"): CONEXIONES,
+    # --- Configuración de IA (solo admin): clave, modelo, prueba de conexión. La extracción lee el estado ---
+    ("GET", "/api/gemini/status"): EXTRACCION + IA,
+    ("POST", "/api/gemini/config"): IA,
+    ("DELETE", "/api/gemini/config"): IA,
+    ("POST", "/api/gemini/probar"): IA,
     ("GET", "/api/configuracion/remitentes"): CORREOS + CONEXIONES,
     ("PUT", "/api/configuracion/remitentes"): CONEXIONES,
     # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---

@@ -394,6 +394,27 @@ def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
     return gemini.save(api_key, model)
 
 
+class GeminiProbarRequest(BaseModel):
+    # Vacía o ausente: se prueba la key guardada.
+    apiKey: str | None = Field(default=None, max_length=512)
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/gemini/probar")
+def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
+    """Configuración de IA > «Probar conexión»: una llamada mínima al modelo con la key escrita o la guardada.
+
+    No guarda nada. La respuesta nunca incluye la key; un fallo de Gemini responde 200 con ``ok: false`` y el motivo.
+    """
+    api_key = (payload.apiKey or "").strip() or None
+    if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
+        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
+    try:
+        return gemini.probar(api_key, payload.model)
+    except GeminiUnavailableError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @app.delete("/api/gemini/config")
 def disable_gemini_config() -> dict[str, Any]:
     logger.info("Gemini integration disabled")

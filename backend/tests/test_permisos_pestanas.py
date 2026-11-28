@@ -40,8 +40,8 @@ def _ruta_concreta(plantilla: str) -> str:
 
 def test_catalogo_compartido() -> None:
     assert catalogo.IDS == ("correos", "extraccion", "captura", "envios", "config.conexiones", "config.savedata", "config.tipos-documento",
-                            "config.automatizacion", "config.acceso", "imap", "usuarios")
-    assert catalogo.SOLO_ADMIN == {"usuarios", "config.acceso"}
+                            "config.automatizacion", "config.ia", "config.acceso", "imap", "usuarios")
+    assert catalogo.SOLO_ADMIN == {"usuarios", "config.acceso", "config.ia"}
     assert catalogo.PREDETERMINADAS == ("correos", "extraccion", "captura", "envios")
     for pestana in catalogo.CATALOGO:
         assert pestana["etiqueta"] and pestana["grupo"] in {"Operación", "Configuración", "Sistema"} and pestana["ruta"].startswith("/")
