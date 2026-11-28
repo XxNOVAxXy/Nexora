@@ -3,7 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -23,7 +23,7 @@ from .almacenamiento import crear_repositorios, salud_db
 from .cuentas_imap import CuentaImapRequest
 from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuenta_de_id, es_id_imap
 from .seguridad import Cifrador, LlaveCifradoInvalida
-from .automatico import MAX_INTENTOS, ExtractorAutomatico, intervalo_desde_entorno
+from .automatico import MAX_INTENTOS, ExtractorAutomatico, IntervaloInvalido, ProgramacionAutomatico, intervalo_desde_entorno, minutos_de
 from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plantilla, comparable, deducir_campos, sugerencias_para_configurar
 from .config import advertencias_produccion, origenes_cors, settings
 from . import cuerpo_html
@@ -139,8 +139,10 @@ almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
 envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lambda email: plantillas.efectiva(email), tipo_de=lambda email, documento: tipo_del_documento(email, documento),
                        registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs))
-automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almacen, intervalo_desde_entorno(settings.intervalo_minutos), plantillas=plantillas, envios=envios, tipos=tipos,
-                                 recepcion=recepcion)
+# Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20). Lo comparten Gmail e IMAP.
+programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
+automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
+                                 recepcion=recepcion, programacion=programacion)
 oauth_states: dict[str, datetime] = {}
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
@@ -182,8 +184,9 @@ class GestorImap:
 
     def _crear(self, datos: DatosCuentaImap) -> tuple[ClienteImap, ExtractorAutomatico, str]:
         cliente = ClienteImap(datos)
-        extractor = ExtractorAutomatico(settings.automatico_path / f"imap-{datos.id}", cliente, gemini, almacen, intervalo_desde_entorno(settings.intervalo_minutos),
-                                        plantillas=_ConfigCompartida(plantillas), envios=envios, tipos=_ConfigCompartida(tipos), recepcion=recepcion)
+        extractor = ExtractorAutomatico(settings.automatico_path / f"imap-{datos.id}", cliente, gemini, almacen,
+                                        plantillas=_ConfigCompartida(plantillas), envios=envios, tipos=_ConfigCompartida(tipos), recepcion=recepcion,
+                                        programacion=programacion)
         return cliente, extractor, datos.correo
 
     def _asegurar(self, cuenta_id: str) -> tuple[ClienteImap, ExtractorAutomatico, str] | None:
@@ -217,6 +220,11 @@ class GestorImap:
         for _cliente, extractor, _correo in list(self._activos.values()):
             extractor.detener()
         self._iniciado = False
+
+    def reprogramar(self) -> None:
+        """El intervalo del ciclo cambió: cada cuenta IMAP recalcula su próxima revisión."""
+        for _cliente, extractor, _correo in list(self._activos.values()):
+            extractor.reprogramar()
 
     def quitar(self, cuenta_id: str) -> None:
         activo = self._activos.pop(cuenta_id, None)
@@ -1255,6 +1263,28 @@ def configurar_automatico(payload: AutomaticoRequest) -> dict[str, Any]:
     except OSError as error:
         logger.exception("No se pudo guardar el estado de la extraccion automatica")
         raise HTTPException(status_code=500, detail=f"No se pudo guardar la configuracion: {error}") from error
+
+
+class IntervaloRequest(BaseModel):
+    valor: float = Field(gt=0, le=24 * 60)
+    unidad: Literal["minutos", "horas"] = "minutos"
+
+
+@app.put("/api/automatico/intervalo")
+def configurar_intervalo(payload: IntervaloRequest) -> dict[str, Any]:
+    """Cada cuánto corre el ciclo automático (de 1 minuto a 24 horas). Aplica al siguiente ciclo, sin reiniciar."""
+    email = _cuenta_actual()
+    try:
+        programacion.guardar(minutos_de(payload.valor, payload.unidad))
+    except IntervaloInvalido as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except OSError as error:
+        logger.exception("No se pudo guardar el intervalo del ciclo automatico")
+        raise HTTPException(status_code=500, detail=f"No se pudo guardar el intervalo: {error}") from error
+    automatico.reprogramar()
+    gestor_imap.reprogramar()
+    logger.info("Intervalo del ciclo automatico: %s minutos", programacion.minutos())
+    return automatico.estado(email)
 
 
 class EnvioAutomaticoRequest(BaseModel):

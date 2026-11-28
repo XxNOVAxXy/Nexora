@@ -39,6 +39,8 @@ class Settings:
     configuracion_path: Path = DATOS_DIR / "configuracion"
     clasificaciones_path: Path = DATOS_DIR / "clasificaciones"
     automatico_path: Path = DATOS_DIR / "automatico"
+    # Intervalo del ciclo automático guardado desde la pantalla (NEXORA_INTERVALO_MINUTOS es solo el valor inicial).
+    programacion_path: Path = DATOS_DIR / "programacion.json"
     plantilla_campos_path: Path = DATOS_DIR / "plantilla_campos"
     tipos_documento_path: Path = DATOS_DIR / "tipos_documento"
     # Repositorios en JSON (después, la base de datos): documentos recibidos y eventos del proceso.
@@ -50,7 +52,7 @@ class Settings:
     acceso_path: Path = DATOS_DIR / "acceso"
     # Archivos originales: storage/originales/<cuenta>/<aaaa>/<mm>/<sha256>.<ext> (fuera de git).
     originales_path: Path = STORAGE_DIR / "originales"
-    # Opcional: minutos entre revisiones de la extracción automática (por defecto 20).
+    # Opcional: valor INICIAL de los minutos entre revisiones (por defecto 20); después manda el de la pantalla.
     intervalo_minutos: str = os.getenv("NEXORA_INTERVALO_MINUTOS", "")
     # URL del servicio SaveData; el frontend nunca la llama directamente.
     savedata_url: str = os.getenv("SAVEDATA_URL", "")

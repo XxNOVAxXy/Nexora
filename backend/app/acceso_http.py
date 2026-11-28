@@ -118,6 +118,7 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Configuración > Automatización ---
     ("PUT", "/api/automatico"): AUTOMATIZACION,
     ("PUT", "/api/automatico/envio"): AUTOMATIZACION,
+    ("PUT", "/api/automatico/intervalo"): AUTOMATIZACION,
     ("POST", "/api/automatico/revisar"): CORREOS + AUTOMATIZACION,
     # --- Cuentas IMAP ---
     ("GET", "/api/imap/cuentas"): IMAP,

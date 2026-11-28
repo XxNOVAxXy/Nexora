@@ -102,6 +102,8 @@ export type EstadoAutomatico = {
   proxima_revision: string | null
   en_curso: boolean
   intervalo_minutos: number
+  /** "inicial" (NEXORA_INTERVALO_MINUTOS o 20) mientras no se guarde uno desde la pantalla. */
+  intervalo_origen?: 'inicial' | 'guardado'
   ultimo_resultado: string | null
   ultimo_error: string | null
   gemini_configurado: boolean
@@ -135,6 +137,8 @@ export const automaticoApi = {
   // Consulta automática (cada minuto, la campana y el diagnóstico): no cuenta como actividad del usuario.
   estado: () => request<EstadoAutomatico>('/automatico/estado', automatica()),
   configurar: (activo: boolean) => request<EstadoAutomatico>('/automatico', { method: 'PUT', body: JSON.stringify({ activo }) }),
+  /** Cada cuánto corre el ciclo (de 1 minuto a 24 horas); aplica al siguiente ciclo sin reiniciar. */
+  configurarIntervalo: (valor: number, unidad: 'minutos' | 'horas') => request<EstadoAutomatico>('/automatico/intervalo', { method: 'PUT', body: JSON.stringify({ valor, unidad }) }),
   /** Interruptores del envío automático a SaveData. El backend responde 409 si falta SAVEDATA_URL. */
   configurarEnvio: (envioActivo: boolean, soloSiCuadra: boolean) =>
     request<EstadoAutomatico>('/automatico/envio', { method: 'PUT', body: JSON.stringify({ envio_activo: envioActivo, solo_si_cuadra: soloSiCuadra }) }),

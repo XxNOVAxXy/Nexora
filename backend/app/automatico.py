@@ -215,6 +215,63 @@ def intervalo_desde_entorno(valor: str | None) -> float:
     return minutos if minutos >= 1 else INTERVALO_PREDETERMINADO
 
 
+INTERVALO_MINIMO = 1
+INTERVALO_MAXIMO = 24 * 60
+
+
+class IntervaloInvalido(ValueError):
+    pass
+
+
+class ProgramacionAutomatico:
+    """Cada cuánto corre el ciclo automático (Configuración > Automatización), compartido por Gmail y las cuentas IMAP.
+
+    Se guarda en ``programacion.json``; ``NEXORA_INTERVALO_MINUTOS`` solo es el valor inicial mientras no se guarde.
+    Sin ``ruta`` (pruebas) vive en memoria. Se lee en cada vuelta del bucle: un cambio aplica sin reiniciar.
+    """
+
+    def __init__(self, ruta: Path | None, inicial: float = INTERVALO_PREDETERMINADO) -> None:
+        self.ruta = ruta
+        self.inicial = float(inicial)
+        self._memoria: float | None = None
+        self._lock = threading.Lock()
+
+    def leer(self) -> dict[str, Any]:
+        if self.ruta is None:
+            return {"intervalo_minutos": self._memoria or self.inicial, "origen": "guardado" if self._memoria else "inicial", "actualizado": None}
+        try:
+            datos = json.loads(self.ruta.read_text(encoding="utf-8"))
+            minutos = float(datos.get("intervalo_minutos"))
+            if INTERVALO_MINIMO <= minutos <= INTERVALO_MAXIMO:
+                return {"intervalo_minutos": minutos, "origen": "guardado", "actualizado": datos.get("actualizado")}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, AttributeError):
+            logger.warning("programacion.json danado: se usa el intervalo inicial")
+        return {"intervalo_minutos": self.inicial, "origen": "inicial", "actualizado": None}
+
+    def minutos(self) -> float:
+        return float(self.leer()["intervalo_minutos"])
+
+    def guardar(self, minutos: float, ahora: datetime | None = None) -> dict[str, Any]:
+        minutos = float(minutos)
+        if not (INTERVALO_MINIMO <= minutos <= INTERVALO_MAXIMO):
+            raise IntervaloInvalido("El intervalo debe estar entre 1 minuto y 24 horas.")
+        with self._lock:
+            if self.ruta is None:
+                self._memoria = minutos
+            else:
+                escribir_atomico(self.ruta, {"intervalo_minutos": minutos, "actualizado": _iso(ahora or datetime.now(timezone.utc))})
+        return self.leer()
+
+
+def minutos_de(valor: float, unidad: str) -> float:
+    """Valor y unidad de la pantalla ("minutos" u "horas") → minutos."""
+    if unidad not in {"minutos", "horas"}:
+        raise IntervaloInvalido("La unidad debe ser minutos u horas.")
+    return float(valor) * (60 if unidad == "horas" else 1)
+
+
 def _envio_publico(envio: Any) -> dict[str, Any] | None:
     if not isinstance(envio, dict):
         return None
@@ -369,8 +426,13 @@ class ExtractorAutomatico:
         envios: Any = None,
         tipos: AlmacenTipos | None = None,
         recepcion: ServicioRecepcion | None = None,
+        programacion: ProgramacionAutomatico | None = None,
     ) -> None:
         self.raiz = raiz
+        # Intervalo del ciclo (compartido entre extractores y editable desde la pantalla); sin él, el valor fijo dado.
+        self.programacion = programacion or ProgramacionAutomatico(None, intervalo_minutos)
+        # Inicio del último ciclo de este hilo: la próxima ejecución es este momento más el intervalo vigente.
+        self._ultimo_inicio: datetime | None = None
         # Originales en disco, diagnóstico, eventos y Bandeja de captura manual. Sin ella (pruebas antiguas), el
         # adjunto va directo a la extracción como antes.
         self.recepcion = recepcion
@@ -383,7 +445,6 @@ class ExtractorAutomatico:
         self.gmail = gmail
         self.gemini = gemini
         self.almacen = almacen
-        self.intervalo_minutos = intervalo_minutos
         self.reloj = reloj
         self._ciclo = threading.Lock()
         self._estado_lock = threading.Lock()
@@ -399,6 +460,17 @@ class ExtractorAutomatico:
         self._cuenta_conocida: str | None = None
         # Distingue esta instancia de una anterior en el mismo proceso (equivale a un reinicio).
         self._instancia = uuid.uuid4().hex[:12]
+
+    @property
+    def intervalo_minutos(self) -> float:
+        return self.programacion.minutos()
+
+    def reprogramar(self) -> None:
+        """El intervalo cambió: recalcula la próxima ejecución sin correr un ciclo extra (el bucle vuelve a esperar)."""
+        if self._ultimo_inicio is not None:
+            self._proxima = self._ultimo_inicio + timedelta(minutes=self.intervalo_minutos)
+        if self.corriendo():
+            self._despertar.set()
 
     # --- Estado persistente -------------------------------------------------------------------
 
@@ -520,6 +592,8 @@ class ExtractorAutomatico:
             "avisos": avisos,
             "avisos_sin_leer": sum(1 for aviso in avisos if not aviso.get("leido")),
             "intervalo_minutos": self.intervalo_minutos,
+            # "inicial" (NEXORA_INTERVALO_MINUTOS o 20) mientras no se guarde uno desde la pantalla.
+            "intervalo_origen": self.programacion.leer()["origen"],
             "ultimo_resultado": estado["ultimo_resultado"],
             "ultimo_error": estado["ultimo_error"],
             "gemini_configurado": gemini_listo,
@@ -1773,11 +1847,21 @@ class ExtractorAutomatico:
             logger.exception("Extraccion automatica: error inesperado en el ciclo")
 
     def _bucle(self) -> None:
-        segundos = self.intervalo_minutos * 60
         while not self._parar.is_set():
+            self._ultimo_inicio = self.reloj()
             self._ejecutar_seguro()
-            if self._parar.is_set():
-                break
-            self._proxima = self.reloj() + timedelta(seconds=segundos)
-            self._despertar.wait(timeout=segundos)
-            self._despertar.clear()
+            # Espera hasta "inicio del último ciclo + intervalo". El intervalo se lee en cada vuelta: si cambia desde la
+            # pantalla (reprogramar), se recalcula la espera sin correr un ciclo extra. "Revisar ahora" sí lo adelanta.
+            while not self._parar.is_set():
+                self._proxima = self._ultimo_inicio + timedelta(minutes=self.intervalo_minutos)
+                restantes = (self._proxima - self.reloj()).total_seconds()
+                if restantes <= 0:
+                    break
+                despertado = self._despertar.wait(timeout=restantes)
+                self._despertar.clear()
+                if not despertado:
+                    break  # se cumplió la espera
+                with self._estado_lock:
+                    manual = self._manual
+                if manual:
+                    break
