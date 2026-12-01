@@ -28,6 +28,8 @@ from backend.app.conectores import (
     interpretar,
     probar,
 )
+from backend.app.db import crear_motor, fabrica_sesiones
+from backend.app.repos.conectores import ConectoresDb, ConectoresJson
 from backend.app.seguridad import Cifrador
 
 LLAVE = Fernet.generate_key().decode()
@@ -78,7 +80,7 @@ class BaseConectores(unittest.TestCase):
         self.ruta = Path(self.temporal.name) / "conectores.json"
         self.url_env = "http://127.0.0.1:9/savedata"
         self.llave = LLAVE
-        self.almacen = AlmacenConectores(self.ruta, lambda: Cifrador(self.llave), lambda: self.url_env)
+        self.almacen = AlmacenConectores(ConectoresJson(self.ruta), lambda: Cifrador(self.llave), lambda: self.url_env)
         self.servidor = Servidor()
 
     def tearDown(self) -> None:
@@ -107,7 +109,7 @@ class AlmacenTest(BaseConectores):
     def test_savedata_eliminado_no_vuelve(self) -> None:
         self.almacen.cambiar_activo(CONECTOR_SAVEDATA_ID, False)
         self.almacen.eliminar(CONECTOR_SAVEDATA_ID)
-        self.assertEqual(AlmacenConectores(self.ruta, lambda: Cifrador(self.llave)).listar(), [])
+        self.assertEqual(AlmacenConectores(ConectoresJson(self.ruta), lambda: Cifrador(self.llave)).listar(), [])
 
     def test_header_sensible_cifrado_y_oculto(self) -> None:
         creado = self.almacen.guardar(ConectorRequest(nombre="Mi API", url=self.servidor.url, headers=[
@@ -274,6 +276,83 @@ class ApiTest(BaseConectores):
         datos = self._probar(conector={"nombre": "API", "url": "http://127.0.0.1:9/nada"}).json()
         self.assertEqual(datos["resultado"], "error")
         self.assertIn("No se pudo conectar con API", datos["mensaje"])
+
+
+class BaseDeDatosTest(unittest.TestCase):
+    """Modo db (SQLite en memoria con la migración aplicada): lo mismo que en JSON, y la importación de conectores.json."""
+
+    def setUp(self) -> None:
+        from alembic import command
+        from alembic.config import Config
+
+        self.temporal = tempfile.TemporaryDirectory()
+        self.json = Path(self.temporal.name) / "conectores.json"
+        self.motor = crear_motor("sqlite://")
+        with self.motor.begin() as conexion:
+            config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+            config.attributes["connection"] = conexion
+            command.upgrade(config, "head")
+        self.repo = ConectoresDb(fabrica_sesiones(self.motor), self.json)
+        self.almacen = AlmacenConectores(self.repo, lambda: Cifrador(LLAVE), lambda: "http://127.0.0.1:9/env")
+
+    def tearDown(self) -> None:
+        self.motor.dispose()
+        self.temporal.cleanup()
+
+    def test_la_migracion_crea_savedata(self) -> None:
+        lista = self.almacen.listar()
+        self.assertEqual([(c["id"], c["nombre"], c["metodo"], c["envolver"], c["campo_envoltura"], c["validar_code"], c["usa_savedata_url"], c["predeterminado"]) for c in lista],
+                         [(CONECTOR_SAVEDATA_ID, "SaveData", "POST", True, "data", True, True, True)])
+        self.assertEqual(lista[0]["url_efectiva"], "http://127.0.0.1:9/env")
+        self.assertEqual(lista[0]["headers"], [])
+        self.assertNotIn("_fila", lista[0])
+
+    def test_crud_y_header_cifrado_en_la_tabla(self) -> None:
+        creado = self.almacen.guardar(ConectorRequest(nombre="ERP", url="https://erp/api", metodo="PUT", formato="xml",
+                                                      headers=[{"clave": "Authorization", "valor": "Bearer secreto", "sensible": True}]))
+        with self.motor.connect() as conexion:
+            import sqlalchemy as sa
+
+            crudo = conexion.execute(sa.text("SELECT headers, metodo, formato FROM nexora_conectores WHERE clave = :c"), {"c": creado["id"]}).one()
+        self.assertNotIn("Bearer secreto", str(crudo[0]))
+        self.assertEqual((crudo[1], crudo[2]), ("PUT", "xml"))
+        editado = self.almacen.guardar(ConectorRequest(nombre="ERP", url="https://erp/v2", headers=[{"clave": "Authorization", "valor": "", "sensible": True}]), creado["id"])
+        self.assertEqual(editado["url"], "https://erp/v2")
+        self.assertEqual(self.almacen.headers_descifrados(self.almacen.obtener(creado["id"]))[0]["valor"], "Bearer secreto")
+        with self.assertRaises(ConectorInvalido):
+            self.almacen.guardar(ConectorRequest(nombre="erp", url="https://otro"))
+        self.almacen.cambiar_activo(creado["id"], False)
+        self.almacen.eliminar(creado["id"])
+        self.assertEqual([c["nombre"] for c in self.almacen.listar()], ["SaveData"])
+
+    def test_importa_conectores_json_una_sola_vez(self) -> None:
+        cifrado = Cifrador(LLAVE).cifrar("Bearer viejo")
+        self.json.write_text(json.dumps({"schema": 1, "sembrado": True, "conectores": [
+            {"id": CONECTOR_SAVEDATA_ID, "nombre": "SaveData", "url": "https://savedata.propia/api", "usa_savedata_url": False, "metodo": "POST", "headers": [],
+             "formato": "json", "envolver": True, "campo_envoltura": "data", "validar_code": True, "activo": True, "predeterminado": True},
+            {"id": "conector-abc", "nombre": "Portal", "url": "https://portal/api", "metodo": "GET", "headers": [{"clave": "Token", "sensible": True, "valor_cifrado": cifrado}],
+             "formato": "json", "envolver": False, "campo_envoltura": "data", "validar_code": False, "activo": False, "predeterminado": False}]}), encoding="utf-8")
+        lista = self.almacen.listar()
+        self.assertEqual([c["id"] for c in lista], [CONECTOR_SAVEDATA_ID, "conector-abc"])
+        self.assertEqual(lista[0]["url_efectiva"], "https://savedata.propia/api")
+        self.assertFalse(lista[1]["activo"])
+        self.assertEqual(self.almacen.headers_descifrados(self.almacen.obtener("conector-abc"))[0]["valor"], "Bearer viejo")
+        self.assertFalse(self.json.exists())
+        self.assertTrue(self.json.with_name("conectores.json.importado").exists())
+        # Otro arranque no duplica nada.
+        otro = AlmacenConectores(ConectoresDb(fabrica_sesiones(self.motor), self.json), lambda: Cifrador(LLAVE))
+        self.assertEqual(len(otro.listar()), 2)
+
+    def test_sin_la_tabla_avisa_que_falta_la_migracion(self) -> None:
+        motor = crear_motor("sqlite://")
+        try:
+            almacen = AlmacenConectores(ConectoresDb(fabrica_sesiones(motor)), lambda: Cifrador(LLAVE))
+            with self.assertRaises(ConectorInvalido) as error:
+                almacen.listar()
+            self.assertEqual(error.exception.code, "falta_migracion")
+            self.assertIn("0008", str(error.exception))
+        finally:
+            motor.dispose()
 
 
 if __name__ == "__main__":

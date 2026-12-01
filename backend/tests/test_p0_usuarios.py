@@ -383,7 +383,7 @@ def test_migracion_0007_normaliza_resuelve_repetidos_y_marca_superadmin() -> Non
                      (4, "otro", "op@empresa.test", "admin", True), (5, "vacio", "  ", "operador", True)):
             conexion.execute(sa.text(f"INSERT INTO {usuarios} (id, usuario, nombre, correo, rol, activo, hash_contrasena) VALUES (:id, :u, 'N', :c, :r, :a, 'x')"),
                              dict(zip(("id", "u", "c", "r", "a"), fila)))
-        command.upgrade(_config_alembic(conexion), "head")
+        command.upgrade(_config_alembic(conexion), "0007_usuarios_correo")
     with motor.connect() as conexion:
         assert conexion.execute(sa.text(f"SELECT version_num FROM {TABLA_VERSIONES}")).scalar() == "0007_usuarios_correo"
         filas = {f.usuario: (f.correo, bool(f.superadmin), f.eliminado_en) for f in conexion.execute(sa.text(f"SELECT usuario, correo, superadmin, eliminado_en FROM {usuarios}"))}

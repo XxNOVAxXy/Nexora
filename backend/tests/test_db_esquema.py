@@ -25,7 +25,7 @@ from scripts import generar_sql_bd
 
 RAIZ = Path(__file__).resolve().parents[2]
 ESQUEMA = RAIZ / "docs" / "db" / "instalacion_completa.sql"
-HEAD = "0007_usuarios_correo"
+HEAD = "0008_conectores"
 # Las tablas que creó el script a mano (baseline): ningún downgrade las borra. ``sesiones`` (0003) sí se quita al bajar de la 0003.
 TABLAS_BASELINE = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
 VERSION = f"SELECT version_num FROM {TABLA_VERSIONES}"
@@ -101,7 +101,7 @@ class InstalacionCompleta(unittest.TestCase):
         self.assertEqual(pendientes, [], "corre: python scripts/generar_sql_bd.py")
         nombres = sorted(ruta.name for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"))
         self.assertEqual(nombres, ["0001_baseline.sql", "0002_recepcion_origen_detalle.sql", "0003_login.sql", "0004_prefijo_tablas.sql", "0005_usuario_pestanas.sql",
-                                   "0006_indices_mysql56.sql", "0007_usuarios_correo.sql"])
+                                   "0006_indices_mysql56.sql", "0007_usuarios_correo.sql", "0008_conectores.sql"])
         for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"):
             texto = ruta.read_text(encoding="utf-8")
             with self.subTest(script=ruta.name):

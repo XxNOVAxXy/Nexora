@@ -17,8 +17,9 @@ El conector **SaveData** se crea solo la primera vez, con la configuración de s
 ``validar_code`` y la URL de ``SAVEDATA_URL`` (``usa_savedata_url``: se lee del entorno en cada envío, así cambiar el
 .env sigue funcionando). Si se le escribe una URL, esa manda.
 
-Se guarda en ``<datos>/conectores.json`` (configuración, igual que los tipos de documento), en los dos modos de
-almacenamiento; no cambia la estructura de la base de datos.
+Dónde se guardan (``repos/conectores.py``): con ``NEXORA_ALMACEN=db`` en la tabla ``<prefijo>conectores`` (migración
+0008, que crea SaveData); en modo json (pruebas) en ``<datos>/conectores.json``, que crea SaveData la primera vez. Al
+pasar a la base, lo que hubiera en ``conectores.json`` se importa a la tabla una sola vez.
 """
 
 from __future__ import annotations
@@ -38,9 +39,10 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 from xml.sax.saxutils import escape
 
+from .repos.conectores import FaltaMigracion, conector_savedata  # noqa: F401  (conector_savedata: el SaveData de siempre)
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .extracciones import escribir_atomico
 
 logger = logging.getLogger("nexora.conectores")
 
@@ -373,46 +375,21 @@ ClienteConector = Callable[..., RespuestaConector]
 
 # --- Almacén --------------------------------------------------------------------------------------
 
-def conector_savedata(ahora: str | None = None) -> dict[str, Any]:
-    momento = ahora or _ahora()
-    return {"id": CONECTOR_SAVEDATA_ID, "nombre": "SaveData", "url": "", "usa_savedata_url": True, "metodo": "POST", "headers": [],
-            "formato": "json", "envolver": True, "campo_envoltura": "data", "validar_code": True, "activo": True,
-            "predeterminado": True, "creado": momento, "actualizado": momento}
-
-
 class AlmacenConectores:
-    """``<datos>/conectores.json``. El cifrador se pide solo cuando hay un header sensible que guardar o usar."""
+    """Reglas de los conectores sobre un repositorio (``ConectoresJson`` o ``ConectoresDb``). El cifrador se pide solo
+    cuando hay un header sensible que guardar o usar."""
 
-    def __init__(self, ruta: Path, cifrador: Callable[[], Any], savedata_url: Callable[[], str] = lambda: "") -> None:
-        self.ruta = ruta
+    def __init__(self, repo: Any, cifrador: Callable[[], Any], savedata_url: Callable[[], str] = lambda: "") -> None:
+        self.repo = repo
         self.cifrador = cifrador
         self.savedata_url = savedata_url
         self._lock = threading.RLock()
 
-    # Lectura y escritura ------------------------------------------------------------------------
-
-    def _leer(self) -> dict[str, Any]:
-        datos: Any = None
-        if self.ruta.exists():
-            try:
-                datos = json.loads(self.ruta.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as error:
-                logger.warning("conectores.json danado (%s): se usa solo SaveData", error)
-        if not isinstance(datos, dict) or not isinstance(datos.get("conectores"), list):
-            datos = {"schema": 1, "conectores": [], "sembrado": False}
-        if not datos.get("sembrado"):
-            # Migración: la configuración de siempre como conector «SaveData» (una sola vez: si lo eliminan, no vuelve).
-            if not any(item.get("id") == CONECTOR_SAVEDATA_ID for item in datos["conectores"]):
-                datos["conectores"].insert(0, conector_savedata())
-            datos["sembrado"] = True
-            try:
-                escribir_atomico(self.ruta, datos)
-            except OSError as error:
-                logger.warning("No se pudo guardar conectores.json: %s", error)
-        return datos
-
-    def _escribir(self, datos: dict[str, Any]) -> None:
-        escribir_atomico(self.ruta, datos)
+    def _todos(self) -> list[dict[str, Any]]:
+        try:
+            return self.repo.todos()
+        except FaltaMigracion as error:
+            raise ConectorInvalido(str(error), 503, "falta_migracion") from error
 
     # Vista pública ------------------------------------------------------------------------------
 
@@ -425,19 +402,19 @@ class AlmacenConectores:
                     "tiene_valor": bool(header.get("valor_cifrado") if header.get("sensible") else header.get("valor"))}
                    for header in conector.get("headers") or []]
         url = self.url_efectiva(conector)
-        return {**{clave: valor for clave, valor in conector.items() if clave != "headers"}, "headers": headers,
+        return {**{clave: valor for clave, valor in conector.items() if clave != "headers" and not clave.startswith("_")}, "headers": headers,
                 "url_efectiva": url or None, "configurado": bool(url)}
 
     def listar(self) -> list[dict[str, Any]]:
         with self._lock:
-            return [self.publico(item) for item in self._leer()["conectores"]]
+            return [self.publico(item) for item in self._todos()]
 
     def obtener(self, conector_id: str | None) -> dict[str, Any] | None:
         """El conector guardado (con headers cifrados), o None."""
         if not conector_id:
             return None
         with self._lock:
-            return next((dict(item) for item in self._leer()["conectores"] if item.get("id") == conector_id), None)
+            return next((dict(item) for item in self._todos() if item.get("id") == conector_id), None)
 
     # Guardar ------------------------------------------------------------------------------------
 
@@ -463,8 +440,7 @@ class AlmacenConectores:
 
     def guardar(self, solicitud: ConectorRequest, conector_id: str | None = None) -> dict[str, Any]:
         with self._lock:
-            datos = self._leer()
-            conectores = datos["conectores"]
+            conectores = self._todos()
             actual = next((item for item in conectores if item.get("id") == conector_id), None) if conector_id else None
             if conector_id and actual is None:
                 raise ConectorInvalido("El conector ya no existe.", 404, "conector_no_existe")
@@ -484,28 +460,23 @@ class AlmacenConectores:
             }
             if actual is None:
                 actual = {"id": f"conector-{uuid.uuid4().hex[:10]}", "creado": ahora, "predeterminado": False, **valores}
-                conectores.append(actual)
             else:
                 actual.update(valores)
-            self._escribir(datos)
-            return self.publico(actual)
+            return self.publico(self.repo.guardar(actual))
 
     def cambiar_activo(self, conector_id: str, activo: bool) -> dict[str, Any]:
         with self._lock:
-            datos = self._leer()
-            actual = next((item for item in datos["conectores"] if item.get("id") == conector_id), None)
+            actual = next((item for item in self._todos() if item.get("id") == conector_id), None)
             if actual is None:
                 raise ConectorInvalido("El conector ya no existe.", 404, "conector_no_existe")
             actual["activo"] = activo
             actual["actualizado"] = _ahora()
-            self._escribir(datos)
-            return self.publico(actual)
+            return self.publico(self.repo.guardar(actual))
 
     def eliminar(self, conector_id: str, en_uso: Callable[[str], list[str]] = lambda _id: []) -> None:
         """Solo un conector inactivo y que ningún tipo de documento use."""
         with self._lock:
-            datos = self._leer()
-            actual = next((item for item in datos["conectores"] if item.get("id") == conector_id), None)
+            actual = next((item for item in self._todos() if item.get("id") == conector_id), None)
             if actual is None:
                 raise ConectorInvalido("El conector ya no existe.", 404, "conector_no_existe")
             if actual.get("activo", True):
@@ -513,8 +484,7 @@ class AlmacenConectores:
             usan = en_uso(conector_id)
             if usan:
                 raise ConectorInvalido(f"No se puede eliminar: lo usan {', '.join(usan)}. Cámbiales el conector primero.")
-            datos["conectores"] = [item for item in datos["conectores"] if item is not actual]
-            self._escribir(datos)
+            self.repo.borrar(conector_id)
 
     # Uso ----------------------------------------------------------------------------------------
 

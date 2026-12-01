@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0007_usuarios_correo
+-- Versión de la estructura: 0008_conectores
 --
--- Crea las 7 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 8 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -157,9 +157,33 @@ CREATE TABLE `nexora_usuario_pestanas` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: pestañas que ve cada operador (permisos por pestaña)';
 CREATE INDEX `nexora_ix_usuario_pestanas_usuario` ON `nexora_usuario_pestanas` (`usuario_id`);
 
--- 8. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
+-- 8. CONECTORES (a dónde se mandan los datos de los documentos) ------------------------------------------------------
+CREATE TABLE `nexora_conectores` (
+  `id`               BIGINT        NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `clave`            VARCHAR(40)   NOT NULL COMMENT 'Id del conector en la API y en los tipos de documento (conector-savedata, conector-…)',
+  `nombre`           VARCHAR(80)   NOT NULL COMMENT 'Nombre que se muestra (único, sin distinguir mayúsculas)',
+  `url`              VARCHAR(2000) NULL COMMENT 'URL del servicio; NULL con usa_savedata_url = toma SAVEDATA_URL del backend',
+  `usa_savedata_url` BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'Solo SaveData: sin URL propia usa SAVEDATA_URL (se lee en cada envío)',
+  `metodo`           VARCHAR(6)    NOT NULL DEFAULT 'POST' COMMENT 'Método HTTP: POST, GET o PUT',
+  `headers`          LONGTEXT      NULL COMMENT 'JSON (texto): headers [{clave, sensible, valor | valor_cifrado}]; los sensibles cifrados con NEXORA_LLAVE_CIFRADO',
+  `formato`          VARCHAR(4)    NOT NULL DEFAULT 'json' COMMENT 'Formato del cuerpo: json o xml',
+  `envolver`         BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'Enviar el cuerpo serializado como texto dentro de un campo (así funciona SaveData)',
+  `campo_envoltura`  VARCHAR(60)   NOT NULL DEFAULT 'data' COMMENT 'Nombre del campo que lleva el cuerpo como texto',
+  `validar_code`     BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'La respuesta JSON trae code: 200 éxito, 404 el registro ya no existe',
+  `activo`           BOOLEAN       NOT NULL DEFAULT TRUE COMMENT 'Si se le envía (1) o está desactivado (0)',
+  `predeterminado`   BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'El conector SaveData que crea la migración (configuración de siempre)',
+  `creado`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
+  `actualizado`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
+  CONSTRAINT `nexora_uq_conectores_clave`  UNIQUE (`clave`),
+  CONSTRAINT `nexora_uq_conectores_nombre` UNIQUE (`nombre`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: conectores, servicios que reciben los datos de los documentos (SaveData y otros)';
+-- El conector SaveData de siempre: POST, JSON dentro de "data", valida el code y toma la URL de SAVEDATA_URL.
+INSERT INTO `nexora_conectores` (`clave`, `nombre`, `url`, `usa_savedata_url`, `metodo`, `headers`, `formato`, `envolver`, `campo_envoltura`, `validar_code`, `activo`, `predeterminado`)
+VALUES ('conector-savedata', 'SaveData', NULL, TRUE, 'POST', '[]', 'json', TRUE, 'data', TRUE, TRUE, TRUE);
+
+-- 9. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0007_usuarios_correo');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0008_conectores');

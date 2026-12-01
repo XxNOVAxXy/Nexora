@@ -29,7 +29,7 @@ class Settings:
     gemini_settings_path: Path = DATOS_DIR / "gemini_settings.json"
     extracciones_path: Path = DATOS_DIR / "extracciones"
     savedata_settings_path: Path = DATOS_DIR / "savedata_settings.json"
-    # Conectores (a dónde se mandan los datos: SaveData y otros servicios). Headers sensibles cifrados.
+    # Conectores en modo json (pruebas). En modo db van en la tabla conectores y este archivo, si existe, se importa una vez.
     conectores_path: Path = DATOS_DIR / "conectores.json"
     configuracion_path: Path = DATOS_DIR / "configuracion"
     clasificaciones_path: Path = DATOS_DIR / "clasificaciones"

@@ -12,7 +12,8 @@ CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime
 Estos modelos no crean ni cambian tablas: la estructura la llevan las migraciones de Alembic (``backend/migraciones``)
 y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, ``eventos.origen`` y
 ``eventos.detalle``; la ``0003`` agrega el login (bloqueo y doble factor en ``usuarios`` y la tabla ``sesiones``);
-la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña).
+la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña); la ``0008``
+agrega ``conectores`` (a dónde se mandan los datos).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -48,7 +49,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -219,3 +220,32 @@ class UsuarioPestana(Base):
     pestana: Mapped[str] = mapped_column(String(40), nullable=False,
                                          comment="Id de la pestaña del catálogo (src/compartido/pestanas.json): correos, extraccion, captura, envios, config.*, imap")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se asignó (UTC)")
+
+
+class Conector(Base):
+    """Alembic 0008: conectores (Configuración → Conectores), a dónde se mandan los datos de los documentos. La
+    migración crea el conector «SaveData» de siempre. Los headers sensibles van cifrados con NEXORA_LLAVE_CIFRADO."""
+
+    __tablename__ = tabla("conectores")
+    __table_args__ = (
+        UniqueConstraint("clave", name=nombre("uq_conectores_clave")),
+        UniqueConstraint("nombre", name=nombre("uq_conectores_nombre")),
+        {"comment": "Nexora: conectores, servicios que reciben los datos de los documentos (SaveData y otros)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    clave: Mapped[str] = mapped_column(String(40), nullable=False, comment="Id del conector en la API y en los tipos de documento (conector-savedata, conector-…)")
+    nombre: Mapped[str] = mapped_column(String(80), nullable=False, comment="Nombre que se muestra (único, sin distinguir mayúsculas)")
+    url: Mapped[str | None] = mapped_column(String(2000), nullable=True, comment="URL del servicio; NULL con usa_savedata_url = toma SAVEDATA_URL del backend")
+    usa_savedata_url: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="Solo SaveData: sin URL propia usa SAVEDATA_URL (se lee en cada envío)")
+    metodo: Mapped[str] = mapped_column(String(6), nullable=False, server_default=text("'POST'"), comment="Método HTTP: POST, GET o PUT")
+    headers: Mapped[Any] = mapped_column(JSONNexora(), nullable=True,
+                                         comment="JSON (texto): headers [{clave, sensible, valor | valor_cifrado}]; los sensibles cifrados con NEXORA_LLAVE_CIFRADO")
+    formato: Mapped[str] = mapped_column(String(4), nullable=False, server_default=text("'json'"), comment="Formato del cuerpo: json o xml")
+    envolver: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="Enviar el cuerpo serializado como texto dentro de un campo (así funciona SaveData)")
+    campo_envoltura: Mapped[str] = mapped_column(String(60), nullable=False, server_default=text("'data'"), comment="Nombre del campo que lleva el cuerpo como texto")
+    validar_code: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="La respuesta JSON trae code: 200 éxito, 404 el registro ya no existe")
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true(), comment="Si se le envía (1) o está desactivado (0)")
+    predeterminado: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="El conector SaveData que crea la migración (configuración de siempre)")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Fecha de alta (UTC)")
+    actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now(), comment="Último cambio del renglón (UTC)")

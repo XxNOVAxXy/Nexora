@@ -90,8 +90,6 @@ app.add_middleware(
 gemini = GeminiSettings()
 almacen = AlmacenExtracciones(settings.extracciones_path)
 savedata_config = SaveDataConfig(settings.savedata_settings_path)
-# Conectores: el «SaveData» de siempre se crea solo (URL de SAVEDATA_URL, leída en cada uso).
-conectores = AlmacenConectores(settings.conectores_path, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 configuracion = ConfiguracionCuenta(settings.configuracion_path)
 clasificaciones = AlmacenClasificaciones(settings.clasificaciones_path)
 # Configuración de campos por cuenta; mientras no se guarde, se deduce de las extracciones guardadas.
@@ -126,7 +124,9 @@ def campos_del_documento(email: str, documento: dict[str, Any]) -> list[dict[str
 # NEXORA_ALMACEN=json|db (por defecto json): documentos, eventos y envíos en archivos o en la base de datos.
 repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_path=settings.documentos_path, eventos_path=settings.eventos_path,
                                   database_url=settings.database_url, llave_cifrado=settings.llave_cifrado,
-                                  imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path)
+                                  imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
+# Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
+conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # La cuenta de correo de Nexora: una sola, por IMAP (también Gmail). Sin cuenta configurada, todo responde "sin cuenta".
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
