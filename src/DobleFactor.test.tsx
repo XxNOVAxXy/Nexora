@@ -102,11 +102,13 @@ describe('administración del doble factor', () => {
   })
 
   it('Usuarios: el admin quita el doble factor de quien perdió el teléfono', async () => {
-    api.usuarios.mockResolvedValue({ usuarios: [{ ...ana, doble_factor: true }] })
-    api.cuentas.mockResolvedValue({ cuentas: [] })
+    api.usuarios.mockResolvedValue({ usuarios: [{ ...ana, doble_factor: true }], total: 1, pagina: 1, por_pagina: 10 })
+    api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
     api.quitarDobleFactorDe.mockResolvedValue({ usuario: ana })
     render(<MemoryRouter><ProveedorAccesoFijo estado={{ ...dentro, usuario: { ...ana, id: '1', usuario: 'admin', rol: 'admin' } }}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Quitar doble factor' }))
+    // Está en el modal de edición (en la fila solo van las acciones según el estatus).
+    fireEvent.click(await screen.findByRole('button', { name: /^Editar / }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Quitar doble factor' }))
     await waitFor(() => expect(api.quitarDobleFactorDe).toHaveBeenCalledWith('2'))
   })
 })

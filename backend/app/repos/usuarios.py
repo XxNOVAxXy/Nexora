@@ -53,6 +53,7 @@ class RepoUsuarios(Protocol):
     def obtener(self, usuario_id: str) -> dict[str, Any] | None: ...
     def por_usuario(self, usuario: str) -> dict[str, Any] | None: ...
     def por_correo(self, correo: str) -> dict[str, Any] | None: ...
+    def buscar(self, texto: str, desplazamiento: int, limite: int) -> tuple[list[dict[str, Any]], int]: ...
     def crear(self, datos: dict[str, Any]) -> dict[str, Any]: ...
     def actualizar(self, usuario_id: str, cambios: dict[str, Any]) -> dict[str, Any] | None: ...
 
@@ -112,6 +113,15 @@ class UsuariosJson(_ArchivoJson):
         if not buscado:
             return None
         return next((item for item in self.listar() if clave_correo(item.get("correo")) == buscado and not item.get("eliminado_en")), None)
+
+    def buscar(self, texto: str, desplazamiento: int, limite: int) -> tuple[list[dict[str, Any]], int]:
+        """Una página del tablero (sin eliminados, por id) y el total. ``texto`` se busca en el correo y el nombre."""
+        buscado = (texto or "").strip().lower()
+        vigentes = [u for u in self.listar() if not u.get("eliminado_en")]
+        if buscado:
+            vigentes = [u for u in vigentes if buscado in str(u.get("correo") or "").lower() or buscado in str(u.get("nombre") or "").lower()]
+        vigentes.sort(key=lambda u: (int(u["id"]) if str(u.get("id")).isdigit() else 2**62, str(u.get("id"))))
+        return vigentes[desplazamiento:desplazamiento + limite], len(vigentes)
 
     @staticmethod
     def _correo_ocupado(usuarios: list[dict[str, Any]], correo: Any, excepto: dict[str, Any] | None = None) -> bool:

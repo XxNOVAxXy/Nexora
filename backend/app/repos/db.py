@@ -27,7 +27,7 @@ import threading
 from datetime import datetime
 from typing import Any, Callable
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -442,6 +442,19 @@ class UsuariosDb:
         with self.sesiones.begin() as sesion:
             fila = sesion.scalars(select(Usuario).where(Usuario.correo == buscado, Usuario.eliminado_en.is_(None), Usuario.usuario != USUARIO_SISTEMA)).first()
             return _usuario_desde_fila(fila) if fila else None
+
+    def buscar(self, texto: str, desplazamiento: int, limite: int) -> tuple[list[dict[str, Any]], int]:
+        """Una página del tablero en SQL (LIMIT/OFFSET): sin ``sistema`` ni eliminados, por id, y el total.
+        ``texto`` se busca con LIKE en el correo y el nombre (sin distinguir mayúsculas; % y _ se toman literales)."""
+        condiciones = [Usuario.usuario != USUARIO_SISTEMA, Usuario.eliminado_en.is_(None)]
+        buscado = (texto or "").strip()
+        if buscado:
+            patron = "%" + buscado.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            condiciones.append(or_(Usuario.correo.ilike(patron, escape="\\"), Usuario.nombre.ilike(patron, escape="\\")))
+        with self.sesiones.begin() as sesion:
+            total = sesion.scalar(select(func.count()).select_from(Usuario).where(*condiciones)) or 0
+            filas = sesion.scalars(select(Usuario).where(*condiciones).order_by(Usuario.id).offset(desplazamiento).limit(limite))
+            return [_usuario_desde_fila(fila) for fila in filas], int(total)
 
     @staticmethod
     def _correo_ocupado(sesion: Session, correo: Any, excepto: int | None = None) -> bool:

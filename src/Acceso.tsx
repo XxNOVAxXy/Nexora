@@ -256,8 +256,9 @@ export function UsuarioEnSesion({ onClose }: { onClose?: () => void }) {
   const { estado, salir } = useAcceso()
   if (!estado.habilitado || !estado.usuario) return null
   const { nombre } = estado.usuario
-  return <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-2">
-    <Link to="/perfil" onClick={onClose} title="Mi perfil" className="min-w-0 flex-1 rounded-md hover:bg-white/[.05]"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="text-[10px] text-slate-500">{etiquetaRol(estado.usuario)} · Mi perfil</div></Link>
+  // Nombre y rol (al tocarlos se abre Mi perfil) y «Cerrar sesión»; nada más.
+  return <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-2">
+    <Link to="/perfil" onClick={onClose} title="Mi perfil" className="min-w-0 flex-1 rounded-md hover:bg-white/[.05]"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="truncate text-[10px] text-slate-500">{etiquetaRol(estado.usuario)}</div></Link>
     <button type="button" onClick={() => { onClose?.(); void salir() }} className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white"><LogOut size={14} />Cerrar sesión</button>
   </div>
 }

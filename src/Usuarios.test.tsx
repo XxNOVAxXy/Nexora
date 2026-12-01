@@ -67,6 +67,19 @@ describe('Menú y pantallas según el rol', () => {
     }
   })
 
+  it('barra lateral: sin «Nexora / Espacio de trabajo»; abajo solo nombre, rol y «Cerrar sesión»', async () => {
+    api.usuarios.mockResolvedValue({ usuarios: [], total: 0, pagina: 1, por_pagina: 10 })
+    api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
+    pintarApp('admin', '/usuarios')
+    const menu = await screen.findByRole('navigation')
+    const barra = menu.closest('aside') as HTMLElement
+    expect(within(barra).queryByText('Espacio de trabajo')).toBeNull()
+    expect(within(barra).queryByText('Cuenta conectada')).toBeNull()
+    const pie = within(barra).getByRole('button', { name: /Cerrar sesión/ }).parentElement as HTMLElement
+    expect(within(pie).getByRole('link', { name: /Admin/ }).textContent).toBe('AdminAdministrador (SuperAdmin)')
+    expect(pie.parentElement?.textContent).toBe('AdminAdministrador (SuperAdmin)Cerrar sesión')
+  })
+
   it('el administrador sí ve las tres', async () => {
     api.usuarios.mockResolvedValue({ usuarios: [] })
     api.cuentas.mockResolvedValue({ cuentas: [] })
@@ -83,32 +96,51 @@ describe('Usuarios (P-0)', () => {
   const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', correo: 'ana@empresa.com', rol: 'operador', pestanas: ['correos', 'extraccion'] })
   const jefa = usuario({ id: '3', usuario: 'jefa', nombre: 'Jefa', correo: 'jefa@empresa.com', rol: 'admin' })
   const pedro = usuario({ id: '4', usuario: 'pedro', nombre: 'Pedro', correo: null, rol: 'operador', activo: false })
+  const paginaDe = (usuarios: UsuarioAcceso[], total = usuarios.length, pagina = 1) => ({ usuarios, total, pagina, por_pagina: 10 })
   const pintar = (estado = estadoDe('admin')) => render(<MemoryRouter><ProveedorAccesoFijo estado={estado}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
   const fila = (nombre: string) => screen.findByRole('row', { name: `Usuario ${nombre}` })
   const dialogo = () => screen.getByRole('dialog', { name: /usuario/ })
+  const acciones = (renglon: HTMLElement) => within(renglon).getAllByRole('button').map((boton) => boton.textContent)
 
   beforeEach(() => {
-    api.usuarios.mockResolvedValue({ usuarios: [dueno, ana, jefa, pedro] })
-    api.cuentas.mockResolvedValue({ cuentas })
+    api.usuarios.mockResolvedValue(paginaDe([dueno, ana, jefa, pedro]))
+    api.cuentas.mockResolvedValue({ cuentas, usuarios: [dueno, ana, jefa, pedro].map((u) => ({ id: String(u.id), nombre: u.nombre, correo: u.correo, usuario: u.usuario })) })
   })
 
-  it('tablero: Correo, Nombre, Rol, Estatus y Acciones; SuperAdmin, falta de correo y búsqueda', async () => {
+  it('tablero: Correo, Nombre, Rol, Estatus y Acciones; SuperAdmin y falta de correo', async () => {
     pintar()
     const tabla = await screen.findByRole('table')
+    expect(api.usuarios).toHaveBeenCalledWith({ pagina: 1, por_pagina: 10, buscar: '' })
     expect(within(tabla).getAllByRole('columnheader').map((c) => c.textContent)).toEqual(['Correo', 'Nombre', 'Rol', 'Estatus', 'Acciones'])
     expect((await fila('dueno@empresa.com')).textContent).toContain('Administrador (SuperAdmin)')
-    expect((await fila('jefa@empresa.com')).textContent).toContain('Administrador')
     const sinCorreo = await fila('pedro')
     expect(sinCorreo.textContent).toContain('Falta correo')
     expect(sinCorreo.textContent).toContain('Inactivo')
-    expect(within(sinCorreo).getByRole('button', { name: 'Reactivar a Pedro' })).toBeTruthy()
-    expect(screen.getByText(/no tiene correo/)).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'ANA@' } })
-    expect(within(tabla).getAllByRole('row')).toHaveLength(2) // encabezado + Ana
-    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'jef' } })
-    expect(screen.getByRole('row', { name: 'Usuario jefa@empresa.com' })).toBeTruthy()
-    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'nadie' } })
-    expect(screen.getByText('Ningún usuario coincide con la búsqueda.')).toBeTruthy()
+  })
+
+  it('acciones según el estatus: activo → Editar y Desactivar; inactivo → Activar y Eliminar; SuperAdmin → solo Editar', async () => {
+    pintar()
+    expect(acciones(await fila('dueno@empresa.com'))).toEqual(['Editar'])
+    expect(acciones(await fila('ana@empresa.com'))).toEqual(['Editar', 'Desactivar'])
+    expect(acciones(await fila('pedro'))).toEqual(['Activar', 'Eliminar'])
+  })
+
+  it('paginador y búsqueda en el backend (por correo o nombre)', async () => {
+    api.usuarios.mockImplementation(async ({ pagina = 1, buscar = '' }: { pagina?: number; buscar?: string }) =>
+      buscar ? paginaDe([ana], 1) : pagina === 1 ? paginaDe([dueno, ana], 12) : paginaDe([pedro], 12, 2))
+    pintar()
+    const paginador = await screen.findByRole('navigation', { name: 'Paginación de usuarios' })
+    expect(paginador.textContent).toContain('Mostrando 1–10 de 12')
+    expect(paginador.textContent).toContain('Página 1 de 2')
+    expect((within(paginador).getByRole('button', { name: /Anterior/ }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(paginador).getByRole('button', { name: /Siguiente/ }))
+    await fila('pedro')
+    expect(api.usuarios).toHaveBeenLastCalledWith({ pagina: 2, por_pagina: 10, buscar: '' })
+    expect(screen.getByRole('navigation', { name: 'Paginación de usuarios' }).textContent).toContain('Mostrando 11–12 de 12')
+    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: ' ana@ ' } })
+    await waitFor(() => expect(api.usuarios).toHaveBeenLastCalledWith({ pagina: 1, por_pagina: 10, buscar: 'ana@' }))
+    expect(await fila('ana@empresa.com')).toBeTruthy()
+    expect(screen.queryByRole('row', { name: 'Usuario pedro' })).toBeNull()
   })
 
   it('Agregar usuario: el modal valida en pantalla, guarda, confirma y actualiza el tablero', async () => {
@@ -152,50 +184,70 @@ describe('Usuarios (P-0)', () => {
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect((within(modal).getByLabelText('Correo (para iniciar sesión)') as HTMLInputElement).value).toBe('ANA@empresa.com')
     expect((within(modal).getByLabelText('Contraseña') as HTMLInputElement).value).toBe('')
-    expect(screen.queryByRole('status')).toBeNull()
   })
 
-  it('Editar (contraseña opcional), dar de baja, reactivar y eliminar con confirmación', async () => {
+  it('Editar abre el mismo modal con los datos precargados y se queda en la misma página', async () => {
+    api.usuarios.mockImplementation(async ({ pagina = 1 }: { pagina?: number }) => (pagina === 1 ? paginaDe([dueno], 12) : paginaDe([ana], 12, 2)))
     api.editarUsuario.mockResolvedValue({ usuario: ana })
-    api.eliminarUsuario.mockResolvedValue({ usuario: ana })
     pintar()
-    const renglon = await fila('ana@empresa.com')
-    fireEvent.click(within(renglon).getByRole('button', { name: 'Editar Ana' }))
+    fireEvent.click(within(await screen.findByRole('navigation', { name: 'Paginación de usuarios' })).getByRole('button', { name: /Siguiente/ }))
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Editar Ana' }))
     const modal = dialogo()
+    expect(within(modal).getByRole('heading').textContent).toBe('Editar usuario')
     expect((within(modal).getByLabelText('Correo (para iniciar sesión)') as HTMLInputElement).value).toBe('ana@empresa.com')
+    expect((within(modal).getByLabelText('Nombre') as HTMLInputElement).value).toBe('Ana')
     expect(within(modal).getByText('Déjala vacía para no cambiarla. Si la cambias, se cierran sus sesiones.')).toBeTruthy()
     fireEvent.change(within(modal).getByLabelText('Nombre'), { target: { value: 'Ana María' } })
     fireEvent.click(within(modal).getByRole('checkbox', { name: 'Extracción' }))
     fireEvent.click(within(modal).getByRole('button', { name: 'Guardar cambios' }))
     await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { correo: 'ana@empresa.com', nombre: 'Ana María', rol: 'operador', activo: true, pestanas: ['correos'] }))
     expect((await screen.findByRole('status')).textContent).toBe('Usuario actualizado.')
+    await waitFor(() => expect(api.usuarios).toHaveBeenLastCalledWith({ pagina: 2, por_pagina: 10, buscar: '' }))
+  })
 
-    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Dar de baja a Ana' }))
-    await waitFor(() => expect(api.editarUsuario).toHaveBeenLastCalledWith('2', { activo: false }))
-    expect((await screen.findByRole('status')).textContent).toContain('dado de baja')
-    fireEvent.click(within(await fila('pedro')).getByRole('button', { name: 'Reactivar a Pedro' }))
+  it('Desactivar, Activar y Eliminar piden confirmación Sí / No en un modal de Nexora y avisan el resultado', async () => {
+    const confirmarNavegador = vi.fn()
+    vi.stubGlobal('confirm', confirmarNavegador)
+    api.editarUsuario.mockResolvedValue({ usuario: ana })
+    api.eliminarUsuario.mockResolvedValue({ usuario: pedro })
+    pintar()
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Desactivar a Ana' }))
+    let pregunta = screen.getByRole('alertdialog', { name: '¿Deseas desactivar el usuario?' })
+    fireEvent.click(within(pregunta).getByRole('button', { name: 'No' }))
+    expect(api.editarUsuario).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Desactivar a Ana' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Sí' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { activo: false }))
+    expect((await screen.findByRole('status')).textContent).toBe('Usuario desactivado.')
+
+    fireEvent.click(within(await fila('pedro')).getByRole('button', { name: 'Activar a Pedro' }))
+    pregunta = screen.getByRole('alertdialog', { name: '¿Deseas activar el usuario?' })
+    fireEvent.click(within(pregunta).getByRole('button', { name: 'Sí' }))
     await waitFor(() => expect(api.editarUsuario).toHaveBeenLastCalledWith('4', { activo: true }))
+    expect((await screen.findByRole('status')).textContent).toBe('Usuario activado.')
 
-    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Eliminar a Ana' }))
-    const confirmar = screen.getByRole('alertdialog', { name: '¿Eliminar a Ana?' })
-    fireEvent.click(within(confirmar).getByRole('button', { name: 'Cancelar' }))
-    expect(api.eliminarUsuario).not.toHaveBeenCalled()
-    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Eliminar a Ana' }))
-    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Sí, eliminar' }))
-    await waitFor(() => expect(api.eliminarUsuario).toHaveBeenCalledWith('2'))
+    fireEvent.click(within(await fila('pedro')).getByRole('button', { name: 'Eliminar a Pedro' }))
+    pregunta = screen.getByRole('alertdialog', { name: '¿Deseas eliminar el usuario?' })
+    fireEvent.click(within(pregunta).getByRole('button', { name: 'Sí' }))
+    await waitFor(() => expect(api.eliminarUsuario).toHaveBeenCalledWith('4'))
     expect((await screen.findByRole('status')).textContent).toBe('Usuario eliminado.')
+    expect(confirmarNavegador).not.toHaveBeenCalled()
+  })
+
+  it('si la acción falla, aparece la alerta de falla con el mensaje del backend', async () => {
+    api.eliminarUsuario.mockRejectedValue(new ErrorApi('Solo se puede eliminar un usuario inactivo: desactívalo primero.', 409, 'usuario_activo', null))
+    pintar()
+    fireEvent.click(within(await fila('pedro')).getByRole('button', { name: 'Eliminar a Pedro' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Sí' }))
+    expect((await screen.findByRole('alert')).textContent).toBe('Solo se puede eliminar un usuario inactivo: desactívalo primero.')
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
-  it('fila del SuperAdmin: solo «Editar»; su modal bloquea rol y estatus con el aviso, y manda la contraseña nueva', async () => {
+  it('modal del SuperAdmin: rol y estatus bloqueados con el aviso, y manda la contraseña nueva', async () => {
     api.editarUsuario.mockResolvedValue({ usuario: dueno })
     pintar()
-    const renglon = await fila('dueno@empresa.com')
-    expect(within(renglon).getAllByRole('button').map((boton) => boton.textContent)).toEqual(['Editar'])
-    expect(within(renglon).queryByRole('button', { name: /Dar de baja|Reactivar|Eliminar/ })).toBeNull()
-    // Los demás sí tienen las tres acciones.
-    expect(within(await fila('ana@empresa.com')).getAllByRole('button').map((boton) => boton.textContent)).toEqual(['Editar', 'Dar de baja', 'Eliminar'])
-    fireEvent.click(within(renglon).getByRole('button', { name: 'Editar Dueño' }))
+    fireEvent.click(within(await fila('dueno@empresa.com')).getByRole('button', { name: 'Editar Dueño' }))
     const modal = dialogo()
     expect(within(modal).getByRole('note').textContent).toBe('El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol')
     expect((within(modal).getByLabelText('Rol') as HTMLSelectElement).disabled).toBe(true)
@@ -210,22 +262,32 @@ describe('Usuarios (P-0)', () => {
     pintar(estadoDe('admin', IDS_PESTANAS, false))
     expect((within(await fila('dueno@empresa.com')).getByRole('button', { name: 'Editar Dueño' }) as HTMLButtonElement).disabled).toBe(true)
     const otraAdmin = await fila('jefa@empresa.com')
-    for (const accion of ['Editar Jefa', 'Dar de baja a Jefa', 'Eliminar a Jefa']) {
-      expect((within(otraAdmin).getByRole('button', { name: accion }) as HTMLButtonElement).disabled).toBe(true)
-    }
-    const renglon = await fila('ana@empresa.com')
-    expect((within(renglon).getByRole('button', { name: 'Editar Ana' }) as HTMLButtonElement).disabled).toBe(false)
+    for (const accion of ['Editar Jefa', 'Desactivar a Jefa']) expect((within(otraAdmin).getByRole('button', { name: accion }) as HTMLButtonElement).disabled).toBe(true)
+    expect((within(await fila('ana@empresa.com')).getByRole('button', { name: 'Editar Ana' }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }))
     expect((within(dialogo()).getByRole('option', { name: 'Administrador' }) as HTMLOptionElement).disabled).toBe(true)
     expect(within(dialogo()).getByText('Solo el SuperAdmin crea administradores.')).toBeTruthy()
   })
 
-  it('asigna cuentas de correo a un usuario', async () => {
+  it('el doble factor se quita desde el modal de edición', async () => {
+    api.usuarios.mockResolvedValue(paginaDe([{ ...ana, doble_factor: true }]))
+    api.quitarDobleFactorDe.mockResolvedValue({ usuario: ana })
+    pintar()
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Editar Ana' }))
+    fireEvent.click(within(dialogo()).getByRole('button', { name: 'Quitar doble factor' }))
+    await waitFor(() => expect(api.quitarDobleFactorDe).toHaveBeenCalledWith('2'))
+    expect((await screen.findByRole('status')).textContent).toBe('Doble factor quitado: se cerraron sus sesiones.')
+  })
+
+  it('asigna cuentas de correo a cualquier usuario (la lista no depende de la página)', async () => {
+    api.usuarios.mockResolvedValue(paginaDe([dueno], 4))
     api.asignarCuenta.mockResolvedValue({ cuentas })
     pintar()
-    await fila('ana@empresa.com')
-    fireEvent.change(screen.getByLabelText('Usuario de cuenta@example.com'), { target: { value: '2' } })
-    await waitFor(() => expect(api.asignarCuenta).toHaveBeenCalledWith('cuenta@example.com', '2'))
+    await fila('dueno@empresa.com')
+    const selector = screen.getByLabelText('Usuario de cuenta@example.com')
+    await waitFor(() => expect(within(selector).getAllByRole('option')).toHaveLength(5))
+    fireEvent.change(selector, { target: { value: '4' } })
+    await waitFor(() => expect(api.asignarCuenta).toHaveBeenCalledWith('cuenta@example.com', '4'))
   })
 })
 
@@ -301,8 +363,8 @@ describe('Permisos por pestaña', () => {
 
   it('en el modal de Usuarios el admin marca las pestañas de un operador; Usuarios y Acceso no se pueden marcar', async () => {
     const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', correo: 'ana@empresa.com', rol: 'operador', pestanas: ['correos', 'extraccion'] })
-    api.usuarios.mockResolvedValue({ usuarios: [usuario({ correo: 'admin@empresa.com', pestanas: IDS_PESTANAS, superadmin: true }), ana] })
-    api.cuentas.mockResolvedValue({ cuentas: [] })
+    api.usuarios.mockResolvedValue({ usuarios: [usuario({ correo: 'admin@empresa.com', pestanas: IDS_PESTANAS, superadmin: true }), ana], total: 2, pagina: 1, por_pagina: 10 })
+    api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
     api.editarUsuario.mockResolvedValue({ usuario: ana })
     render(<MemoryRouter><ProveedorAccesoFijo estado={estadoDe('admin')}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
     const fila = await screen.findByRole('row', { name: 'Usuario ana@empresa.com' })

@@ -47,6 +47,11 @@ export type UsuarioNuevo = { correo: string; nombre: string; rol: Rol; contrasen
 /** Lo que no venga se queda igual; ``contrasena`` vacía tampoco la cambia. */
 export type EdicionUsuario = Partial<{ nombre: string; correo: string; rol: Rol; activo: boolean; contrasena: string; pestanas: string[] }>
 export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
+/** Una página del tablero de usuarios (el backend pagina y busca con LIKE en correo y nombre). */
+export type PaginaUsuarios = { usuarios: UsuarioAcceso[]; total: number; pagina: number; por_pagina: number }
+export type ConsultaUsuarios = { pagina?: number; por_pagina?: number; buscar?: string }
+/** Para elegir el dueño de una cuenta de correo: todos los usuarios vigentes, sin paginar. */
+export type OpcionUsuario = { id: string; nombre: string; correo: string | null; usuario: string }
 /** Paso 1 del doble factor: el QR (imagen SVG) y el secreto para escribirlo a mano en la app autenticadora. */
 export type InicioDobleFactor = { secreto: string; uri: string; qr: string }
 
@@ -82,12 +87,16 @@ export const accesoApi = {
   guardarConfig: (cambios: Partial<Pick<ConfigAcceso, 'habilitado' | 'minutos_inactividad' | 'horas_maximas' | 'exigir_doble_factor'>>) =>
     request<ConfigAcceso>('/acceso/config', { method: 'PUT', body: json(cambios) }),
   crearUsuario: (usuario: UsuarioNuevo) => request<{ usuario: UsuarioAcceso }>('/usuarios', { method: 'POST', body: json(usuario) }),
-  usuarios: () => request<{ usuarios: UsuarioAcceso[] }>('/usuarios'),
+  usuarios: ({ pagina = 1, por_pagina = 10, buscar = '' }: ConsultaUsuarios = {}) => {
+    const parametros = new URLSearchParams({ pagina: String(pagina), por_pagina: String(por_pagina) })
+    if (buscar.trim()) parametros.set('buscar', buscar.trim())
+    return request<PaginaUsuarios>(`/usuarios?${parametros}`)
+  },
   editarUsuario: (id: string, cambios: EdicionUsuario) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}`, { method: 'PUT', body: json(cambios) }),
   /** Borrado lógico: desaparece del tablero y no puede entrar; la bitácora conserva lo que hizo. */
   eliminarUsuario: (id: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   restablecerContrasena: (id: string, contrasena: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}/contrasena`, { method: 'POST', body: json({ contrasena }) }),
-  cuentas: () => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas'),
+  cuentas: () => request<{ cuentas: CuentaCorreo[]; usuarios: OpcionUsuario[] }>('/usuarios/cuentas'),
   asignarCuenta: (correo: string, usuarioId: string | null) => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas', { method: 'PUT', body: json({ correo, usuario_id: usuarioId }) }),
   perfil: () => request<{ usuario: UsuarioAcceso }>('/perfil'),
   editarPerfil: (nombre: string, correo: string) => request<{ usuario: UsuarioAcceso }>('/perfil', { method: 'PUT', body: json({ nombre, correo }) }),

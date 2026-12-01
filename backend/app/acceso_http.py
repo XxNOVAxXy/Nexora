@@ -24,7 +24,7 @@ import logging
 import os
 from typing import Any, Awaitable, Callable, Literal, Union
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from starlette.routing import Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -32,7 +32,7 @@ from . import contexto_usuario
 from . import pestanas as catalogo_pestanas
 from pydantic import BaseModel, ConfigDict, Field
 
-from .acceso import (CambioContrasenaRequest, CodigoRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
+from .acceso import (MAX_POR_PAGINA, POR_PAGINA, CambioContrasenaRequest, CodigoRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
                      UsuarioEdicionRequest, UsuarioNuevoRequest, usuario_publico)
 from .repos.usuarios import RepoPropietarios
 
@@ -399,15 +399,19 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
             raise _error(error) from error
 
     @rutas.get("/api/usuarios")
-    def listar_usuarios() -> dict[str, Any]:
-        return {"usuarios": servicio().listar_usuarios()}
+    def listar_usuarios(pagina: int = Query(1, ge=1, le=100000), por_pagina: int = Query(POR_PAGINA, ge=1, le=MAX_POR_PAGINA),
+                        buscar: str = Query("", max_length=150)) -> dict[str, Any]:
+        """Tablero paginado: ``{usuarios, total, pagina, por_pagina}``; ``buscar`` filtra por correo o nombre (LIKE)."""
+        return servicio().listar_usuarios(pagina, por_pagina, buscar)
 
     # Antes de /api/usuarios/{usuario_id}: si no, "cuentas" se tomaría como un id.
     @rutas.get("/api/usuarios/cuentas")
     def listar_cuentas() -> dict[str, Any]:
         """Cuentas de correo conocidas (Gmail e IMAP) y a qué usuario pertenece cada una (sin asignar: solo admins)."""
         duenos = propietarios().todos()
-        return {"cuentas": [{**cuenta, "usuario_id": duenos.get(str(cuenta["correo"]).lower())} for cuenta in cuentas()]}
+        # "usuarios": todos los que se pueden elegir como dueño (el tablero viene paginado y no sirve para la lista).
+        return {"cuentas": [{**cuenta, "usuario_id": duenos.get(str(cuenta["correo"]).lower())} for cuenta in cuentas()],
+                "usuarios": servicio().opciones_usuarios()}
 
     @rutas.put("/api/usuarios/cuentas")
     def asignar_cuenta(payload: AsignarCuentaRequest) -> dict[str, Any]:

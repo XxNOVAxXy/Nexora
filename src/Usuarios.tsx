@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Loader2, Mail, Pencil, RefreshCw, Search, Trash2, UserCheck, UserPlus, UserX, Users, X } from 'lucide-react'
-import { accesoApi, correoValido, etiquetaRol, MAX_CORREO, normalizarCorreo, type CuentaCorreo, type Rol, type UsuarioAcceso } from './services/accesoApi'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ChevronLeft, ChevronRight, Loader2, Mail, Pencil, RefreshCw, Search, ShieldOff, Trash2, UserCheck, UserPlus, UserX, Users, X } from 'lucide-react'
+import { accesoApi, correoValido, etiquetaRol, MAX_CORREO, normalizarCorreo, type CuentaCorreo, type OpcionUsuario, type PaginaUsuarios, type Rol, type UsuarioAcceso } from './services/accesoApi'
 import { SeccionDobleFactor, useAcceso } from './Acceso'
 import { CATALOGO_PESTANAS, PESTANAS_ASIGNABLES, PESTANAS_PREDETERMINADAS, type Pestana } from './compartido/pestanas'
 
@@ -113,6 +113,14 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
     } finally { setGuardando(false) }
   }
 
+  const quitarDobleFactor = async () => {
+    if (!usuario) return
+    setGuardando(true)
+    setError(null)
+    try { await accesoApi.quitarDobleFactorDe(String(usuario.id)); onGuardado('Doble factor quitado: se cerraron sus sesiones.') }
+    catch (motivo) { setError(mensaje(motivo, 'No se pudo quitar el doble factor.')) } finally { setGuardando(false) }
+  }
+
   const describir = (campo: keyof Errores) => (visibles[campo] ? `campo-${campo}-error` : undefined)
   const titulo = editando ? 'Editar usuario' : 'Agregar usuario'
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4" onMouseDown={() => { if (!guardando) onCerrar() }}>
@@ -155,6 +163,10 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
             <SelectorPestanas usuario={forma.correo || 'nuevo'} seleccion={forma.pestanas} deshabilitado={guardando} onCambiar={(pestanas) => cambiar({ pestanas })} />
           </div>
           : <p className="text-[11px] text-slate-500">Un administrador ve todas las pestañas.</p>}
+        {usuario?.doble_factor && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 px-3.5 py-2.5">
+          <span className="text-[11px] text-slate-600">Tiene doble factor. Si perdió su teléfono, quítalo: se cierran sus sesiones.</span>
+          <button type="button" className="btn-soft py-1.5 text-xs" disabled={guardando} onClick={() => void quitarDobleFactor()}><ShieldOff size={13} />Quitar doble factor</button>
+        </div>}
         {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
         <div className="flex flex-wrap justify-end gap-2 pt-1">
           <button type="button" className="btn-soft py-2 text-xs" disabled={guardando} onClick={onCerrar}>Cancelar</button>
@@ -165,106 +177,164 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
   </div>
 }
 
-function ConfirmarEliminar({ usuario, ocupado, onConfirmar, onCancelar }: { usuario: UsuarioAcceso; ocupado: boolean; onConfirmar: () => void; onCancelar: () => void }) {
-  const cancelar = useRef<HTMLButtonElement>(null)
-  useEffect(() => { cancelar.current?.focus() }, [])
+type Confirmacion = { usuario: UsuarioAcceso; accion: 'desactivar' | 'activar' | 'eliminar' }
+const PREGUNTAS: Record<Confirmacion['accion'], string> = {
+  desactivar: '¿Deseas desactivar el usuario?',
+  activar: '¿Deseas activar el usuario?',
+  eliminar: '¿Deseas eliminar el usuario?',
+}
+const DETALLES: Record<Confirmacion['accion'], string> = {
+  desactivar: 'No podrá iniciar sesión y se cerrarán sus sesiones abiertas. Después lo puedes activar o eliminar.',
+  activar: 'Podrá volver a iniciar sesión.',
+  eliminar: 'Desaparecerá del tablero y no podrá iniciar sesión. La bitácora conserva lo que hizo y su correo quedará libre.',
+}
+const EXITOS: Record<Confirmacion['accion'], string> = { desactivar: 'Usuario desactivado.', activar: 'Usuario activado.', eliminar: 'Usuario eliminado.' }
+
+/** Confirmación Sí / No de Nexora (no la del navegador). «No» tiene el foco: Enter no confirma por accidente. */
+function ConfirmarSiNo({ pregunta, detalle, ocupado, onSi, onNo }: { pregunta: string; detalle: ReactNode; ocupado: boolean; onSi: () => void; onNo: () => void }) {
+  const no = useRef<HTMLButtonElement>(null)
+  useEffect(() => { no.current?.focus() }, [])
+  useEffect(() => {
+    const alPresionar = (evento: KeyboardEvent) => { if (evento.key === 'Escape' && !ocupado) onNo() }
+    window.addEventListener('keydown', alPresionar)
+    return () => window.removeEventListener('keydown', alPresionar)
+  }, [ocupado, onNo])
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4">
-    <div role="alertdialog" aria-modal="true" aria-labelledby="titulo-eliminar" aria-describedby="texto-eliminar" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
-      <h2 id="titulo-eliminar" className="font-display text-lg font-extrabold text-ink">¿Eliminar a {usuario.nombre}?</h2>
-      <p id="texto-eliminar" className="mt-2 text-sm text-slate-600">{usuario.correo ?? usuario.usuario} desaparecerá del tablero y ya no podrá iniciar sesión. La bitácora conserva lo que hizo. Su correo quedará libre para otro usuario.</p>
+    <div role="alertdialog" aria-modal="true" aria-labelledby="titulo-confirmar" aria-describedby="texto-confirmar" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
+      <h2 id="titulo-confirmar" className="font-display text-lg font-extrabold text-ink">{pregunta}</h2>
+      <div id="texto-confirmar" className="mt-2 text-sm text-slate-600">{detalle}</div>
       <div className="mt-5 flex justify-end gap-2">
-        <button ref={cancelar} type="button" className="btn-soft py-2 text-xs" disabled={ocupado} onClick={onCancelar}>Cancelar</button>
-        <button type="button" className="btn-primary bg-red-600 py-2 text-xs hover:bg-red-700" disabled={ocupado} onClick={onConfirmar}>{ocupado ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}Sí, eliminar</button>
+        <button ref={no} type="button" className="btn-soft min-w-[72px] justify-center py-2 text-xs" disabled={ocupado} onClick={onNo}>No</button>
+        <button type="button" className="btn-primary min-w-[72px] justify-center py-2 text-xs" disabled={ocupado} onClick={onSi}>{ocupado && <Loader2 size={14} className="animate-spin" />}Sí</button>
       </div>
     </div>
   </div>
 }
 
+function Paginador({ pagina, porPagina, total, ocupado, onIr }: { pagina: number; porPagina: number; total: number; ocupado: boolean; onIr: (pagina: number) => void }) {
+  const paginas = Math.max(1, Math.ceil(total / porPagina))
+  const desde = total === 0 ? 0 : (pagina - 1) * porPagina + 1
+  const hasta = Math.min(total, pagina * porPagina)
+  return <nav aria-label="Paginación de usuarios" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-3 text-xs text-slate-500">
+    <span>Mostrando {desde}–{hasta} de {total}</span>
+    <div className="flex items-center gap-2">
+      <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado || pagina <= 1} onClick={() => onIr(pagina - 1)}><ChevronLeft size={14} />Anterior</button>
+      <span aria-current="page" className="font-semibold text-ink">Página {pagina} de {paginas}</span>
+      <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado || pagina >= paginas} onClick={() => onIr(pagina + 1)}>Siguiente<ChevronRight size={14} /></button>
+    </div>
+  </nav>
+}
+
 // --- Tablero de usuarios --------------------------------------------------------------------------------
 
-/** Usuarios (administradores): tablero con búsqueda y el modal para agregar o editar; dar de baja, reactivar y eliminar. */
+const POR_PAGINA = 10
+
+/** Usuarios (administradores): tablero paginado en el backend, con búsqueda; el mismo modal agrega y edita.
+ *  Acciones según el estatus: activo → Editar y Desactivar; inactivo → Activar y Eliminar; SuperAdmin → solo Editar. */
 export function UsuariosPage() {
   const { estado } = useAcceso()
   const yo = estado.usuario
   const soySuperadmin = Boolean(yo?.superadmin || yo?.sistema)
-  const [usuarios, setUsuarios] = useState<UsuarioAcceso[] | null>(null)
+  const [pagina, setPagina] = useState<PaginaUsuarios | null>(null)
+  const [numero, setNumero] = useState(1)
+  const [busqueda, setBusqueda] = useState('')
+  const [buscar, setBuscar] = useState('')
   const [cuentas, setCuentas] = useState<CuentaCorreo[]>([])
+  const [opciones, setOpciones] = useState<OpcionUsuario[]>([])
   const [error, setError] = useState<string | null>(null)
   const [aviso, setAviso] = useState<Aviso>(null)
-  const [busqueda, setBusqueda] = useState('')
   const [modal, setModal] = useState<{ usuario: UsuarioAcceso | null } | null>(null)
-  const [porEliminar, setPorEliminar] = useState<UsuarioAcceso | null>(null)
+  const [confirmacion, setConfirmacion] = useState<Confirmacion | null>(null)
   const [ocupado, setOcupado] = useState<string | null>(null)
+  const [version, setVersion] = useState(0)
+  const recargar = useCallback(() => setVersion((valor) => valor + 1), [])
 
-  const cargar = useCallback(() => {
+  // La búsqueda va al backend (LIKE en correo y nombre) un momento después de dejar de escribir, desde la página 1.
+  useEffect(() => {
+    const espera = window.setTimeout(() => { setBuscar(busqueda.trim()); setNumero(1) }, 300)
+    return () => window.clearTimeout(espera)
+  }, [busqueda])
+
+  useEffect(() => {
+    let vigente = true
     setError(null)
-    Promise.all([accesoApi.usuarios(), accesoApi.cuentas()])
-      .then(([lista, conocidas]) => { setUsuarios(lista.usuarios); setCuentas(conocidas.cuentas) })
-      .catch((motivo: unknown) => setError(mensaje(motivo, 'No se pudieron cargar los usuarios.')))
-  }, [])
-  useEffect(cargar, [cargar])
+    accesoApi.usuarios({ pagina: numero, por_pagina: POR_PAGINA, buscar })
+      .then((respuesta) => {
+        if (!vigente) return
+        // Si la página se quedó vacía (p. ej. se eliminó el último de la última página), se regresa una.
+        if (respuesta.usuarios.length === 0 && respuesta.total > 0 && numero > 1) { setNumero(Math.max(1, Math.ceil(respuesta.total / POR_PAGINA))); return }
+        setPagina(respuesta)
+      })
+      .catch((motivo: unknown) => { if (vigente) setError(mensaje(motivo, 'No se pudieron cargar los usuarios.')) })
+    return () => { vigente = false }
+  }, [numero, buscar, version])
 
+  useEffect(() => {
+    accesoApi.cuentas().then((respuesta) => { setCuentas(respuesta.cuentas); setOpciones(respuesta.usuarios ?? []) })
+      .catch((motivo: unknown) => setError(mensaje(motivo, 'No se pudieron cargar las cuentas de correo.')))
+  }, [version])
+
+  /** Cada acción termina con una alerta de éxito o de falla y se vuelve a pedir la página actual. */
   const accion = async (nombre: string, trabajo: () => Promise<string>) => {
     setOcupado(nombre)
     setAviso(null)
-    try { setAviso({ ok: true, texto: await trabajo() }); cargar() } catch (motivo) { setAviso({ ok: false, texto: mensaje(motivo, 'No se pudo completar.') }) } finally { setOcupado(null) }
+    try { setAviso({ ok: true, texto: await trabajo() }); recargar() } catch (motivo) { setAviso({ ok: false, texto: mensaje(motivo, 'No se pudo completar la acción.') }) } finally { setOcupado(null) }
   }
 
-  const visibles = useMemo(() => {
-    const texto = busqueda.trim().toLowerCase()
-    if (!usuarios || !texto) return usuarios
-    return usuarios.filter((usuario) => `${usuario.nombre} ${usuario.correo ?? ''} ${usuario.usuario}`.toLowerCase().includes(texto))
-  }, [usuarios, busqueda])
-
-  /** Lo que el usuario en sesión no puede hacer con ``usuario`` (null: sí puede). */
-  const bloqueo = (usuario: UsuarioAcceso, que: 'editar' | 'baja' | 'eliminar'): string | null => {
-    if (usuario.superadmin && que !== 'editar') return 'El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol'
-    if (usuario.rol === 'admin' && !soySuperadmin) return 'Solo el SuperAdmin edita, da de baja o elimina administradores.'
-    if (que === 'eliminar' && yo?.id != null && String(yo.id) === String(usuario.id)) return 'No puedes eliminarte a ti mismo.'
-    if (que === 'baja' && yo?.id != null && String(yo.id) === String(usuario.id) && usuario.activo !== false) return 'No puedes darte de baja a ti mismo.'
+  /** Por qué el usuario en sesión no puede tocar a ``usuario`` (null: sí puede). */
+  const bloqueo = (usuario: UsuarioAcceso, que: 'editar' | 'estatus' | 'eliminar'): string | null => {
+    if (usuario.rol === 'admin' && !soySuperadmin) return 'Solo el SuperAdmin edita, desactiva o elimina administradores.'
+    if (que !== 'editar' && yo?.id != null && String(yo.id) === String(usuario.id)) return 'No puedes desactivarte ni eliminarte a ti mismo.'
     return null
   }
 
-  const alternarBaja = (usuario: UsuarioAcceso) => {
-    const activo = usuario.activo !== false
-    void accion(`baja-${usuario.id}`, async () => {
-      await accesoApi.editarUsuario(String(usuario.id), { activo: !activo })
-      return activo ? `Usuario dado de baja: ${usuario.nombre} ya no puede iniciar sesión.` : `Usuario reactivado: ${usuario.nombre} ya puede iniciar sesión.`
+  const confirmar = () => {
+    if (!confirmacion) return
+    const { usuario, accion: que } = confirmacion
+    void accion(`${que}-${usuario.id}`, async () => {
+      try {
+        if (que === 'eliminar') await accesoApi.eliminarUsuario(String(usuario.id))
+        else await accesoApi.editarUsuario(String(usuario.id), { activo: que === 'activar' })
+      } finally { setConfirmacion(null) }
+      return EXITOS[que]
     })
   }
-  const eliminar = (usuario: UsuarioAcceso) => void accion(`eliminar-${usuario.id}`, async () => {
-    try { await accesoApi.eliminarUsuario(String(usuario.id)) } finally { setPorEliminar(null) }
-    return 'Usuario eliminado.'
-  })
-  const sinCorreo = (usuarios ?? []).filter((usuario) => !usuario.correo).length
+
+  const lista = pagina?.usuarios ?? null
+  const sinCorreo = (lista ?? []).filter((usuario) => !usuario.correo).length
+  const boton = (usuario: UsuarioAcceso, que: Confirmacion['accion'], etiqueta: string, icono: ReactNode, clase = '') => {
+    const motivo = bloqueo(usuario, que === 'eliminar' ? 'eliminar' : 'estatus')
+    return <button type="button" className={`btn-soft py-1.5 text-xs ${clase}`} disabled={ocupado !== null || motivo !== null} title={motivo ?? undefined} aria-label={`${etiqueta} a ${usuario.nombre}`}
+      onClick={() => { setAviso(null); setConfirmacion({ usuario, accion: que }) }}>{icono}{etiqueta}</button>
+  }
 
   return <div className="space-y-5">
     <Encabezado titulo="Usuarios" descripcion="Quién puede entrar a Nexora (con su correo), con qué rol y si está vigente. El SuperAdmin es el primer administrador: solo él crea, edita o elimina administradores.">
       <div className="flex shrink-0 flex-wrap gap-2">
-        <button type="button" onClick={cargar} className="btn-soft"><RefreshCw size={15} />Actualizar</button>
+        <button type="button" onClick={recargar} className="btn-soft"><RefreshCw size={15} />Actualizar</button>
         <button type="button" onClick={() => { setAviso(null); setModal({ usuario: null }) }} className="btn-primary"><UserPlus size={15} />Agregar usuario</button>
       </div>
     </Encabezado>
     {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero Nexora no los pide hasta que lo enciendas en Configuración → Acceso.</div>}
-    {sinCorreo > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{sinCorreo === 1 ? 'Un usuario no tiene' : `${sinCorreo} usuarios no tienen`} correo: mientras tanto entra{sinCorreo === 1 ? '' : 'n'} con su usuario de antes. Captúralo con «Editar».</div>}
+    {sinCorreo > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{sinCorreo === 1 ? 'Un usuario de esta página no tiene' : `${sinCorreo} usuarios de esta página no tienen`} correo: mientras tanto entra{sinCorreo === 1 ? '' : 'n'} con su usuario de antes. Captúralo con «Editar».</div>}
     <Avisos error={error} aviso={aviso} />
 
     <section className="panel overflow-hidden" aria-label="Tablero de usuarios">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-        <div className="flex items-center gap-2 text-sm font-bold text-ink"><Users size={16} />Usuarios{usuarios ? <span className="text-xs font-semibold text-slate-400">({usuarios.length})</span> : null}</div>
+        <div className="flex items-center gap-2 text-sm font-bold text-ink"><Users size={16} />Usuarios{pagina ? <span className="text-xs font-semibold text-slate-400">({pagina.total})</span> : null}</div>
         <label className="relative w-full sm:w-72"><span className="sr-only">Buscar por nombre o correo</span><Search size={14} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input type="search" aria-label="Buscar por nombre o correo" placeholder="Buscar por nombre o correo" value={busqueda} onChange={(e) => setBusqueda(e.target.value)} className="input py-1.5 pl-8 text-xs" /></label>
+          <input type="search" aria-label="Buscar por nombre o correo" placeholder="Buscar por nombre o correo" maxLength={150} value={busqueda} onChange={(e) => setBusqueda(e.target.value)} className="input py-1.5 pl-8 text-xs" /></label>
       </div>
-      {visibles === null ? <div className="flex items-center gap-2 p-5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" />Cargando…</div>
-        : visibles.length === 0 ? <div className="p-5 text-sm text-slate-500">{busqueda.trim() ? 'Ningún usuario coincide con la búsqueda.' : 'Todavía no hay usuarios.'}</div>
+      {lista === null ? <div className="flex items-center gap-2 p-5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" />Cargando…</div>
+        : lista.length === 0 ? <div className="p-5 text-sm text-slate-500">{buscar ? 'Ningún usuario coincide con la búsqueda.' : 'Todavía no hay usuarios.'}</div>
         : <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm">
           <thead><tr className="border-b border-slate-100 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">
             <th scope="col" className="px-5 py-2.5">Correo</th><th scope="col" className="px-3 py-2.5">Nombre</th><th scope="col" className="px-3 py-2.5">Rol</th><th scope="col" className="px-3 py-2.5">Estatus</th><th scope="col" className="px-5 py-2.5 text-right">Acciones</th>
           </tr></thead>
-          <tbody className="divide-y divide-slate-100">{visibles.map((usuario) => {
+          <tbody className="divide-y divide-slate-100">{lista.map((usuario) => {
             const id = String(usuario.id)
             const activo = usuario.activo !== false
-            const [noEditar, noBaja, noEliminar] = [bloqueo(usuario, 'editar'), bloqueo(usuario, 'baja'), bloqueo(usuario, 'eliminar')]
+            const noEditar = bloqueo(usuario, 'editar')
             return <tr key={id} aria-label={`Usuario ${usuario.correo ?? usuario.usuario}`} className="align-middle">
               <td className="px-5 py-3">{usuario.correo ? <span className="font-medium text-ink">{usuario.correo}</span> : <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800" title={`Entra con su usuario de antes: ${usuario.usuario}`}>Falta correo</span>}</td>
               <td className="px-3 py-3"><div className="font-semibold text-ink">{usuario.nombre}</div>
@@ -275,17 +345,16 @@ export function UsuariosPage() {
               <td className="px-3 py-3 text-slate-700">{etiquetaRol(usuario)}</td>
               <td className="px-3 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{activo ? 'Activo' : 'Inactivo'}</span></td>
               <td className="px-5 py-3"><div className="flex flex-wrap justify-end gap-1.5">
-                <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noEditar !== null} title={noEditar ?? undefined} aria-label={`Editar ${usuario.nombre}`} onClick={() => { setAviso(null); setModal({ usuario }) }}><Pencil size={13} />Editar</button>
-                {/* El SuperAdmin no se da de baja ni se elimina: en su fila solo queda «Editar». */}
-                {!usuario.superadmin && <>
-                  <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noBaja !== null} title={noBaja ?? undefined} aria-label={`${activo ? 'Dar de baja' : 'Reactivar'} a ${usuario.nombre}`} onClick={() => alternarBaja(usuario)}>{activo ? <UserX size={13} /> : <UserCheck size={13} />}{activo ? 'Dar de baja' : 'Reactivar'}</button>
-                  <button type="button" className="btn-soft py-1.5 text-xs text-red-700" disabled={ocupado !== null || noEliminar !== null} title={noEliminar ?? undefined} aria-label={`Eliminar a ${usuario.nombre}`} onClick={() => setPorEliminar(usuario)}><Trash2 size={13} />Eliminar</button>
-                </>}
-                {usuario.doble_factor && noEditar === null && <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => void accion(`2fa-${id}`, async () => { await accesoApi.quitarDobleFactorDe(id); return `Doble factor de ${usuario.nombre} quitado (teléfono perdido): se cerraron sus sesiones.` })}>Quitar doble factor</button>}
+                {/* SuperAdmin: solo Editar. Activo: Editar y Desactivar. Inactivo: Activar y Eliminar. */}
+                {(usuario.superadmin || activo) && <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noEditar !== null} title={noEditar ?? undefined} aria-label={`Editar ${usuario.nombre}`} onClick={() => { setAviso(null); setModal({ usuario }) }}><Pencil size={13} />Editar</button>}
+                {!usuario.superadmin && activo && boton(usuario, 'desactivar', 'Desactivar', <UserX size={13} />)}
+                {!usuario.superadmin && !activo && boton(usuario, 'activar', 'Activar', <UserCheck size={13} />)}
+                {!usuario.superadmin && !activo && boton(usuario, 'eliminar', 'Eliminar', <Trash2 size={13} />, 'text-red-700')}
               </div></td>
             </tr>
           })}</tbody>
         </table></div>}
+      {pagina && pagina.total > 0 && <Paginador pagina={pagina.pagina} porPagina={pagina.por_pagina} total={pagina.total} ocupado={ocupado !== null} onIr={setNumero} />}
     </section>
 
     <section className="panel overflow-hidden" aria-label="Cuentas de correo por usuario">
@@ -293,16 +362,17 @@ export function UsuariosPage() {
       {cuentas.length === 0 ? <div className="p-5 text-sm text-slate-500">No hay cuentas conectadas (Gmail o IMAP).</div>
         : <ul className="divide-y divide-slate-100">{cuentas.map((cuenta) => <li key={cuenta.correo} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
           <div><div className="text-sm font-semibold text-ink">{cuenta.correo}</div><div className="text-[11px] uppercase tracking-wider text-slate-400">{cuenta.proveedor}</div></div>
-          <select aria-label={`Usuario de ${cuenta.correo}`} value={cuenta.usuario_id ?? ''} disabled={ocupado !== null || usuarios === null} onChange={(e) => { const destino = e.target.value || null; void accion(`cuenta-${cuenta.correo}`, async () => { await accesoApi.asignarCuenta(cuenta.correo, destino); return destino ? `${cuenta.correo} asignada.` : `${cuenta.correo} quedó sin asignar.` }) }} className="input w-auto min-w-[220px] py-1.5 text-xs">
+          <select aria-label={`Usuario de ${cuenta.correo}`} value={cuenta.usuario_id ?? ''} disabled={ocupado !== null} onChange={(e) => { const destino = e.target.value || null; void accion(`cuenta-${cuenta.correo}`, async () => { await accesoApi.asignarCuenta(cuenta.correo, destino); return destino ? `${cuenta.correo} asignada.` : `${cuenta.correo} quedó sin asignar.` }) }} className="input w-auto min-w-[220px] py-1.5 text-xs">
             <option value="">Sin asignar (solo administradores)</option>
-            {(usuarios ?? []).map((usuario) => <option key={String(usuario.id)} value={String(usuario.id)}>{usuario.nombre} ({usuario.correo ?? usuario.usuario})</option>)}
+            {opciones.map((opcion) => <option key={opcion.id} value={opcion.id}>{opcion.nombre} ({opcion.correo ?? opcion.usuario})</option>)}
           </select>
         </li>)}</ul>}
     </section>
 
     {modal && <ModalUsuario usuario={modal.usuario} puedeAdministrarAdmins={soySuperadmin} onCerrar={() => setModal(null)}
-      onGuardado={(texto) => { setModal(null); setAviso({ ok: true, texto }); cargar() }} />}
-    {porEliminar && <ConfirmarEliminar usuario={porEliminar} ocupado={ocupado !== null} onCancelar={() => setPorEliminar(null)} onConfirmar={() => eliminar(porEliminar)} />}
+      onGuardado={(texto) => { setModal(null); setAviso({ ok: true, texto }); recargar() }} />}
+    {confirmacion && <ConfirmarSiNo pregunta={PREGUNTAS[confirmacion.accion]} ocupado={ocupado !== null} onSi={confirmar} onNo={() => setConfirmacion(null)}
+      detalle={<><span className="font-semibold text-ink">{confirmacion.usuario.nombre}</span>{confirmacion.usuario.correo ? ` (${confirmacion.usuario.correo})` : ''}. {DETALLES[confirmacion.accion]}</>} />}
   </div>
 }
 

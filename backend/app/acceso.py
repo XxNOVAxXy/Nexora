@@ -55,6 +55,8 @@ MAX_CORREO = 191
 SEGUNDOS_TOQUE = 15
 MENSAJE_CREDENCIALES = "Correo o contraseña incorrectos."
 MENSAJE_SOLO_SUPERADMIN = "Solo el SuperAdmin puede crear, editar o eliminar administradores."
+# Tablero de usuarios: 10 por página por omisión.
+POR_PAGINA, MAX_POR_PAGINA = 10, 100
 MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
 # Doble factor: nombre que muestra la app autenticadora y códigos de respaldo (10, de un solo uso, "abcd-efgh").
 EMISOR_TOTP = "Nexora"
@@ -501,10 +503,19 @@ class ServicioAcceso:
         self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({tipo}).", usuario=actor.get("usuario"), afectado=usuario["usuario"], correo=usuario.get("correo"))
         return self.usuario_con_pestanas(usuario)
 
-    def listar_usuarios(self) -> list[dict[str, Any]]:
-        """El tablero: sin los eliminados. El SuperAdmin se marca (se ve como "Administrador (SuperAdmin)")."""
+    def listar_usuarios(self, pagina: int = 1, por_pagina: int = POR_PAGINA, buscar: str = "") -> dict[str, Any]:
+        """Una página del tablero (sin los eliminados) y el total; ``buscar`` filtra por correo o nombre. El SuperAdmin
+        se marca (se ve como "Administrador (SuperAdmin)")."""
         primero = self.superadmin()
-        return [self.usuario_con_pestanas(usuario) | {"superadmin": primero is not None and str(primero["id"]) == str(usuario["id"])} for usuario in self.vigentes()]
+        pagina, por_pagina = max(1, pagina), min(max(1, por_pagina), MAX_POR_PAGINA)
+        filas, total = self.usuarios.buscar(buscar, (pagina - 1) * por_pagina, por_pagina)
+        usuarios = [self.usuario_con_pestanas(u) | {"superadmin": primero is not None and str(primero["id"]) == str(u["id"])} for u in filas]
+        return {"usuarios": usuarios, "total": total, "pagina": pagina, "por_pagina": por_pagina}
+
+    def opciones_usuarios(self) -> list[dict[str, Any]]:
+        """Todos los usuarios vigentes, solo id, nombre y correo (la lista para asignar cuentas de correo)."""
+        return [{"id": str(u["id"]), "nombre": u.get("nombre"), "correo": u.get("correo"), "usuario": u.get("usuario")}
+                for u in sorted(self.vigentes(), key=_orden_id)]
 
     def _obtener(self, usuario_id: str) -> dict[str, Any]:
         usuario = self.usuarios.obtener(usuario_id)
@@ -613,8 +624,9 @@ class ServicioAcceso:
         if str(actor.get("id")) == str(usuario_id):
             raise ErrorAcceso("No puedes eliminarte a ti mismo.", codigo="propio_usuario", estado_http=409)
         self._proteger_admins(usuario, actor)
-        if usuario.get("rol") == "admin" and usuario.get("activo") and self._otros_admins_activos(usuario_id) == 0:
-            raise ErrorAcceso("No se puede eliminar al último administrador activo.", codigo="ultimo_admin", estado_http=409)
+        if usuario.get("activo"):
+            # Primero se desactiva (sus sesiones se cierran ahí) y luego, si hace falta, se elimina.
+            raise ErrorAcceso("Solo se puede eliminar un usuario inactivo: desactívalo primero.", codigo="usuario_activo", estado_http=409)
         ahora = iso(self.reloj())
         eliminado = self.usuarios.actualizar(usuario_id, {"eliminado_en": ahora, "activo": False, "correo": None, "superadmin": False, "actualizado": ahora}) or usuario
         self.sesiones.borrar_de_usuario(usuario_id)

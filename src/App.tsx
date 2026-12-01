@@ -34,7 +34,7 @@ import { FlujoDocumentoPage } from './FlujoDocumento'
 import { urlFlujo } from './services/flujoApi'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
-import { esAdmin, SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
+import { SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
 import { EVENTO_GUARDAR_BORRADORES } from './services/sesionFetch'
 import { esCuerpoCorreo, ID_CUERPO, NOMBRE_CUERPO, VisorCuerpoCorreo } from './CuerpoCorreo'
 import { pestanaDeRuta, pestanaPorId, pestanasPermitidas, primeraRuta, puedeVer } from './compartido/pestanas'
@@ -62,7 +62,6 @@ import {
   ClipboardPen,
   KeyRound,
   Server,
-  Landmark,
   Mail,
   Pencil,
   Plug,
@@ -180,15 +179,12 @@ function App() {
 
 function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { estado } = useAcceso()
-  const admin = esAdmin(estado)
   const permitidas = pestanasPermitidas(estado)
   useSyncExternalStore(inboxStore.subscribe, inboxStore.version)
   useEffect(() => { void inboxStore.loadStatus().catch(() => undefined) }, [])
   const gmailStatus = inboxStore.cachedStatus()
   const connected = Boolean(gmailStatus?.connected)
   const unreadCount = connected ? (inboxStore.cachedListado('inbox', inboxStore.lastFiltro())?.messages ?? []).filter((message) => message.unread).length : 0
-  const accountEmail = connected ? gmailStatus?.email ?? 'Cuenta de Gmail' : 'Gmail sin conectar'
-  const initials = connected && gmailStatus?.email ? gmailStatus.email.slice(0, 2).toUpperCase() : '—'
   return (
     <>
       {open && <button aria-label="Cerrar menú" className="fixed inset-0 z-30 bg-ink/50 lg:hidden" onClick={onClose} />}
@@ -200,13 +196,11 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           </Link>
           <button className="rounded-md p-1 text-slate-500 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose}><X size={17} /></button>
         </div>
-        <div className="mt-9 rounded-xl border border-white/10 bg-white/[.06] p-2.5">
-          <div className="flex items-center gap-2.5"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-400/15 text-blue-300"><Landmark size={16} /></div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">Nexora</div><div className="text-[10px] text-slate-500">Espacio de trabajo</div></div></div>
-        </div>
         <nav className="mt-8 flex-1">
           {navSections.map((section) => ({ ...section, items: section.items.filter((item) => item.pestanas.some((id) => permitidas.includes(id))) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
         </nav>
-        <div className="border-t border-white/10 pt-4"><UsuarioEnSesion onClose={onClose} /><div className="mb-4 flex items-center gap-3 px-2"><div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-coral text-xs font-bold text-white">{initials}</div><div className="min-w-0"><div className="truncate text-xs font-semibold text-white">{accountEmail}</div><div className="text-[10px] text-slate-500">Cuenta conectada</div></div></div>{connected ? <div className="rounded-lg bg-emerald-400/10 px-3 py-2 text-[10px] text-emerald-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-emerald-400" />Gmail conectado</div> : gmailStatus?.sinAcceso ? <div className="rounded-lg bg-white/[.06] px-3 py-2 text-[10px] text-slate-400"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-slate-500" />Gmail no está asignado a tu usuario</div> : !admin ? <div className="rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Gmail sin conectar: avisa a un administrador</div> : <Link to="/configuracion" onClick={onClose} className="block rounded-lg bg-amber-400/10 px-3 py-2 text-[10px] text-amber-300 hover:bg-amber-400/15"><span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-amber-400" />Conectar Gmail en Configuración</Link>}</div>
+        {/* Abajo solo quién está en la sesión: nombre, rol y «Cerrar sesión». */}
+        <div className="border-t border-white/10 pt-4 empty:hidden"><UsuarioEnSesion onClose={onClose} /></div>
       </aside>
     </>
   )

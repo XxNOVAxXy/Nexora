@@ -149,7 +149,7 @@ def test_solo_el_superadmin_crea_edita_o_elimina_administradores(super_admin: Te
         assert respuesta.json()["detail"] == {"code": "solo_superadmin", "message": "Solo el SuperAdmin puede crear, editar o eliminar administradores."}
     # El SuperAdmin sí.
     assert super_admin.put(f"/api/usuarios/{jefa['id']}", json={"nombre": "Jefa"}).status_code == 200
-    assert super_admin.delete(f"/api/usuarios/{jefa['id']}").status_code == 200
+    assert super_admin.put(f"/api/usuarios/{jefa['id']}", json={"activo": False}).status_code == 200
 
 
 def test_el_superadmin_esta_protegido_y_se_marca_en_el_tablero(super_admin: TestClient) -> None:
@@ -203,6 +203,11 @@ def test_eliminar_quita_del_tablero_cierra_sesiones_libera_el_correo_y_conserva_
     luis = alta(super_admin, "luis@empresa.test", nombre="Luis")
     sesion = entrar("luis@empresa.test")
     main.repositorios.propietarios.asignar("buzon@empresa.test", luis["id"])
+    # Activo no se puede eliminar: primero se desactiva.
+    activo = super_admin.delete(f"/api/usuarios/{luis['id']}")
+    assert activo.status_code == 409 and activo.json()["detail"] == {"code": "usuario_activo", "message": "Solo se puede eliminar un usuario inactivo: desactívalo primero."}
+    assert sesion.get("/api/perfil").status_code == 200
+    assert super_admin.put(f"/api/usuarios/{luis['id']}", json={"activo": False}).status_code == 200
     respuesta = super_admin.delete(f"/api/usuarios/{luis['id']}")
     assert respuesta.status_code == 200
     assert sesion.get("/api/perfil").status_code == 401
@@ -237,6 +242,43 @@ def test_operador_no_administra_usuarios(super_admin: TestClient) -> None:
     assert eva.post("/api/usuarios", json={"correo": "z@empresa.test", "nombre": "Z", "rol": "operador", "contrasena": CONTRASENA}).status_code == 403
 
 
+# --- Tablero paginado ------------------------------------------------------------------------------
+
+def test_tablero_paginado_con_total_y_busqueda_en_correo_y_nombre(super_admin: TestClient) -> None:
+    for numero in range(1, 13):
+        alta(super_admin, f"persona{numero:02d}@empresa.test", nombre=f"Persona {numero:02d}")
+    alta(super_admin, "zeta@otra.test", nombre="Ana 50% Zeta")
+    primera = super_admin.get("/api/usuarios").json()
+    assert (primera["total"], primera["pagina"], primera["por_pagina"], len(primera["usuarios"])) == (14, 1, 10, 10)
+    assert primera["usuarios"][0]["superadmin"] is True  # ordenados por alta: el SuperAdmin primero
+    segunda = super_admin.get("/api/usuarios", params={"pagina": 2}).json()
+    assert [u["correo"] for u in segunda["usuarios"]] == ["persona10@empresa.test", "persona11@empresa.test", "persona12@empresa.test", "zeta@otra.test"]
+    assert super_admin.get("/api/usuarios", params={"pagina": 3}).json()["usuarios"] == []
+    por_correo = super_admin.get("/api/usuarios", params={"buscar": "OTRA.test"}).json()
+    assert (por_correo["total"], [u["correo"] for u in por_correo["usuarios"]]) == (1, ["zeta@otra.test"])
+    por_nombre = super_admin.get("/api/usuarios", params={"buscar": "persona 1", "por_pagina": 2}).json()
+    assert (por_nombre["total"], len(por_nombre["usuarios"])) == (3, 2)  # 10, 11 y 12
+    assert super_admin.get("/api/usuarios", params={"buscar": "50%"}).json()["total"] == 1  # % se toma literal
+    assert super_admin.get("/api/usuarios", params={"por_pagina": 0}).status_code == 422
+    # La lista para asignar cuentas trae a todos, sin paginar.
+    assert len(super_admin.get("/api/usuarios/cuentas").json()["usuarios"]) == 14
+
+
+def test_paginado_en_la_base_con_like() -> None:
+    motor = crear_motor("sqlite://")
+    Base.metadata.create_all(motor)
+    usuarios = UsuariosDb(fabrica_sesiones(motor))
+    for numero, nombre in enumerate(["Ana López", "Beto 100%", "Carla_X", "ana banana"], start=1):
+        usuarios.crear({"usuario": f"u{numero}", "nombre": nombre, "correo": f"u{numero}@empresa.test", "hash_contrasena": "x"})
+    usuarios.crear({"usuario": "borrado", "nombre": "Ana Borrada", "correo": None, "hash_contrasena": "x", "eliminado_en": "2026-11-30T10:00:00+00:00"})
+    filas, total = usuarios.buscar("ANA", 0, 10)
+    assert (total, [f["nombre"] for f in filas]) == (2, ["Ana López", "ana banana"])
+    assert usuarios.buscar("", 1, 2)[1] == 4 and [f["usuario"] for f in usuarios.buscar("", 1, 2)[0]] == ["u2", "u3"]
+    assert usuarios.buscar("%", 0, 10)[1] == 1 and usuarios.buscar("_", 0, 10)[1] == 1  # comodines literales
+    assert usuarios.buscar("u3@", 0, 10)[1] == 1
+    motor.dispose()
+
+
 # --- Bitácora --------------------------------------------------------------------------------------
 
 def test_bitacora_de_usuarios_dice_quien_y_nunca_guarda_contrasenas(super_admin: TestClient, _acceso_temporal: ServicioAcceso) -> None:
@@ -247,6 +289,7 @@ def test_bitacora_de_usuarios_dice_quien_y_nunca_guarda_contrasenas(super_admin:
     super_admin.put(f"/api/usuarios/{luis['id']}", json={"activo": True})
     super_admin.post("/api/perfil/contrasena", json={"actual": CONTRASENA, "nueva": claves[2]})
     hashes = [u["hash_contrasena"] for u in _acceso_temporal.usuarios.listar()]
+    super_admin.put(f"/api/usuarios/{luis['id']}", json={"activo": False})
     super_admin.delete(f"/api/usuarios/{luis['id']}")
     registrados = main.recepcion.eventos.listar(None, etapa="login", limite=500)
     for codigo in ("usuario_creado", "usuario_editado", "usuario_desactivado", "usuario_reactivado", "usuario_eliminado", "contrasena_restablecida"):
