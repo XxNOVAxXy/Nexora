@@ -2,7 +2,8 @@
 
 Solo agrega columnas que admiten NULL: no cambia ni borra nada de lo existente. Además mueve a
 ``documentos.recepcion`` lo que la versión anterior guardaba en ``datos["recepcion"]``; ``datos`` queda solo para la
-extracción (si no tenía nada más, queda en NULL).
+extracción (si no tenía nada más, queda en NULL). En MySQL 5.6 las columnas son LONGTEXT y el movimiento de datos
+requiere Alembic online (5.6 no tiene funciones JSON).
 
 Aplicar: ``alembic -c backend/alembic.ini upgrade head``.
 
@@ -17,28 +18,26 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import context, op
 
+from backend.app.db import JSONNexora
+
 revision: str = "0002_recepcion_origen_detalle"
 down_revision: Union[str, None] = "0001_baseline"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-documentos = sa.table("documentos", sa.column("id", sa.BigInteger()), sa.column("datos", sa.JSON(none_as_null=True)), sa.column("recepcion", sa.JSON(none_as_null=True)))
+documentos = sa.table("documentos", sa.column("id", sa.BigInteger()), sa.column("datos", JSONNexora(none_as_null=True)), sa.column("recepcion", JSONNexora(none_as_null=True)))
 
 
 def upgrade() -> None:
-    op.add_column("documentos", sa.Column("recepcion", sa.JSON(), nullable=True))
+    op.add_column("documentos", sa.Column("recepcion", JSONNexora(), nullable=True))
     op.add_column("eventos", sa.Column("origen", sa.String(15), nullable=True))
-    op.add_column("eventos", sa.Column("detalle", sa.JSON(), nullable=True))
+    op.add_column("eventos", sa.Column("detalle", JSONNexora(), nullable=True))
 
-    # Datos: datos["recepcion"] → recepcion. Con --sql (scripts para el DBA) no hay datos que leer: en MySQL se
-    # hace lo mismo con un UPDATE (las asignaciones van en orden: primero se copia, luego se quita de datos).
+    # Datos: datos["recepcion"] → recepcion. Con --sql no hay conexión ni datos que leer. En MySQL 5.6 tampoco hay
+    # funciones JSON, así que el script solo crea las columnas; el movimiento de datos se hace con Alembic online.
     if context.is_offline_mode():
         if op.get_context().dialect.name in {"mysql", "mariadb"}:
-            op.execute(
-                "UPDATE documentos SET "
-                "recepcion = CASE WHEN JSON_TYPE(JSON_EXTRACT(datos, '$.recepcion')) = 'NULL' THEN NULL ELSE JSON_EXTRACT(datos, '$.recepcion') END, "
-                "datos = CASE WHEN JSON_LENGTH(datos) = 1 THEN NULL ELSE JSON_REMOVE(datos, '$.recepcion') END "
-                "WHERE JSON_TYPE(datos) = 'OBJECT' AND JSON_CONTAINS_PATH(datos, 'one', '$.recepcion')")
+            op.execute("-- MySQL 5.6 no tiene funciones JSON: las columnas se crean vacías; para mover datos.recepcion a documentos.recepcion, aplica esta migración con Alembic online")
         else:
             op.execute("-- (al aplicarla de verdad, mueve datos.recepcion a la columna recepcion)")
         return

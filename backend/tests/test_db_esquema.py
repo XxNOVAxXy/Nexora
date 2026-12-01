@@ -20,18 +20,18 @@ from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.script import ScriptDirectory
 
-from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, PREFIJO_TABLAS, TABLA_VERSIONES, TABLAS_NUEVAS, Base, crear_motor
+from backend.app.db import NOMBRES_BASE, NOMBRES_TABLAS, PREFIJO_TABLAS, TABLA_VERSIONES, TABLAS_NUEVAS, Base, JSONNexora, crear_motor
 from scripts import generar_sql_bd
 
 RAIZ = Path(__file__).resolve().parents[2]
 ESQUEMA = RAIZ / "docs" / "db" / "instalacion_completa.sql"
-HEAD = "0005_usuario_pestanas"
+HEAD = "0006_indices_mysql56"
 # Las tablas que creó el script a mano (baseline): ningún downgrade las borra. ``sesiones`` (0003) sí se quita al bajar de la 0003.
 TABLAS_BASELINE = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos")
 VERSION = f"SELECT version_num FROM {TABLA_VERSIONES}"
 
 TIPOS = {"BIGINT": sa.BigInteger, "VARCHAR": sa.String, "CHAR": sa.CHAR, "TEXT": sa.Text, "BOOLEAN": sa.Boolean,
-         "DATETIME": sa.DateTime, "INT": sa.Integer, "JSON": sa.JSON}
+         "DATETIME": sa.DateTime, "INT": sa.Integer, "JSON": sa.JSON, "LONGTEXT": JSONNexora}
 
 
 COMENTARIO = r"COMMENT\s*=?\s*'((?:[^']|'')*)'"
@@ -100,7 +100,8 @@ class InstalacionCompleta(unittest.TestCase):
         pendientes = [str(ruta.relative_to(RAIZ)) for ruta in generar_sql_bd.desactualizados()]
         self.assertEqual(pendientes, [], "corre: python scripts/generar_sql_bd.py")
         nombres = sorted(ruta.name for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"))
-        self.assertEqual(nombres, ["0001_baseline.sql", "0002_recepcion_origen_detalle.sql", "0003_login.sql", "0004_prefijo_tablas.sql", "0005_usuario_pestanas.sql"])
+        self.assertEqual(nombres, ["0001_baseline.sql", "0002_recepcion_origen_detalle.sql", "0003_login.sql", "0004_prefijo_tablas.sql", "0005_usuario_pestanas.sql",
+                                   "0006_indices_mysql56.sql"])
         for ruta in generar_sql_bd.ACTUALIZACIONES.glob("*.sql"):
             texto = ruta.read_text(encoding="utf-8")
             with self.subTest(script=ruta.name):
@@ -170,11 +171,14 @@ class ModelosIgualAlEsquema(unittest.TestCase):
 
     def test_solo_tipos_genericos(self) -> None:
         # Nada de tipos de un dialecto (mysql.TINYINT, postgresql.JSONB...): el mismo modelo sirve en MySQL y PostgreSQL.
+        # JSONNexora es el tipo portable propio: elige el tipo del dialecto dentro de load_dialect_impl.
         for tabla in Base.metadata.tables.values():
             for columna in tabla.columns:
                 tipos = [columna.type, *getattr(columna.type, "_variant_mapping", {}).values()]
                 for tipo in tipos:
                     with self.subTest(columna=f"{tabla.name}.{columna.name}"):
+                        if isinstance(tipo, JSONNexora):
+                            continue
                         self.assertTrue(type(tipo).__module__.startswith("sqlalchemy.sql"), type(tipo).__module__)
 
 

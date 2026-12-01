@@ -10,3 +10,6 @@ storage/
 __pycache__/
 *.py[cod]
 Nexora/
+
+# Respaldos de la base (pueden contener datos reales)
+respaldo_*.sql

@@ -4,13 +4,14 @@ Por qué: la base del cliente es compartida (unas 400 tablas propias); lo de Nex
 y no chocar con lo suyo (en MySQL el nombre de una llave foránea es único en toda la base). El prefijo sale de
 NEXORA_PREFIJO_TABLAS (por defecto nexora_).
 
-No copia ni borra datos en MySQL:
+No copia ni borra datos en MySQL (compatible con 5.6, que no tiene RENAME INDEX):
   1. un único RENAME TABLE de las 6 tablas (atómico: se renombran todas o ninguna);
-  2. RENAME INDEX de los índices (ix_) y de las restricciones únicas (uq_, que en MySQL son índices);
-  3. las llaves foráneas no se pueden renombrar en MySQL: se quita cada una (DROP FOREIGN KEY) y se vuelve a crear
-     igual con el nombre nuevo. Si MySQL le había creado un índice implícito con el nombre de la llave (columna sin
-     otro índice), ese índice también se renombra.
-Los pasos 2 y 3 no son atómicos (MySQL no deshace DDL): respalda antes. downgrade regresa todos los nombres.
+  2. se quitan todas las llaves foráneas (DROP FOREIGN KEY) para poder tocar sus índices;
+  3. los índices (ix_) y las restricciones únicas (uq_, que en MySQL son índices) se quitan y se vuelven a crear con
+     el nombre nuevo (DROP INDEX + ADD INDEX / ADD UNIQUE INDEX);
+  4. cada llave foránea se vuelve a crear igual con el nombre nuevo. Si MySQL le había creado un índice implícito con
+     el nombre de la llave (columna sin otro índice), ese índice también se quita y se crea con el nombre nuevo.
+Los pasos 2 a 4 no son atómicos (MySQL no deshace DDL): respalda antes. downgrade regresa todos los nombres.
 
 La tabla de versiones (alembic_version → nexora_alembic_version) no la renombra esta migración: Alembic la lee antes
 de correr nada. Ver docs/db/LEEME.md (un solo RENAME TABLE antes de upgrade head).
@@ -45,6 +46,25 @@ UNICAS: dict[str, tuple[str, ...]] = {
     "cuentas_correo": ("uq_cuentas_usuario_correo",),
     "documentos": ("uq_documentos_adjunto",),
     "sesiones": ("uq_sesiones_token",),
+}
+# Columnas de cada índice/restricción única (la estructura que dejó la 0003; no depende de los modelos actuales).
+COLUMNAS_UNICAS: dict[str, tuple[str, ...]] = {
+    "uq_usuarios_usuario": ("usuario",),
+    "uq_cuentas_usuario_correo": ("usuario_id", "correo"),
+    "uq_documentos_adjunto": ("cuenta_id", "message_id", "part_id"),
+    "uq_sesiones_token": ("token_hash",),
+}
+COLUMNAS_INDICES: dict[str, tuple[str, ...]] = {
+    "ix_documentos_estado": ("estado",),
+    "ix_documentos_sha256": ("sha256",),
+    "ix_documentos_tipo": ("tipo", "aseguradora"),
+    "ix_envios_documento": ("documento_id", "fecha"),
+    "ix_envios_estado": ("estado",),
+    "ix_eventos_documento": ("documento_id", "fecha"),
+    "ix_eventos_fecha": ("fecha",),
+    "ix_eventos_codigo": ("codigo",),
+    "ix_sesiones_usuario": ("usuario_id",),
+    "ix_sesiones_actividad": ("ultima_actividad",),
 }
 # (tabla, llave, columna, tabla a la que apunta). Todas apuntan a ``id``.
 FORANEAS: tuple[tuple[str, str, str, str], ...] = (
@@ -89,17 +109,30 @@ def _mysql_si_existe_el_indice(tabla: str, indice: str, sentencia: str) -> None:
     op.execute("DEALLOCATE PREPARE nexora_paso")
 
 
+def _columnas(nombres: tuple[str, ...]) -> str:
+    return ", ".join(f"`{nombre}`" for nombre in nombres)
+
+
 def _mysql(antes: Nombre, despues: Nombre) -> None:
     op.execute("RENAME TABLE " + ", ".join(f"`{antes(base)}` TO `{despues(base)}`" for base in NOMBRES_BASE))
+    # Primero las llaves foráneas: si no, MySQL no deja quitar un índice que la llave esté usando.
+    for base, llave, _columna, _destino in FORANEAS:
+        op.execute(f"ALTER TABLE `{despues(base)}` DROP FOREIGN KEY `{antes(llave)}`")
     for base in NOMBRES_BASE:
-        cambios = [f"RENAME INDEX `{antes(indice)}` TO `{despues(indice)}`" for indice in (*UNICAS.get(base, ()), *INDICES.get(base, ()))]
-        if cambios:
-            op.execute(f"ALTER TABLE `{despues(base)}` " + ", ".join(cambios))
-    for base, llave, columna, destino in FORANEAS:
+        unicas = UNICAS.get(base, ())
+        indices = INDICES.get(base, ())
+        if not unicas and not indices:
+            continue
+        cambios = [f"DROP INDEX `{antes(indice)}`" for indice in (*unicas, *indices)]
+        cambios += [f"ADD UNIQUE INDEX `{despues(indice)}` ({_columnas(COLUMNAS_UNICAS[indice])})" for indice in unicas]
+        cambios += [f"ADD INDEX `{despues(indice)}` ({_columnas(COLUMNAS_INDICES[indice])})" for indice in indices]
+        op.execute(f"ALTER TABLE `{despues(base)}` " + ", ".join(cambios))
+    for base, llave, columna, _destino in FORANEAS:
         tabla = despues(base)
-        op.execute(f"ALTER TABLE `{tabla}` DROP FOREIGN KEY `{antes(llave)}`")
-        _mysql_si_existe_el_indice(tabla, antes(llave), f"ALTER TABLE `{tabla}` RENAME INDEX `{antes(llave)}` TO `{despues(llave)}`")
-        op.execute(f"ALTER TABLE `{tabla}` ADD CONSTRAINT `{despues(llave)}` FOREIGN KEY (`{columna}`) REFERENCES `{despues(destino)}` (`id`)")
+        _mysql_si_existe_el_indice(tabla, antes(llave),
+                                  f"ALTER TABLE `{tabla}` DROP INDEX `{antes(llave)}`, ADD INDEX `{despues(llave)}` (`{columna}`)")
+    for base, llave, columna, destino in FORANEAS:
+        op.execute(f"ALTER TABLE `{despues(base)}` ADD CONSTRAINT `{despues(llave)}` FOREIGN KEY (`{columna}`) REFERENCES `{despues(destino)}` (`id`)")
 
 
 # --- PostgreSQL: renombra en su lugar ---------------------------------------------------------------------------

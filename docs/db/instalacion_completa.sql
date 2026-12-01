@@ -1,7 +1,7 @@
 -- =====================================================================================================================
--- Nexora: instalación COMPLETA desde cero (MySQL 5.7.8+ / 8.x; MariaDB 10.5+)
+-- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0005_usuario_pestanas
+-- Versión de la estructura: 0006_indices_mysql56
 --
 -- Crea las 7 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
@@ -11,6 +11,8 @@
 -- Para actualizar una base que ya tiene Nexora, usa los scripts de actualizaciones/ (ver LEEME.md).
 --
 -- Fechas en UTC (Nexora conecta con time_zone = '+00:00'). Juego de caracteres utf8mb4 (acentos, ñ, emojis).
+-- MySQL 5.6.23+: ninguna columna de un índice pasa de VARCHAR(191) (767 bytes en utf8mb4), así que no hace falta
+-- innodb_large_prefix ni Barracuda. Las columnas JSON son LONGTEXT (5.6 no tiene tipo JSON); Nexora las serializa.
 -- Mantener IGUAL a los modelos (backend/app/db/modelos.py): lo revisa backend/tests/test_db_esquema.py.
 -- =====================================================================================================================
 
@@ -33,7 +35,7 @@ CREATE TABLE `nexora_usuarios` (
   `totp_secreto`      TEXT         NULL COMMENT 'Secreto del doble factor (TOTP), cifrado con NEXORA_LLAVE_CIFRADO',
   `totp_activo`       BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'Si el usuario tiene activado el doble factor',
   `totp_ultimo_paso`  BIGINT       NULL COMMENT 'Último código de doble factor usado: no se acepta dos veces',
-  `codigos_respaldo`  JSON         NULL COMMENT 'sha256 de los códigos de respaldo sin usar (cada uno sirve una vez)',
+  `codigos_respaldo`  LONGTEXT     NULL COMMENT 'JSON (texto): sha256 de los códigos de respaldo sin usar (cada uno sirve una vez)',
   CONSTRAINT `nexora_uq_usuarios_usuario` UNIQUE (`usuario`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: usuarios del login. Cada usuario tiene sus propias cuentas de correo';
 
@@ -42,7 +44,7 @@ CREATE TABLE `nexora_cuentas_correo` (
   `id`                 BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador de la cuenta',
   `usuario_id`         BIGINT       NOT NULL COMMENT 'Usuario dueño de la cuenta (nexora_usuarios.id)',
   `proveedor`          VARCHAR(10)  NOT NULL COMMENT 'Tipo de buzón: gmail o imap',
-  `correo`             VARCHAR(255) NOT NULL COMMENT 'Dirección de correo del buzón',
+  `correo`             VARCHAR(191) NOT NULL COMMENT 'Dirección de correo del buzón',
   `servidor_imap`      VARCHAR(255) NULL COMMENT 'Servidor IMAP (solo cuentas imap)',
   `puerto_imap`        INT          NULL COMMENT 'Puerto del servidor IMAP (solo cuentas imap)',
   `credencial_cifrada` TEXT         NOT NULL COMMENT 'Token OAuth o contraseña IMAP, cifrada con Fernet (llave en el .env)',
@@ -59,7 +61,7 @@ CREATE TABLE `nexora_cuentas_correo` (
 CREATE TABLE `nexora_documentos` (
   `id`             BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del documento',
   `cuenta_id`      BIGINT       NOT NULL COMMENT 'Buzón donde llegó (nexora_cuentas_correo.id)',
-  `message_id`     VARCHAR(255) NOT NULL COMMENT 'Identificador del correo en el buzón',
+  `message_id`     VARCHAR(191) NOT NULL COMMENT 'Identificador del correo en el buzón',
   `part_id`        VARCHAR(100) NOT NULL COMMENT 'Identificador del adjunto dentro del correo',
   `remitente`      VARCHAR(255) NULL COMMENT 'Quién envió el correo',
   `asunto`         VARCHAR(500) NULL COMMENT 'Asunto del correo',
@@ -75,10 +77,10 @@ CREATE TABLE `nexora_documentos` (
   `modo`           VARCHAR(10)  NULL COMMENT 'Cómo se extrajo: manual o ia',
   `estado`         VARCHAR(30)  NOT NULL DEFAULT 'leido' COMMENT 'leido, extraido, requiere_revision, captura_manual, enviado o error',
   `motivo`         VARCHAR(50)  NULL COMMENT 'Por qué no se extrajo: pdf_protegido, pdf_danado, pdf_escaneado...',
-  `datos`          JSON         NULL COMMENT 'Resultado de la extracción (mismo formato que SaveData)',
+  `datos`          LONGTEXT     NULL COMMENT 'JSON (texto): resultado de la extracción (mismo formato que SaveData)',
   `creado`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
   `actualizado`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
-  `recepcion`      JSON         NULL COMMENT 'Datos de la recepción: attachment_id, mime, diagnóstico y bandeja',
+  `recepcion`      LONGTEXT     NULL COMMENT 'JSON (texto): datos de la recepción: attachment_id, mime, diagnóstico y bandeja',
   CONSTRAINT `nexora_fk_documentos_cuenta` FOREIGN KEY (`cuenta_id`) REFERENCES `nexora_cuentas_correo`(`id`),
   CONSTRAINT `nexora_uq_documentos_adjunto` UNIQUE (`cuenta_id`, `message_id`, `part_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: cada adjunto recibido. El archivo vive en disco y aquí su ruta y sus datos';
@@ -96,7 +98,7 @@ CREATE TABLE `nexora_envios` (
   `intento`        INT         NOT NULL DEFAULT 1 COMMENT 'Número de intento para el mismo documento (1, 2, 3...)',
   `codigo_http`    INT         NULL COMMENT 'Código HTTP que respondió SaveData',
   `respuesta`      TEXT        NULL COMMENT 'Respuesta de SaveData',
-  `datos_enviados` JSON        NULL COMMENT 'Copia exacta de lo que se mandó',
+  `datos_enviados` LONGTEXT    NULL COMMENT 'JSON (texto): copia exacta de lo que se mandó',
   `fecha`          DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha del intento (UTC)',
   CONSTRAINT `nexora_fk_envios_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
   CONSTRAINT `nexora_fk_envios_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
@@ -116,7 +118,7 @@ CREATE TABLE `nexora_eventos` (
   `mensaje`      VARCHAR(1000) NULL COMMENT 'Descripción para la persona que revisa',
   `fecha`        DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo ocurrió (UTC)',
   `origen`       VARCHAR(15)   NULL COMMENT 'automatico, manual, reprocesar o configurar',
-  `detalle`      JSON          NULL COMMENT 'Datos pequeños del evento',
+  `detalle`      LONGTEXT      NULL COMMENT 'JSON (texto): datos pequeños del evento',
   CONSTRAINT `nexora_fk_eventos_documento` FOREIGN KEY (`documento_id`) REFERENCES `nexora_documentos`(`id`),
   CONSTRAINT `nexora_fk_eventos_cuenta`    FOREIGN KEY (`cuenta_id`)    REFERENCES `nexora_cuentas_correo`(`id`),
   CONSTRAINT `nexora_fk_eventos_usuario`   FOREIGN KEY (`usuario_id`)   REFERENCES `nexora_usuarios`(`id`)
@@ -157,4 +159,4 @@ CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0005_usuario_pestanas');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0006_indices_mysql56');

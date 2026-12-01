@@ -33,7 +33,7 @@ dominio. Cámbialos por los reales.
   En Windows, Apache Lounge (https://www.apachelounge.com) es la distribución habitual.
 - **Python 3.12 o superior** (se desarrolló con 3.14) con `venv`.
 - **Node.js 20 o superior** solo para compilar el frontend (puede hacerse en otro equipo y copiar `dist/`).
-- **MySQL 8.x o MariaDB 10.11+** (la base del cliente; Nexora solo crea sus tablas `nexora_*`).
+- **MySQL 5.6.23+, 5.7 u 8.x, o MariaDB 10.5+** (la base del cliente; Nexora solo crea sus tablas `nexora_*`). Funciona con la configuración de fábrica de MySQL 5.6 (sin `innodb_large_prefix` ni `Barracuda`): ningún índice pasa de 767 bytes.
 - Un **certificado TLS** para el dominio (de la CA de la empresa o Let's Encrypt).
 - Opcional: Tesseract OCR (PDFs escaneados en modo manual).
 
@@ -86,7 +86,7 @@ ejemplo). Si se pierde, las contraseñas IMAP, los tokens y los secretos de dobl
   ```powershell
   .\.venv\Scripts\alembic -c backend\alembic.ini current        # versión instalada
   .\.venv\Scripts\alembic -c backend\alembic.ini upgrade head   # aplica lo pendiente
-  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0005_usuario_pestanas)
+  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0006_indices_mysql56)
   ```
 
 Si antes usabas `NEXORA_ALMACEN=json` y quieres llevar los datos a la base: `scripts/importar_json_a_db.py`.

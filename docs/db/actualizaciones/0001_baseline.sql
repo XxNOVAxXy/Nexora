@@ -11,7 +11,10 @@
 --   En la base que ya existe (tablas creadas a mano) esta migración NO se ejecuta: se marca con
 --   alembic -c backend/alembic.ini stamp. upgrade solo sirve para una base vacía (p. ej. PostgreSQL nuevo)
 --   y se niega a correr si encuentra alguna de las tablas, con o sin prefijo; downgrade nunca borra tablas.
---   Una instalación nueva en MySQL se hace con docs/db/instalacion_completa.sql.
+--   Una instalación nueva en MySQL se hace con docs/db/instalacion_completa.sql. Las tablas se crean como InnoDB,
+--   utf8mb4_unicode_ci. Ninguna columna de un índice pasa de VARCHAR(191) (767 bytes en utf8mb4:
+--   el límite de MySQL 5.6 sin large_prefix); correo y message_id nacen así en una base nueva y la 0006 las ajusta
+--   en una base que ya existía.
 --
 -- Cómo correrlo (dentro de la base del cliente; respalda antes):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < 0001_baseline.sql
@@ -41,13 +44,13 @@ CREATE TABLE usuarios (
     actualizado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, 
     PRIMARY KEY (id), 
     CONSTRAINT uq_usuarios_usuario UNIQUE (usuario)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE cuentas_correo (
     id BIGINT NOT NULL AUTO_INCREMENT, 
     usuario_id BIGINT NOT NULL, 
     proveedor VARCHAR(10) NOT NULL, 
-    correo VARCHAR(255) NOT NULL, 
+    correo VARCHAR(191) NOT NULL, 
     servidor_imap VARCHAR(255), 
     puerto_imap INTEGER, 
     credencial_cifrada TEXT NOT NULL, 
@@ -59,12 +62,12 @@ CREATE TABLE cuentas_correo (
     PRIMARY KEY (id), 
     CONSTRAINT fk_cuentas_usuario FOREIGN KEY(usuario_id) REFERENCES usuarios (id), 
     CONSTRAINT uq_cuentas_usuario_correo UNIQUE (usuario_id, correo)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE TABLE documentos (
     id BIGINT NOT NULL AUTO_INCREMENT, 
     cuenta_id BIGINT NOT NULL, 
-    message_id VARCHAR(255) NOT NULL, 
+    message_id VARCHAR(191) NOT NULL, 
     part_id VARCHAR(100) NOT NULL, 
     remitente VARCHAR(255), 
     asunto VARCHAR(500), 
@@ -80,13 +83,13 @@ CREATE TABLE documentos (
     modo VARCHAR(10), 
     estado VARCHAR(30) NOT NULL DEFAULT 'leido', 
     motivo VARCHAR(50), 
-    datos JSON, 
+    datos LONGTEXT, 
     creado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
     actualizado DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, 
     PRIMARY KEY (id), 
     CONSTRAINT fk_documentos_cuenta FOREIGN KEY(cuenta_id) REFERENCES cuentas_correo (id), 
     CONSTRAINT uq_documentos_adjunto UNIQUE (cuenta_id, message_id, part_id)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE INDEX ix_documentos_estado ON documentos (estado);
 
@@ -103,12 +106,12 @@ CREATE TABLE envios (
     intento INTEGER NOT NULL DEFAULT 1, 
     codigo_http INTEGER, 
     respuesta TEXT, 
-    datos_enviados JSON, 
+    datos_enviados LONGTEXT, 
     fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
     PRIMARY KEY (id), 
     CONSTRAINT fk_envios_documento FOREIGN KEY(documento_id) REFERENCES documentos (id), 
     CONSTRAINT fk_envios_usuario FOREIGN KEY(usuario_id) REFERENCES usuarios (id)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE INDEX ix_envios_documento ON envios (documento_id, fecha);
 
@@ -128,7 +131,7 @@ CREATE TABLE eventos (
     CONSTRAINT fk_eventos_documento FOREIGN KEY(documento_id) REFERENCES documentos (id), 
     CONSTRAINT fk_eventos_cuenta FOREIGN KEY(cuenta_id) REFERENCES cuentas_correo (id), 
     CONSTRAINT fk_eventos_usuario FOREIGN KEY(usuario_id) REFERENCES usuarios (id)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE INDEX ix_eventos_documento ON eventos (documento_id, fecha);
 

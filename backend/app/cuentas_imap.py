@@ -30,7 +30,7 @@ class CuentaImapRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    correo: str = Field(min_length=3, max_length=254)
+    correo: str = Field(min_length=3, max_length=191)  # nexora_cuentas_correo.correo es VARCHAR(191) (índice único en MySQL 5.6)
     servidor: str = Field(min_length=1, max_length=253)
     puerto: int = Field(ge=1, le=65535)
     seguridad: str = Field(default="ssl")

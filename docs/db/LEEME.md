@@ -9,7 +9,7 @@ El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defec
 | Archivo | Para qué |
 |---|---|
 | `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
-| `actualizaciones/0001_baseline.sql` … `0005_usuario_pestanas.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+| `actualizaciones/0001_baseline.sql` … `0006_indices_mysql56.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
 
 > **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
 > 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
@@ -39,7 +39,15 @@ Se corre **dentro de la base del cliente**: no crea ni cambia la base, ni toca n
    ```
 4. Verifica la versión (sección C).
 
-Collation: `utf8mb4_unicode_ci`, que existe en MySQL 5.7 y 8.x y en MariaDB.
+Collation: `utf8mb4_unicode_ci`, que existe en MySQL 5.6.23+, 5.7, 8.x y en MariaDB.
+
+MySQL 5.6.23+ no tiene tipo ni funciones JSON: las columnas JSON (datos, recepción, detalle, etc.) se guardan como
+`LONGTEXT` y Nexora las serializa en Python. En MySQL 5.7.8+ se sigue usando JSON nativo.
+
+Índices: en MySQL 5.6 sin `innodb_large_prefix` (lo de fábrica) una columna de un índice no puede pasar de 767 bytes,
+que en utf8mb4 es `VARCHAR(191)`. Ninguna columna de un índice de Nexora lo pasa (`correo` de las cuentas y
+`message_id` son `VARCHAR(191)` desde la 0006), así que no hace falta `Barracuda`, `innodb_large_prefix` ni
+`ROW_FORMAT=DYNAMIC`.
 
 ## B. Actualizar una base que ya tiene Nexora
 
@@ -54,6 +62,9 @@ mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < docs\db\actua
 ```
 
 Después de cada uno, la tabla de versiones debe decir la versión del script. Si un script falla, no sigas con el siguiente.
+
+En MySQL 5.6, el script `0002` crea las columnas pero **no** mueve `datos["recepcion"]` a `documentos.recepcion`
+(5.6 no tiene funciones JSON). Para mover esos datos, aplica la 0002 con Alembic online (sección B2).
 
 ### B2. Con Python (desde la carpeta del proyecto)
 
@@ -76,20 +87,21 @@ RENAME TABLE alembic_version TO nexora_alembic_version;
 
 Si se te olvida, `alembic upgrade head` se detiene sin tocar nada y te dice este mismo paso. Una `alembic_version` de otro sistema en la misma base nunca se mira ni se cambia.
 
-La 0004 no copia ni borra datos (requiere MySQL 5.7+ o MariaDB 10.5.2+):
+La 0004 no copia ni borra datos (compatible con MySQL 5.6.23+ y MariaDB 10.5+; no usa `RENAME INDEX`):
 
 1. `RENAME TABLE` de las 6 tablas en una sola instrucción (se renombran todas o ninguna);
-2. `RENAME INDEX` de los índices `ix_` y de las restricciones únicas `uq_` (en MySQL son índices);
-3. cada llave foránea se quita (`DROP FOREIGN KEY`) y se vuelve a crear igual con el nombre `nexora_fk_…` (MySQL no permite renombrarlas). Si MySQL le había creado un índice implícito con el nombre de la llave, también se renombra.
+2. se quitan todas las llaves foráneas (`DROP FOREIGN KEY`) para poder tocar sus índices;
+3. los índices `ix_` y las restricciones únicas `uq_` (en MySQL son índices) se quitan y se vuelven a crear con el nombre `nexora_…` (`DROP INDEX` + `ADD INDEX` / `ADD UNIQUE INDEX`);
+4. cada llave foránea se vuelve a crear igual con el nombre `nexora_fk_…` (MySQL no permite renombrarlas). Si MySQL le había creado un índice implícito con el nombre de la llave, también se quita y se crea con el nombre nuevo.
 
-Si ya existiera una tabla con el nombre nuevo, se detiene antes de tocar nada. Los pasos 2 y 3 **no son atómicos** (MySQL no deshace cambios de estructura): si algo falla a la mitad, restaura el respaldo en vez de volver a correrla.
+Si ya existiera una tabla con el nombre nuevo, se detiene antes de tocar nada. Los pasos 2 a 4 **no son atómicos** (MySQL no deshace cambios de estructura): si algo falla a la mitad, restaura el respaldo en vez de volver a correrla.
 
 Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los nombres originales (la tabla de versiones sigue llamándose `nexora_alembic_version`; si vuelves a una versión de Nexora anterior a la 0004, renómbrala también a `alembic_version`).
 
 ## C. Verificar la versión instalada
 
 ```sql
-SELECT version_num FROM nexora_alembic_version;           -- hoy: 0005_usuario_pestanas
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0006_indices_mysql56
 SHOW TABLES LIKE 'nexora\_%';                             -- las 7 tablas + nexora_alembic_version
 ```
 
@@ -102,14 +114,15 @@ O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_a
 | `0003_login` | Bloqueo y doble factor en `usuarios`; la tabla `sesiones`. |
 | `0004_prefijo_tablas` | El prefijo `nexora_` en todas las tablas (y en la de versiones). |
 | `0005_usuario_pestanas` | La tabla `nexora_usuario_pestanas` (qué pestañas ve cada operador). A cada operador que ya existía le da Correos, Extracción, Captura manual y Envíos, lo que veía por su rol. |
+| `0006_indices_mysql56` | `nexora_cuentas_correo.correo` y `nexora_documentos.message_id` pasan de `VARCHAR(255)` a `VARCHAR(191)` para que sus índices únicos quepan en MySQL 5.6 (767 bytes en utf8mb4). Antes revisa que ningún valor pase de 191 caracteres y, si alguno pasa, se detiene sin cambiar nada. Conserva el comentario de cada columna. |
 
 ## D. Cambiar el prefijo (cuando haya nombre final del producto)
 
 1. `NEXORA_PREFIJO_TABLAS=<nuevo>_` en el `.env` (solo minúsculas, números y `_`).
 2. `python scripts/generar_sql_bd.py`: vuelve a escribir los scripts y cambia el prefijo de `instalacion_completa.sql`.
 3. Mientras ninguna base tenga Nexora instalado, con eso basta. En una base que **ya** lo tiene hay que renombrar
-   tablas, índices, únicas y llaves foráneas: eso es una migración nueva (como la 0004: `RENAME TABLE`, `RENAME INDEX`
-   y quitar/volver a crear cada llave) con su script, no un paso a mano.
+   tablas, índices, únicas y llaves foráneas: eso es una migración nueva (como la 0004: `RENAME TABLE`, quitar/volver
+   a crear índices y únicas con `DROP`/`ADD`, y quitar/volver a crear cada llave) con su script, no un paso a mano.
 
 ## Desarrollo: configuración local
 

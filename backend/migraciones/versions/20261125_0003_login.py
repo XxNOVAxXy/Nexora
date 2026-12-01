@@ -6,7 +6,8 @@ TOTP cifrado, último código usado y códigos de respaldo). Las sesiones necesi
 lleva un token aleatorio y aquí se guarda su sha256, el usuario y la última actividad (vencen por inactividad).
 
 Solo agrega: columnas que admiten NULL o tienen DEFAULT y una tabla nueva. No cambia ni borra nada de lo
-existente. Aplicar: ``alembic -c backend/alembic.ini upgrade head``.
+existente. En MySQL 5.6 ``codigos_respaldo`` es LONGTEXT (JSON serializado en Python). La tabla ``sesiones`` se crea
+InnoDB y utf8mb4_unicode_ci. Aplicar: ``alembic -c backend/alembic.ini upgrade head``.
 
 Revision ID: 0003_login
 Revises: 0002_recepcion_origen_detalle
@@ -18,6 +19,8 @@ from typing import Sequence, Union
 
 import sqlalchemy as sa
 from alembic import op
+
+from backend.app.db import JSONNexora
 
 revision: str = "0003_login"
 down_revision: Union[str, None] = "0002_recepcion_origen_detalle"
@@ -31,7 +34,7 @@ def upgrade() -> None:
     op.add_column("usuarios", sa.Column("totp_secreto", sa.Text(), nullable=True))
     op.add_column("usuarios", sa.Column("totp_activo", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.add_column("usuarios", sa.Column("totp_ultimo_paso", sa.BigInteger(), nullable=True))
-    op.add_column("usuarios", sa.Column("codigos_respaldo", sa.JSON(), nullable=True))
+    op.add_column("usuarios", sa.Column("codigos_respaldo", JSONNexora(), nullable=True))
 
     id_grande = sa.BigInteger().with_variant(sa.Integer(), "sqlite")
     ahora = sa.text("CURRENT_TIMESTAMP")
@@ -47,6 +50,7 @@ def upgrade() -> None:
         sa.Column("agente", sa.String(255), nullable=True),
         sa.ForeignKeyConstraint(["usuario_id"], ["usuarios.id"], name="fk_sesiones_usuario"),
         sa.UniqueConstraint("token_hash", name="uq_sesiones_token"),
+        mysql_engine="InnoDB", mysql_charset="utf8mb4", mysql_collate="utf8mb4_unicode_ci",
     )
     op.create_index("ix_sesiones_usuario", "sesiones", ["usuario_id"])
     op.create_index("ix_sesiones_actividad", "sesiones", ["ultima_actividad"])

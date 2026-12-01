@@ -6,7 +6,8 @@ foráneas también: ``nombre("fk_envios_usuario")`` → ``nexora_fk_envios_usuar
 
 Solo tipos genéricos de SQLAlchemy, para que el mismo modelo sirva en MySQL y en PostgreSQL:
 BIGINT → BigInteger (en SQLite de pruebas, Integer para que el id sea autoincremental), VARCHAR(n) → String(n),
-CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime (sin zona: siempre UTC), JSON → JSON.
+CHAR(64) → CHAR(64), TEXT → Text, BOOLEAN → Boolean, DATETIME → DateTime (sin zona: siempre UTC), JSON → JSONNexora
+(JSON nativo en MySQL 5.7+/PostgreSQL y LONGTEXT con serialización en Python en MySQL 5.6).
 
 Estos modelos no crean ni cambian tablas: la estructura la llevan las migraciones de Alembic (``backend/migraciones``)
 y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, ``eventos.origen`` y
@@ -24,7 +25,6 @@ from typing import Any
 
 from sqlalchemy import (
     CHAR,
-    JSON,
     BigInteger,
     Boolean,
     DateTime,
@@ -42,12 +42,13 @@ from sqlalchemy import (
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from .prefijo import NOMBRES_TABLAS, nombre, tabla
+from .tipos import JSONNexora
 
 # BIGINT AUTO_INCREMENT (PG: BIGSERIAL). SQLite solo autoincrementa INTEGER PRIMARY KEY.
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -76,7 +77,7 @@ class Usuario(Base):
     totp_secreto: Mapped[str | None] = mapped_column(Text, nullable=True)
     totp_activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     totp_ultimo_paso: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    codigos_respaldo: Mapped[Any] = mapped_column(JSON, nullable=True)
+    codigos_respaldo: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
 
 
 class CuentaCorreo(Base):
@@ -86,7 +87,8 @@ class CuentaCorreo(Base):
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_cuentas_usuario")), nullable=False)
     proveedor: Mapped[str] = mapped_column(String(10), nullable=False)
-    correo: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Alembic 0006: VARCHAR(191) para que el índice único quepa en MySQL 5.6 (767 bytes en utf8mb4).
+    correo: Mapped[str] = mapped_column(String(191), nullable=False)
     servidor_imap: Mapped[str | None] = mapped_column(String(255), nullable=True)
     puerto_imap: Mapped[int | None] = mapped_column(Integer, nullable=True)
     credencial_cifrada: Mapped[str] = mapped_column(Text, nullable=False)
@@ -108,7 +110,7 @@ class Documento(Base):
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     cuenta_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuentas_correo')}.id", name=nombre("fk_documentos_cuenta")), nullable=False)
-    message_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    message_id: Mapped[str] = mapped_column(String(191), nullable=False)  # Alembic 0006: 191 (índice único en MySQL 5.6)
     part_id: Mapped[str] = mapped_column(String(100), nullable=False)
     remitente: Mapped[str | None] = mapped_column(String(255), nullable=True)
     asunto: Mapped[str | None] = mapped_column(String(500), nullable=True)
@@ -124,11 +126,11 @@ class Documento(Base):
     modo: Mapped[str | None] = mapped_column(String(10), nullable=True)
     estado: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'leido'"))
     motivo: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    datos: Mapped[Any] = mapped_column(JSON, nullable=True)
+    datos: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
     actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now())
     # Alembic 0002: datos de la recepción (attachment_id, mime, diagnostico, bandeja); ``datos`` queda para la extracción.
-    recepcion: Mapped[Any] = mapped_column(JSON, nullable=True)
+    recepcion: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
 
 
 class Envio(Base):
@@ -146,7 +148,7 @@ class Envio(Base):
     intento: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"))
     codigo_http: Mapped[int | None] = mapped_column(Integer, nullable=True)
     respuesta: Mapped[str | None] = mapped_column(Text, nullable=True)
-    datos_enviados: Mapped[Any] = mapped_column(JSON, nullable=True)
+    datos_enviados: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
     fecha: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
 
 
@@ -169,7 +171,7 @@ class Evento(Base):
     fecha: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
     # Alembic 0002.
     origen: Mapped[str | None] = mapped_column(String(15), nullable=True)
-    detalle: Mapped[Any] = mapped_column(JSON, nullable=True)
+    detalle: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
 
 
 class Sesion(Base):
@@ -201,10 +203,12 @@ class UsuarioPestana(Base):
     __table_args__ = (
         UniqueConstraint("usuario_id", "pestana", name=nombre("uq_usuario_pestanas")),
         Index(nombre("ix_usuario_pestanas_usuario"), "usuario_id"),
+        {"comment": "Nexora: pestañas que ve cada operador (permisos por pestaña)"},
     )
 
-    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
     usuario_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('usuarios')}.id", name=nombre("fk_usuario_pestanas_usuario"), ondelete="CASCADE"),
-                                            nullable=False)
-    pestana: Mapped[str] = mapped_column(String(40), nullable=False)
-    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA)
+                                            nullable=False, comment="Operador al que se le da la pestaña (nexora_usuarios.id); los administradores ven todas")
+    pestana: Mapped[str] = mapped_column(String(40), nullable=False,
+                                         comment="Id de la pestaña del catálogo (src/compartido/pestanas.json): correos, extraccion, captura, envios, config.*, imap")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se asignó (UTC)")

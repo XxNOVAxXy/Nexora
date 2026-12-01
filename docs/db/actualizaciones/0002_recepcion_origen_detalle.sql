@@ -10,7 +10,8 @@
 --
 --   Solo agrega columnas que admiten NULL: no cambia ni borra nada de lo existente. Además mueve a
 --   documentos.recepcion lo que la versión anterior guardaba en datos["recepcion"]; datos queda solo para la
---   extracción (si no tenía nada más, queda en NULL).
+--   extracción (si no tenía nada más, queda en NULL). En MySQL 5.6 las columnas son LONGTEXT y el movimiento de datos
+--   requiere Alembic online (5.6 no tiene funciones JSON).
 --
 --   Aplicar: alembic -c backend/alembic.ini upgrade head.
 --
@@ -24,12 +25,12 @@ SET NAMES utf8mb4;
 
 -- Running upgrade 0001_baseline -> 0002_recepcion_origen_detalle
 
-ALTER TABLE documentos ADD COLUMN recepcion JSON;
+ALTER TABLE documentos ADD COLUMN recepcion LONGTEXT;
 
 ALTER TABLE eventos ADD COLUMN origen VARCHAR(15);
 
-ALTER TABLE eventos ADD COLUMN detalle JSON;
+ALTER TABLE eventos ADD COLUMN detalle LONGTEXT;
 
-UPDATE documentos SET recepcion = CASE WHEN JSON_TYPE(JSON_EXTRACT(datos, '$.recepcion')) = 'NULL' THEN NULL ELSE JSON_EXTRACT(datos, '$.recepcion') END, datos = CASE WHEN JSON_LENGTH(datos) = 1 THEN NULL ELSE JSON_REMOVE(datos, '$.recepcion') END WHERE JSON_TYPE(datos) = 'OBJECT' AND JSON_CONTAINS_PATH(datos, 'one', '$.recepcion');
+-- MySQL 5.6 no tiene funciones JSON: las columnas se crean vacías; para mover datos.recepcion a documentos.recepcion, aplica esta migración con Alembic online;
 
 UPDATE nexora_alembic_version SET version_num='0002_recepcion_origen_detalle' WHERE nexora_alembic_version.version_num = '0001_baseline';

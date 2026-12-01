@@ -14,7 +14,8 @@
 --   lleva un token aleatorio y aquí se guarda su sha256, el usuario y la última actividad (vencen por inactividad).
 --
 --   Solo agrega: columnas que admiten NULL o tienen DEFAULT y una tabla nueva. No cambia ni borra nada de lo
---   existente. Aplicar: alembic -c backend/alembic.ini upgrade head.
+--   existente. En MySQL 5.6 codigos_respaldo es LONGTEXT (JSON serializado en Python). La tabla sesiones se crea
+--   InnoDB y utf8mb4_unicode_ci. Aplicar: alembic -c backend/alembic.ini upgrade head.
 --
 -- Cómo correrlo (dentro de la base del cliente; respalda antes):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < 0003_login.sql
@@ -36,7 +37,7 @@ ALTER TABLE usuarios ADD COLUMN totp_activo BOOL NOT NULL DEFAULT false;
 
 ALTER TABLE usuarios ADD COLUMN totp_ultimo_paso BIGINT;
 
-ALTER TABLE usuarios ADD COLUMN codigos_respaldo JSON;
+ALTER TABLE usuarios ADD COLUMN codigos_respaldo LONGTEXT;
 
 CREATE TABLE sesiones (
     id BIGINT NOT NULL AUTO_INCREMENT, 
@@ -50,7 +51,7 @@ CREATE TABLE sesiones (
     PRIMARY KEY (id), 
     CONSTRAINT fk_sesiones_usuario FOREIGN KEY(usuario_id) REFERENCES usuarios (id), 
     CONSTRAINT uq_sesiones_token UNIQUE (token_hash)
-);
+)ENGINE=InnoDB CHARSET=utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 CREATE INDEX ix_sesiones_usuario ON sesiones (usuario_id);
 

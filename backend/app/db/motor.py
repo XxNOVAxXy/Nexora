@@ -1,6 +1,7 @@
 """Motor y sesiones de la base de datos a partir de ``DATABASE_URL``.
 
-- MySQL/MariaDB (``mysql+pymysql://...``): cada conexión fija ``time_zone = '+00:00'`` (UTC) y ``utf8mb4``.
+- MySQL/MariaDB (``mysql+pymysql://...``): cada conexión fija ``time_zone = '+00:00'`` (UTC), ``utf8mb4`` y
+  ``utf8mb4_unicode_ci`` (salvo que la URL indique otra collation).
 - PostgreSQL (``postgresql+psycopg://...``): cada conexión fija ``TimeZone = 'UTC'``.
 - SQLite en memoria (``sqlite://``): solo para pruebas; una sola conexión compartida entre hilos.
 """
@@ -48,7 +49,11 @@ def crear_motor(url: str, **opciones: Any) -> Engine:
 
     connect_args: dict[str, Any] = {}
     if dialecto in {"mysql", "mariadb"}:
-        connect_args = {"init_command": "SET time_zone = '+00:00'", "charset": datos_url.query.get("charset", "utf8mb4")}
+        connect_args = {
+            "init_command": "SET time_zone = '+00:00'",
+            "charset": datos_url.query.get("charset", "utf8mb4"),
+            "collation": datos_url.query.get("collation", "utf8mb4_unicode_ci"),
+        }
     elif dialecto == "postgresql":
         connect_args = {"options": "-c TimeZone=UTC"}
     return create_engine(url, pool_pre_ping=True, pool_recycle=3600, connect_args=connect_args, **opciones)

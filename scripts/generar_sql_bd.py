@@ -43,9 +43,9 @@ AVISOS: dict[str, list[str]] = {
         f"    SELECT version_num FROM {VERSIONES_BASE};",
         f"    RENAME TABLE {VERSIONES_BASE} TO {TABLA_VERSIONES};",
         "El RENAME TABLE de abajo es uno solo: se renombran las 6 tablas o ninguna. No copia ni borra datos.",
-        "Lo que sigue (RENAME INDEX; DROP/ADD de cada llave foránea) no es atómico: si algo falla a la mitad, no lo",
+        "Lo que sigue (DROP/ADD de índices, únicas y llaves foráneas) no es atómico: si algo falla a la mitad, no lo",
         "vuelvas a correr completo; restaura el respaldo o termina a mano los pasos que faltaron.",
-        "Requiere MySQL 5.7+ / MariaDB 10.5.2+ (RENAME INDEX).",
+        "Compatible con MySQL 5.6.23+ / MariaDB 10.5+: no usa RENAME INDEX.",
     ],
 }
 

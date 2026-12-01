@@ -198,13 +198,15 @@ class SqlMysql(unittest.TestCase):
     def test_0004_renombra_tablas_indices_unicas_y_llaves(self) -> None:
         sql = self.generar(f"{ANTES}:{HEAD}")
         self.assertIn("RENAME TABLE " + ", ".join(f"`{n}` TO `{tabla(n)}`" for n in NOMBRES_BASE), sql)
-        self.assertIn("ALTER TABLE `nexora_documentos` RENAME INDEX `uq_documentos_adjunto` TO `nexora_uq_documentos_adjunto`, "
-                      "RENAME INDEX `ix_documentos_estado` TO `nexora_ix_documentos_estado`", sql)
+        self.assertIn("ALTER TABLE `nexora_documentos` DROP INDEX `uq_documentos_adjunto`, DROP INDEX `ix_documentos_estado`", sql)
+        self.assertIn("ADD UNIQUE INDEX `nexora_uq_documentos_adjunto` (`cuenta_id`, `message_id`, `part_id`)", sql)
+        self.assertIn("ADD INDEX `nexora_ix_documentos_estado` (`estado`)", sql)
+        self.assertNotIn("RENAME INDEX", sql)
         self.assertIn("ALTER TABLE `nexora_envios` DROP FOREIGN KEY `fk_envios_usuario`", sql)
         self.assertIn("ALTER TABLE `nexora_envios` ADD CONSTRAINT `nexora_fk_envios_usuario` FOREIGN KEY (`usuario_id`) REFERENCES `nexora_usuarios` (`id`)", sql)
-        # El índice implícito de la llave (si MySQL lo creó) se renombra solo si existe.
+        # El índice implícito de la llave (si MySQL lo creó) se quita y se crea con el nombre nuevo solo si existe.
         self.assertIn("AND table_name = 'nexora_envios' AND index_name = 'fk_envios_usuario'", sql)
-        self.assertIn("RENAME INDEX `fk_envios_usuario` TO `nexora_fk_envios_usuario`", sql)
+        self.assertIn("DROP INDEX `fk_envios_usuario`, ADD INDEX `nexora_fk_envios_usuario` (`usuario_id`)", sql)
         # Solo las tablas que renombra la 0004 (las de migraciones posteriores nacen ya con el prefijo).
         modelos = {r.name for nombre_tabla, t in Base.metadata.tables.items() if nombre_tabla in RENOMBRADAS for r in (*t.indexes, *t.constraints) if r.name}
         for nombre in modelos:
