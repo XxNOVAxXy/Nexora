@@ -191,7 +191,7 @@ const DETALLES: Record<Confirmacion['accion'], string> = {
 const EXITOS: Record<Confirmacion['accion'], string> = { desactivar: 'Usuario desactivado.', activar: 'Usuario activado.', eliminar: 'Usuario eliminado.' }
 
 /** Confirmación Sí / No de Nexora (no la del navegador). «No» tiene el foco: Enter no confirma por accidente. */
-function ConfirmarSiNo({ pregunta, detalle, ocupado, onSi, onNo }: { pregunta: string; detalle: ReactNode; ocupado: boolean; onSi: () => void; onNo: () => void }) {
+export function ConfirmarSiNo({ pregunta, detalle, ocupado, onSi, onNo }: { pregunta: string; detalle: ReactNode; ocupado: boolean; onSi: () => void; onNo: () => void }) {
   const no = useRef<HTMLButtonElement>(null)
   useEffect(() => { no.current?.focus() }, [])
   useEffect(() => {

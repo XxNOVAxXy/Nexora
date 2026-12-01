@@ -25,11 +25,14 @@ export const puedeVer = (estado: ConPestanas, id: string) => pestanasPermitidas(
 
 export const pestanaPorId = (id: string) => CATALOGO_PESTANAS.find((pestana) => pestana.id === id) ?? null
 
-/** La pestaña a la que pertenece una dirección (``/configuracion/savedata`` → ``config.savedata``). */
+/** La pestaña a la que pertenece una dirección (``/configuracion/conectores`` → ``config.savedata``). */
 export function pestanaDeRuta(ruta: string): Pestana | null {
   const limpia = ruta.replace(/\/+$/, '') || '/'
   return CATALOGO_PESTANAS.find((pestana) => limpia === pestana.ruta || limpia.startsWith(`${pestana.ruta}/`)) ?? null
 }
+
+/** Pestaña de una sección de Configuración (``conectores`` → ``config.savedata``, que conserva su id de antes). */
+export const pestanaDeSeccionConfig = (seccion: string) => pestanaDeRuta(`/configuracion/${seccion}`)?.id ?? `config.${seccion}`
 
 /** Primera pantalla tras el login: la primera pestaña permitida (sin ninguna: el aviso «Sin pestañas asignadas»). */
 export function primeraRuta(estado: ConPestanas): string {

@@ -343,15 +343,15 @@ describe('Permisos por pestaña', () => {
 
   it('Configuración lleva a la primera sección permitida y bloquea las demás', async () => {
     pintarApp('operador', '/configuracion', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
     cleanup()
     pintarApp('operador', '/configuracion/ia', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
     expect(screen.getByRole('alert').textContent).toContain('Configuración de IA')
     cleanup()
     // La cuenta de correo (antes Configuración → Conexiones) es solo de administradores.
     pintarApp('operador', '/configuracion/conexiones', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
     expect(screen.getByRole('alert').textContent).toContain('Correo')
   })
 
@@ -384,7 +384,7 @@ describe('Permisos por pestaña', () => {
     expect((within(grupo).getByRole('checkbox', { name: 'Usuarios (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     expect((within(grupo).getByRole('checkbox', { name: 'Acceso (login) (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Extracción' }))
-    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'SaveData' }))
+    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Conectores' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Guardar cambios' }))
     await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', expect.objectContaining({ pestanas: ['correos', 'config.savedata'] })))
     // Para un administrador no hay casillas: ve todo.

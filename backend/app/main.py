@@ -32,6 +32,8 @@ from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
+from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, probar as probar_conector
+from .seguridad import CredencialIlegible
 from .savedata import EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
 from .tipos_documento import (
     TIPO_EC_ID,
@@ -88,6 +90,8 @@ app.add_middleware(
 gemini = GeminiSettings()
 almacen = AlmacenExtracciones(settings.extracciones_path)
 savedata_config = SaveDataConfig(settings.savedata_settings_path)
+# Conectores: el «SaveData» de siempre se crea solo (URL de SAVEDATA_URL, leída en cada uso).
+conectores = AlmacenConectores(settings.conectores_path, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 configuracion = ConfiguracionCuenta(settings.configuracion_path)
 clasificaciones = AlmacenClasificaciones(settings.clasificaciones_path)
 # Configuración de campos por cuenta; mientras no se guarde, se deduce de las extracciones guardadas.
@@ -1007,6 +1011,69 @@ def obtener_config_savedata() -> dict[str, Any]:
 def guardar_config_savedata(payload: SaveDataConfigRequest) -> dict[str, Any]:
     savedata_config.guardar(payload)
     return obtener_config_savedata()
+
+
+# --- Conectores (Configuración → Conectores) ------------------------------------------------------
+
+def _error_conector(error: Exception) -> HTTPException:
+    if isinstance(error, ConectorInvalido):
+        return HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error)})
+    if isinstance(error, LlaveCifradoInvalida):
+        return HTTPException(status_code=503, detail={"code": "sin_llave", "message": f"Para guardar o usar headers sensibles hace falta la llave de cifrado: {error}"})
+    if isinstance(error, CredencialIlegible):
+        return HTTPException(status_code=503, detail={"code": "credencial_ilegible", "message": str(error)})
+    raise error
+
+
+@app.get("/api/conectores")
+def listar_conectores() -> dict[str, Any]:
+    return {"conectores": conectores.listar()}
+
+
+@app.post("/api/conectores")
+def crear_conector(payload: ConectorRequest) -> dict[str, Any]:
+    try:
+        return {"conector": conectores.guardar(payload)}
+    except (ConectorInvalido, LlaveCifradoInvalida, CredencialIlegible) as error:
+        raise _error_conector(error) from error
+
+
+@app.put("/api/conectores/{conector_id}")
+def editar_conector(conector_id: str, payload: ConectorRequest) -> dict[str, Any]:
+    try:
+        return {"conector": conectores.guardar(payload, conector_id)}
+    except (ConectorInvalido, LlaveCifradoInvalida, CredencialIlegible) as error:
+        raise _error_conector(error) from error
+
+
+class ActivoRequest(BaseModel):
+    activo: bool
+
+
+@app.put("/api/conectores/{conector_id}/activo")
+def activar_conector(conector_id: str, payload: ActivoRequest) -> dict[str, Any]:
+    try:
+        return {"conector": conectores.cambiar_activo(conector_id, payload.activo)}
+    except ConectorInvalido as error:
+        raise _error_conector(error) from error
+
+
+@app.delete("/api/conectores/{conector_id}")
+def eliminar_conector(conector_id: str) -> dict[str, Any]:
+    try:
+        conectores.eliminar(conector_id)
+    except ConectorInvalido as error:
+        raise _error_conector(error) from error
+    return {"eliminado": True}
+
+
+@app.post("/api/conectores/probar")
+def probar_conector_endpoint(payload: PruebaRequest) -> dict[str, Any]:
+    """«Probar conector»: manda un cuerpo de ejemplo con lo que está en el formulario (aunque no se haya guardado)."""
+    try:
+        return probar_conector(conectores, payload)
+    except (ConectorInvalido, LlaveCifradoInvalida, CredencialIlegible) as error:
+        raise _error_conector(error) from error
 
 
 class EliminarRequest(BaseModel):

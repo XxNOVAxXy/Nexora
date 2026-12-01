@@ -102,6 +102,13 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---
     ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
     ("PUT", "/api/savedata/config"): SAVEDATA,
+    # Configuración > Conectores (misma pestaña que SaveData: ``config.savedata``). Los headers sensibles nunca se devuelven.
+    ("GET", "/api/conectores"): SAVEDATA,
+    ("POST", "/api/conectores"): SAVEDATA,
+    ("PUT", "/api/conectores/{conector_id}"): SAVEDATA,
+    ("PUT", "/api/conectores/{conector_id}/activo"): SAVEDATA,
+    ("DELETE", "/api/conectores/{conector_id}"): SAVEDATA,
+    ("POST", "/api/conectores/probar"): SAVEDATA,
     # --- Configuración > Tipos de documento (y campos que se capturan) ---
     ("GET", "/api/configuracion/campos"): EXTRACCION + TIPOS,
     ("PUT", "/api/configuracion/campos"): TIPOS,
