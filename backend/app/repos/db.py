@@ -609,6 +609,8 @@ def _datos_enviados(cuerpo: Any) -> Any:
 
 
 def _accion(datos_enviados: Any) -> str:
+    if isinstance(datos_enviados, dict) and datos_enviados.get("accion") in {"enviar", "eliminar"}:
+        return str(datos_enviados["accion"])
     try:
         interno = json.loads(datos_enviados["data"])
     except (TypeError, ValueError, KeyError):
@@ -630,7 +632,10 @@ class EnviosDb:
             "estado": ESTADO_ENVIO.get(str(intento.get("resultado")), "error"),
             "codigo_http": intento.get("http_status") if isinstance(intento.get("http_status"), int) else None,
             "respuesta": None if respuesta is None else str(respuesta),
-            "datos_enviados": _datos_enviados(intento.get("cuerpo")),
+            # Con conectores (Fase C3): la petición completa (método, URL, headers con sensibles ocultos y cuerpo).
+            "datos_enviados": _datos_enviados(intento.get("cuerpo")) if not intento.get("peticion") else {
+                "accion": intento.get("accion", "enviar"), "conector": intento.get("conector"), "version_cuerpo": intento.get("version_cuerpo"),
+                "peticion": {**intento["peticion"], "cuerpo": intento.get("cuerpo")}},
             "fecha": a_utc(intento.get("iniciado_en")) or ahora_utc(),
         }
 

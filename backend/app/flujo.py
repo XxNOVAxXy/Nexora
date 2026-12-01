@@ -112,9 +112,11 @@ def armar_flujo(*, message_id: str, part_id: str, documento: dict[str, Any] | No
     enviado = next((intento for intento in reversed(envios) if intento.get("cuerpo")), None)
     if enviado is not None:
         paso_objeto = {"disponible": True, "fuente": "envio", "intento_id": enviado.get("id"), "fecha": enviado.get("iniciado_en"), "resultado": enviado.get("resultado"),
-                       "interno": _interno_de_cuerpo(enviado.get("cuerpo"))}
+                       "interno": enviado.get("interno") if enviado.get("interno") is not None else _interno_de_cuerpo(enviado.get("cuerpo")),
+                       "conector": (enviado.get("conector") or {}).get("nombre"), "version_cuerpo": enviado.get("version_cuerpo"), "cuerpo": enviado.get("cuerpo")}
     elif vista_previa is not None:
         paso_objeto = {"disponible": True, "fuente": "vista_previa", "interno": vista_previa.get("interno"), "puede_enviar": vista_previa.get("puede_enviar"),
+                       "conector": (vista_previa.get("conector") or {}).get("nombre"), "cuerpo": vista_previa.get("cuerpo"),
                        "motivos": vista_previa.get("motivos") or [], "nota": "Aún no se envía: así se vería el objeto con los datos guardados."}
     else:
         paso_objeto = {"disponible": False, "motivo": "Todavía no hay nada que enviar: el documento no se ha extraído."}
@@ -123,7 +125,8 @@ def armar_flujo(*, message_id: str, part_id: str, documento: dict[str, Any] | No
     paso_envio = {
         **(estado_envio(documento, entrada_auto) if documento is not None else {"estado": "sin_extraccion", "etiqueta": "Sin extraer", "motivo": None}),
         "intentos": [{"id": i.get("id"), "fecha": i.get("terminado_en") or i.get("iniciado_en"), "resultado": i.get("resultado"), "http_status": i.get("http_status"),
-                      "respuesta": i.get("respuesta"), "error": i.get("error"), "origen": i.get("origen")} for i in envios],
+                      "respuesta": i.get("respuesta"), "error": i.get("error"), "origen": i.get("origen"),
+                      "conector": (i.get("conector") or {}).get("nombre"), "peticion": i.get("peticion")} for i in envios],
         "automatico": None if not entrada_auto else {"estado": auto_envio.get("estado"), "motivos": auto_envio.get("motivos") or [], "error": auto_envio.get("error")},
     }
 

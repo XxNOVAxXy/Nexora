@@ -207,7 +207,8 @@ def a_xml(valor: Any, raiz: str = "Documento") -> str:
 
 
 def serializar(valor: Any, formato: str, raiz: str = "Documento") -> str:
-    return a_xml(valor, raiz) if formato == "xml" else json.dumps(valor, ensure_ascii=False)
+    # json.dumps de siempre (acentos escapados): el cuerpo de SaveData queda idéntico al de antes de los conectores.
+    return a_xml(valor, raiz) if formato == "xml" else json.dumps(valor)
 
 
 def envolver_texto(texto: str, formato: str, campo: str) -> str:

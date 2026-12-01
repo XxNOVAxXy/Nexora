@@ -562,7 +562,8 @@ class ExtractorAutomatico:
         return self.estado(email)
 
     def savedata_configurada(self) -> bool:
-        return self.envios is not None and bool(self.envios.url().strip())
+        # Con conectores: algún conector activo con URL; sin ellos (pruebas de siempre), SAVEDATA_URL.
+        return self.envios is not None and self.envios.configurado()
 
     def configurar_envio(self, email: str, envio_activo: bool, solo_si_cuadra: bool) -> dict[str, Any]:
         """Interruptores del envío automático. Encenderlo exige SAVEDATA_URL; solo aplica a lo que se extraiga después."""
@@ -1775,6 +1776,11 @@ class ExtractorAutomatico:
             motivos = motivos_sin_cuadrar(problemas, contable)
             if motivos and cuenta.get("solo_si_cuadra") is not False:
                 return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=motivos, problemas=problemas_encontrados(problemas, contable))
+            faltan = self.envios.faltantes(email, documento) if hasattr(self.envios, "faltantes") else []
+            if faltan:
+                # La estructura del cuerpo de su tipo pide datos que no vienen: se queda como borrador para revisarlo.
+                motivo = f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(faltan)}."
+                return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[motivo], problemas=[motivo])
             try:
                 revisado = self.almacen.actualizar(email, message_id, part_id, self._marcar_revisado(documento.get("version")))
             except _DocumentoTocado:
@@ -1849,6 +1855,9 @@ class ExtractorAutomatico:
         try:
             respuesta, intento, enviado = self.envios.enviar(email, message_id, part_id, solicitud_envio, origen="configurar")
         except NoSePuedeEnviar as error:
+            if error.code == "faltan_obligatorios":
+                self._anotar_pedido_al_configurar(email, message_id, part_id, revisado.get("version"), "requiere_revision", motivos=[str(error)])
+                return {**salida, "documento": revisado, "envio": "requiere_revision", "motivos": [str(error)], "mensaje": str(error)}
             return {**salida, "documento": revisado, "envio": "error", "mensaje": str(error)}
         estado = {"exito": "enviado", "incierto": "incierto"}.get(respuesta.resultado, "error")
         # "No se pudo conectar": no se envió nada; el proceso automático lo reintenta en las siguientes revisiones.
@@ -1899,6 +1908,9 @@ class ExtractorAutomatico:
         except (ConflictoVersion, EnvioEnCurso):
             return self._terminar_envio(email, message_id, part_id, "omitido", error="El usuario edito o esta enviando el documento.")
         except NoSePuedeEnviar as error:
+            if error.code == "faltan_obligatorios":
+                # La estructura del cuerpo pide un dato que el documento no tiene: no se envía, se revisa.
+                return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[str(error)], problemas=[str(error)])
             if error.code == "savedata_sin_configurar":
                 return self._terminar_envio(email, message_id, part_id, "sin_savedata", error=str(error))
             if error.code == "savedata_url_invalida":

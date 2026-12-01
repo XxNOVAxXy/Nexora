@@ -33,10 +33,10 @@ from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
-from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
+from .conectores import CONECTOR_SAVEDATA_ID, AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
-from .savedata import EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
+from .savedata import Destino, EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
 from .tipos_documento import (
     TIPO_EC_ID,
     UMBRAL_CONFIANZA,
@@ -139,8 +139,59 @@ recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, Alm
 # Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
 almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
+def _destino_conector(clave: str, tipo: dict[str, Any] | None, estructura: dict[str, Any] | None = None, raiz_xml: str = "Documento",
+                      version: int | None = None) -> Destino:
+    """Destino con el conector ``clave``; ``motivo`` dice por qué no se puede enviar (no existe, desactivado, sin URL)."""
+    try:
+        conector = conectores.obtener(clave)
+    except ConectorInvalido as error:
+        return Destino(None, "", [], motivo=str(error))
+    if conector is None:
+        return Destino(None, "", [], motivo="El tipo de documento no tiene un conector que exista: elígelo en Tipos de documento → Envío.")
+    nombre = conector.get("nombre") or "El conector"
+    if not conector.get("activo", True):
+        return Destino(None, "", [], motivo=f"El conector {nombre} está desactivado: no se envía nada.")
+    url = conectores.url_efectiva(conector)
+    if not url:
+        return Destino(None, "", [], motivo=f"El conector {nombre} no tiene URL" + (" (SAVEDATA_URL no esta configurada en el backend)." if conector.get("usa_savedata_url") else "."))
+    try:
+        headers = conectores.headers_descifrados(conector)
+    except (LlaveCifradoInvalida, CredencialIlegible) as error:
+        return Destino(None, "", [], motivo=f"No se pueden leer los headers sensibles del conector {nombre}: {error}")
+    return Destino(conector, url, headers, estructura, raiz_xml or "Documento", version, None, tipo)
+
+
+def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
+    """Conector y estructura del tipo del documento. Sin conector elegido: SaveData con el formato de siempre. Con
+    conector pero sin estructura guardada: ese conector con el formato de siempre."""
+    tipo = tipo_del_documento(email, documento)
+    tipo_id = (tipo or {}).get("id") or TIPO_EC_ID
+    try:
+        cuerpo = cuerpos.obtener(email, tipo_id)
+    except CuerpoInvalido:
+        logger.exception("No se pudo leer la estructura del cuerpo de %s", tipo_id)
+        cuerpo = None
+    clave = (cuerpo or {}).get("conector_id")
+    if not clave:
+        return _destino_conector(CONECTOR_SAVEDATA_ID, tipo)
+    activa = cuerpo.get("version_activa") if cuerpo else None
+    estructura = cuerpo.get("estructura") if activa and (cuerpo.get("estructura") or {}).get("propiedades") else None
+    return _destino_conector(clave, tipo, estructura, cuerpo.get("raiz_xml") or "Documento", activa if estructura else None)
+
+
+def _hay_destino() -> bool:
+    try:
+        return any(conector.get("activo") and conector.get("configurado") for conector in conectores.listar())
+    except Exception:
+        logger.exception("No se pudieron leer los conectores")
+        return False
+
+
+# Envío: al conector y con la estructura del cuerpo del tipo de cada documento (Fase C3).
 envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lambda email: plantillas.efectiva(email), tipo_de=lambda email, documento: tipo_del_documento(email, documento),
-                       registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs))
+                       registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs), destino=lambda email, documento: destino_del_documento(email, documento),
+                       hay_destino=lambda: _hay_destino(),
+                       destino_por_conector=lambda clave, documento: _destino_conector(clave, None))
 # Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20).
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
 # Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).

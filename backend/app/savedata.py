@@ -12,6 +12,19 @@
   (se reenvía con el mismo Id y "Actualizacion": false).
 - "Eliminar de SaveData" manda {"Id": ..., "Eliminar": true}. code 200 (borrado) o 404 (ya no existía) dejan el
   documento como eliminado; el documento sigue en Nexora y puede enviarse de nuevo como alta nueva.
+
+Conectores (Fase C3): con ``destino`` (lo pasa ``main``), cada documento se manda al conector de su tipo de documento:
+
+- Si el tipo tiene conector y una estructura del cuerpo activa (mapeo manual), el cuerpo se arma con esa estructura
+  (``cuerpos.armar_cuerpo``) y se serializa como lo pide el conector (JSON o XML, envuelto o no). Si falta un campo
+  obligatorio de la estructura, no se envía: ``NoSePuedeEnviar("faltan_obligatorios")`` (el envío automático lo deja en
+  "Requiere revisión").
+- Si el tipo no tiene estructura, se manda el formato de siempre (``datos_documento``) a su conector o, si no eligió
+  uno, al conector «SaveData».
+- La petición (método, URL, headers con los sensibles ocultos y cuerpo) y la respuesta quedan en el intento y, en modo
+  db, en la tabla envios (``datos_enviados`` y ``respuesta``). Reintentos, bitácora y vista de flujo: igual que antes.
+
+Sin ``destino`` (pruebas de siempre) todo funciona como antes: ``url`` + ``cliente(url, cuerpo, timeout)``.
 """
 
 from __future__ import annotations
@@ -31,7 +44,7 @@ from typing import Any, Callable, Literal, Sequence
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .contabilidad import formatear_decimal, validar_contabilidad
-from .extracciones import AlmacenExtracciones, ConflictoVersion, es_contable, escribir_atomico, migrar_columnas_unicas
+from .extracciones import AlmacenExtracciones, ConflictoVersion, es_contable, escribir_atomico, migrar_columnas_unicas  # noqa: F401
 from .plantilla_campos import aplicar_plantilla
 
 logger = logging.getLogger("nexora.savedata")
@@ -68,6 +81,23 @@ def construir_saldos(totales: TotalesEnvio, sucursal: int, articulos: str | Sequ
         saldos.append({"Sucursal": sucursal, "Articulo": articulo, "Saldo": float(totales.abonos), "Clave": "H"})
         saldos.append({"Sucursal": sucursal, "Articulo": articulo, "Saldo": float(totales.cargos), "Clave": "S"})
     return {"CargaInicial": carga_inicial, "Saldos": saldos}
+
+
+@dataclass(frozen=True)
+class Destino:
+    """A dónde y cómo se manda un documento (lo resuelve ``main`` con su tipo de documento).
+
+    ``motivo``: por qué no se puede enviar (sin conector, desactivado, sin URL); None si se puede. ``estructura``: la
+    versión activa de la estructura del cuerpo, o None para el formato de siempre (``datos_documento``)."""
+
+    conector: dict[str, Any] | None
+    url: str
+    headers: list[dict[str, Any]]
+    estructura: dict[str, Any] | None = None
+    raiz_xml: str = "Documento"
+    version_cuerpo: int | None = None
+    motivo: str | None = None
+    tipo: dict[str, Any] | None = None
 
 
 def serializar_cuerpo(interno: dict[str, Any]) -> str:
@@ -428,8 +458,19 @@ def motivos_para_no_enviar(documento: dict[str, Any], sin_url: bool) -> list[str
 class ServicioEnvio:
     def __init__(self, almacen: AlmacenExtracciones, url: Callable[[], str], timeout: float = SAVEDATA_TIMEOUT_SECONDS, cliente: Callable[[str, str, float], RespuestaSaveData] = enviar_a_savedata, configurados: Callable[[str], list[dict[str, Any]]] = lambda _email: [],
                  tipo_de: Callable[[str, dict[str, Any]], dict[str, Any] | None] = lambda _email, _documento: None,
-                 registrar_evento: Callable[..., Any] | None = None) -> None:
+                 registrar_evento: Callable[..., Any] | None = None, destino: Callable[[str, dict[str, Any]], Destino] | None = None,
+                 hay_destino: Callable[[], bool] | None = None, destino_por_conector: Callable[[str, dict[str, Any]], Destino | None] | None = None,
+                 cliente_conector: Callable[..., Any] | None = None) -> None:
         self.almacen = almacen
+        # Conectores (Fase C3). Sin ``destino``: SAVEDATA_URL y ``cliente`` como siempre.
+        self.destino = destino
+        self.hay_destino = hay_destino
+        self.destino_por_conector = destino_por_conector
+        if cliente_conector is None:
+            from .conectores import ejecutar
+
+            cliente_conector = ejecutar
+        self.cliente_conector = cliente_conector
         # Evento de la etapa "envio" (ServicioRecepcion.evento); None: sin bitácora de eventos.
         self.registrar_evento = registrar_evento
         # Configuración de campos de la cuenta: los campos configurados que falten en el documento van como null.
@@ -439,6 +480,77 @@ class ServicioEnvio:
         self.url = url
         self.timeout = timeout
         self.cliente = cliente
+
+    def configurado(self) -> bool:
+        """Hay a dónde enviar: algún conector activo con URL (con conectores) o SAVEDATA_URL (sin ellos)."""
+        if self.hay_destino is not None:
+            return bool(self.hay_destino())
+        return bool(self.url().strip())
+
+    def _destino(self, email: str, documento: dict[str, Any]) -> Destino:
+        """Destino del documento. Sin conectores: SAVEDATA_URL con el formato de siempre."""
+        if self.destino is not None:
+            return self.destino(email, documento)
+        url = self.url().strip()
+        if not url:
+            return Destino(None, "", [], motivo="SAVEDATA_URL no esta configurada en el backend.")
+        return Destino(None, url, [])
+
+    def _preparar(self, email: str, documento: dict[str, Any], destino: Destino, *, actualizacion: bool | None) -> dict[str, Any]:
+        """``{interno, cuerpo, totales, faltantes, vacios, peticion}``. ``cuerpo``: el texto exacto que se manda."""
+        from .conectores import armar_peticion, cuerpo_final
+
+        armado = self._armado(email, documento)
+        if destino.estructura is None:
+            preparado = preparar_envio(documento, sucursal=0, articulo="-", carga_inicial=False, **armado, actualizacion=actualizacion)
+            preparado.update(faltantes=[], vacios=None)
+            if destino.conector is not None:
+                preparado["cuerpo"] = cuerpo_final(preparado["interno"], destino.conector, destino.raiz_xml)
+        else:
+            from .cuerpos import armar_cuerpo, campos_disponibles, datos_sistema
+
+            tipo = destino.tipo or armado["tipo"] or {}
+            configurados = list(armado["configurados"])
+            totales: dict[str, Any] | None = None
+            if es_contable(documento.get("tipo_documento") or {}) or tipo.get("contable"):
+                calculados = totales_de(documento)
+                totales = {"abonos": formatear_decimal(calculados.abonos), "cargos": formatear_decimal(calculados.cargos)}
+            normalizado = aplicar_plantilla(migrar_columnas_unicas(documento), configurados)
+            sistema = datos_sistema(documento, tipo)
+            if actualizacion is not None:
+                sistema["actualizacion"] = actualizacion
+            resultado = armar_cuerpo(destino.estructura, normalizado, tipo=tipo, campos=campos_disponibles(tipo, configurados), sistema=sistema)
+            preparado = {"interno": resultado["valor"], "cuerpo": cuerpo_final(resultado["valor"], destino.conector or {}, destino.raiz_xml), "totales": totales,
+                         "faltantes": resultado["faltantes"], "vacios": resultado["vacios"], "advertencias": resultado["advertencias"], "actualizacion": sistema["actualizacion"]}
+        if destino.conector is not None:
+            peticion = armar_peticion(destino.conector, destino.url, preparado["cuerpo"], destino.headers)
+            preparado["peticion"] = peticion
+        return preparado
+
+    def faltantes(self, email: str, documento: dict[str, Any]) -> list[str]:
+        """Obligatorios de la estructura del cuerpo que el documento no tiene (vacío si no usa estructura)."""
+        destino = self._destino(email, documento)
+        if destino.estructura is None or destino.motivo:
+            return []
+        try:
+            return list(self._preparar(email, documento, destino, actualizacion=None)["faltantes"])
+        except NoSePuedeEnviar:
+            return []
+
+    def _mandar(self, destino: Destino, preparado: dict[str, Any]) -> "RespuestaSaveData":
+        if destino.conector is None:
+            return self.cliente(destino.url, preparado["cuerpo"], self.timeout)
+        respuesta = self.cliente_conector(preparado["peticion"], nombre=destino.conector.get("nombre") or "el conector", conector=destino.conector, timeout=self.timeout)
+        return RespuestaSaveData(respuesta.resultado, respuesta.http_status, respuesta.respuesta, respuesta.mensaje)
+
+    @staticmethod
+    def _datos_de_peticion(destino: Destino, preparado: dict[str, Any]) -> dict[str, Any]:
+        """Lo que se guarda en el intento además del cuerpo: el conector, la petición (sensibles ocultos) y la estructura."""
+        if destino.conector is None:
+            return {}
+        return {"conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
+                "peticion": preparado["peticion"].publica(), "version_cuerpo": destino.version_cuerpo, "interno": preparado["interno"],
+                "vacios": preparado.get("vacios")}
 
     def _armado(self, email: str, documento: dict[str, Any]) -> dict[str, Any]:
         """Campos configurados y tipo con que se arma el JSON: los del estado de cuenta, o los del tipo del documento."""
@@ -452,14 +564,23 @@ class ServicioEnvio:
         if documento is None:
             raise NoSePuedeEnviar("sin_extraccion", "Guarda la extraccion antes de prepararla para SaveData.", 404)
         borrado = borrado_en_savedata(documento)
-        preparado = preparar_envio(documento, sucursal=sucursal, articulo=articulo, carga_inicial=carga_inicial, **self._armado(email, documento), actualizacion=False if borrado else None)
-        motivos = motivos_para_no_enviar(documento, not self.url())
+        destino = self._destino(email, documento)
+        preparado = self._preparar(email, documento, destino, actualizacion=False if borrado else None)
+        motivos = motivos_para_no_enviar(documento, False)
+        if destino.motivo:
+            motivos.append(destino.motivo)
+        if preparado["faltantes"]:
+            motivos.append(f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(preparado['faltantes'])}.")
         previo = _requiere_confirmar_reenvio(documento)
+        peticion = preparado.pop("peticion", None)
         return {
             **preparado,
             "version": documento.get("version"),
             "estado": documento.get("estado"),
-            "url_configurada": bool(self.url()),
+            "url_configurada": not destino.motivo,
+            "conector": None if destino.conector is None else {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "metodo": destino.conector.get("metodo"),
+                                                               "formato": destino.conector.get("formato"), "url": destino.url, "version_cuerpo": destino.version_cuerpo},
+            "peticion": None if peticion is None else peticion.publica(),
             "puede_enviar": not motivos,
             "motivos": motivos,
             "requiere_confirmar_reenvio": previo is not None,
@@ -474,11 +595,15 @@ class ServicioEnvio:
     def enviar(self, email: str, message_id: str, part_id: str, solicitud: EnvioRequest, origen: str = "manual") -> tuple[RespuestaSaveData, dict[str, Any], dict[str, Any]]:
         """Devuelve (respuesta de SaveData, intento registrado, documento actualizado). ``origen``: ``manual`` (botón
         Enviar), ``automatico`` (proceso automático) o ``configurar`` ("extraer y enviar" al configurar)."""
-        url = self.url().strip()
-        if not url:
-            raise NoSePuedeEnviar("savedata_sin_configurar", "SAVEDATA_URL no esta configurada en el backend.", 503)
+        actual = self.almacen.leer_completo(email, message_id, part_id)
+        if actual is None:
+            raise NoSePuedeEnviar("sin_extraccion", "Guarda la extraccion antes de enviarla.", 404)
+        destino = self._destino(email, actual)
+        if destino.motivo:
+            raise NoSePuedeEnviar("savedata_sin_configurar", destino.motivo, 503)
+        url = destino.url.strip()
         if not url.lower().startswith(("http://", "https://")):
-            raise NoSePuedeEnviar("savedata_url_invalida", "SAVEDATA_URL debe empezar con http:// o https://.", 503)
+            raise NoSePuedeEnviar("savedata_url_invalida", "La URL del conector debe empezar con http:// o https://.", 503)
 
         reserva = self.almacen.reservar_envio(email, message_id, part_id)
         try:
@@ -501,25 +626,33 @@ class ServicioEnvio:
                     raise NoSePuedeEnviar("savedata_no_existe", "SaveData ya no tiene este documento (lo borraron). Confirma si quieres agregarlo de nuevo.", 409, {"envio_previo": documento["envios"][-1]})
                 if previo is not None and not solicitud.confirmar_reenvio and not agregar:
                     raise NoSePuedeEnviar("requiere_confirmar_reenvio", "Este documento ya se envio (o su resultado es incierto). Confirma explicitamente para reenviarlo.", 409, {"envio_previo": previo})
-                preparado.update(preparar_envio(documento, sucursal=solicitud.sucursal, articulo=solicitud.articulo, carga_inicial=solicitud.carga_inicial, **self._armado(email, documento), actualizacion=False if agregar else None))
+                preparado.update(self._preparar(email, documento, destino, actualizacion=False if agregar else None))
+                if preparado["faltantes"]:
+                    # Falta un campo obligatorio de la estructura del cuerpo: no se contacta al conector.
+                    raise NoSePuedeEnviar("faltan_obligatorios", f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(preparado['faltantes'])}.", 422,
+                                          {"faltantes": preparado["faltantes"]})
+                if "actualizacion" not in preparado:
+                    preparado["actualizacion"] = bool((preparado["interno"] or {}).get("Actualizacion")) if isinstance(preparado["interno"], dict) else False
+                actualizacion = preparado["actualizacion"]
                 intento = {
                     "id": intento_id,
                     "accion": "enviar",
                     "iniciado_en": _ahora(),
                     "terminado_en": None,
                     "resultado": "en_curso",
-                    "url": url,
+                    "url": preparado["peticion"].url if "peticion" in preparado else url,
                     "cuerpo": preparado["cuerpo"],
                     "http_status": None,
                     "respuesta": None,
                     "error": None,
+                    **self._datos_de_peticion(destino, preparado),
                     "sucursal": solicitud.sucursal,
                     "articulo": solicitud.articulo,
                     "carga_inicial": solicitud.carga_inicial,
                     "totales": preparado["totales"],
                     "version_extraccion": documento.get("version"),
                     "reenvio": previo is not None,
-                    "actualizacion": preparado["interno"]["Actualizacion"],
+                    "actualizacion": bool(actualizacion),
                     "agregado_de_nuevo": agregar,
                     "origen": origen,
                 }
@@ -528,8 +661,8 @@ class ServicioEnvio:
             # 1) El intento queda registrado antes de contactar SaveData.
             self.almacen.actualizar(email, message_id, part_id, registrar_inicio)
             # 2) Envío.
-            respuesta = self.cliente(url, preparado["cuerpo"], self.timeout)
-            if respuesta.resultado == "no_existe" and not preparado["interno"]["Actualizacion"]:
+            respuesta = self._mandar(destino, preparado)
+            if respuesta.resultado == "no_existe" and not preparado["actualizacion"]:
                 # Un alta nueva no puede "no existir": es un error de SaveData, no un registro borrado.
                 respuesta = RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, f"SaveData respondio code=404 a un alta nueva: {respuesta.mensaje}")
             logger.info("SaveData message_id=%s part_id=%s resultado=%s http=%s", message_id, part_id, respuesta.resultado, respuesta.http_status)
@@ -555,19 +688,23 @@ class ServicioEnvio:
 
             documento = self.almacen.actualizar(email, message_id, part_id, registrar_fin)
             intento = next(item for item in documento["envios"] if item["id"] == intento_id)
-            self.evento_envio(email, message_id, part_id, "enviar", respuesta, origen, intento_id)
+            self.evento_envio(email, message_id, part_id, "enviar", respuesta, origen, intento_id, destino.conector)
             return respuesta, intento, documento
         finally:
             self.almacen.liberar_envio(reserva)
 
-    def evento_envio(self, email: str, message_id: str, part_id: str, accion: str, respuesta: "RespuestaSaveData", origen: str, intento_id: str) -> None:
-        """Evento de la etapa "envio" con el resultado de SaveData. Nunca interrumpe el envío."""
+    def evento_envio(self, email: str, message_id: str, part_id: str, accion: str, respuesta: "RespuestaSaveData", origen: str, intento_id: str,
+                     conector: dict[str, Any] | None = None) -> None:
+        """Evento de la etapa "envio" con el resultado del conector. Nunca interrumpe el envío."""
         if self.registrar_evento is None:
             return
         try:
-            mensaje = respuesta.mensaje or ("Enviado a SaveData." if respuesta.resultado == "exito" else "")
-            self.registrar_evento(email, "envio", respuesta.resultado, mensaje, message_id=message_id, part_id=part_id, origen=origen,
-                                  detalle={"accion": accion, "http_status": respuesta.http_status, "intento_id": intento_id})
+            nombre = (conector or {}).get("nombre") or "SaveData"
+            mensaje = respuesta.mensaje or (f"Enviado a {nombre}." if respuesta.resultado == "exito" else "")
+            detalle = {"accion": accion, "http_status": respuesta.http_status, "intento_id": intento_id}
+            if conector is not None:
+                detalle["conector"] = nombre
+            self.registrar_evento(email, "envio", respuesta.resultado, mensaje, message_id=message_id, part_id=part_id, origen=origen, detalle=detalle)
         except Exception:
             logger.exception("No se pudo registrar el evento de envio")
 
@@ -585,16 +722,28 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
     code 200 (lo borró) o 404 (ya no existía) cuentan como eliminado; cualquier otro resultado queda auditado y no
     cambia nada. El documento sigue en Nexora: vuelve a "revisado" y el siguiente envío es un alta nueva.
     """
-    url = servicio.url().strip()
-    if not url:
-        raise NoSePuedeEnviar("savedata_sin_configurar", "SAVEDATA_URL no esta configurada en el backend.", 503)
+    from .conectores import armar_peticion, cuerpo_final
+
+    actual = servicio.almacen.leer_completo(email, message_id, part_id)
+    if actual is None:
+        raise NoSePuedeEnviar("sin_extraccion", "Este documento no tiene una extraccion guardada.", 404)
+    # Se elimina en el conector al que se mandó (el del último envío que pudo llegar); si no se sabe, el del tipo.
+    previo = _requiere_confirmar_reenvio(actual) or {}
+    destino = None
+    if servicio.destino_por_conector is not None and (previo.get("conector") or {}).get("id"):
+        destino = servicio.destino_por_conector(previo["conector"]["id"], actual)
+    destino = destino or servicio._destino(email, actual)
+    if destino.motivo:
+        raise NoSePuedeEnviar("savedata_sin_configurar", destino.motivo, 503)
+    url = destino.url.strip()
     if not url.lower().startswith(("http://", "https://")):
-        raise NoSePuedeEnviar("savedata_url_invalida", "SAVEDATA_URL debe empezar con http:// o https://.", 503)
+        raise NoSePuedeEnviar("savedata_url_invalida", "La URL del conector debe empezar con http:// o https://.", 503)
 
     reserva = servicio.almacen.reservar_envio(email, message_id, part_id)
     try:
         intento_id = uuid.uuid4().hex
         cuerpo: dict[str, str] = {}
+        peticion: dict[str, Any] = {}
 
         def registrar_inicio(documento: dict[str, Any] | None) -> dict[str, Any]:
             if documento is None:
@@ -603,7 +752,12 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
                 raise NoSePuedeEnviar("nada_que_eliminar", "SaveData no tiene este documento: no se ha enviado, ya se elimino o lo borraron alla.")
             if not documento_id(documento):
                 raise NoSePuedeEnviar("sin_id", "El documento no tiene Id; no se puede eliminar de SaveData.", 422)
-            cuerpo["valor"] = cuerpo_eliminar(documento)
+            cuerpo["valor"] = cuerpo_eliminar(documento) if destino.conector is None else cuerpo_final({"Id": documento_id(documento), "Eliminar": True}, destino.conector, destino.raiz_xml)
+            extra: dict[str, Any] = {}
+            if destino.conector is not None:
+                peticion["valor"] = armar_peticion(destino.conector, url, cuerpo["valor"], destino.headers)
+                extra = {"conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
+                         "peticion": peticion["valor"].publica()}
             intento = {
                 "id": intento_id,
                 "accion": "eliminar",
@@ -621,11 +775,12 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
                 "totales": None,
                 "version_extraccion": documento.get("version"),
                 "reenvio": False,
+                **extra,
             }
             return {**documento, "envios": [*documento.get("envios", []), intento]}
 
         servicio.almacen.actualizar(email, message_id, part_id, registrar_inicio)
-        respuesta = servicio.cliente(url, cuerpo["valor"], servicio.timeout)
+        respuesta = servicio._mandar(destino, {"cuerpo": cuerpo["valor"], "peticion": peticion.get("valor")})
         logger.info("SaveData eliminar message_id=%s part_id=%s resultado=%s http=%s", message_id, part_id, respuesta.resultado, respuesta.http_status)
 
         def registrar_fin(documento: dict[str, Any] | None) -> dict[str, Any]:
@@ -646,7 +801,7 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
 
         documento = servicio.almacen.actualizar(email, message_id, part_id, registrar_fin)
         intento = next(item for item in documento["envios"] if item["id"] == intento_id)
-        servicio.evento_envio(email, message_id, part_id, "eliminar", respuesta, "manual", intento_id)
+        servicio.evento_envio(email, message_id, part_id, "eliminar", respuesta, "manual", intento_id, destino.conector)
         return respuesta, intento, documento
     finally:
         servicio.almacen.liberar_envio(reserva)
@@ -687,7 +842,9 @@ def _resumen_intento(intento: dict[str, Any]) -> dict[str, Any]:
         "reenvio": bool(intento.get("reenvio")),
         "agregado_de_nuevo": bool(intento.get("agregado_de_nuevo")),
         "version_extraccion": intento.get("version_extraccion"),
-        "faltantes": faltantes_de_cuerpo(intento.get("cuerpo")),
+        # Con estructura del cuerpo, los campos que se mandaron vacíos los calculó el envío ("vacios").
+        "faltantes": list(intento["vacios"]) if isinstance(intento.get("vacios"), list) else faltantes_de_cuerpo(intento.get("cuerpo")),
+        "conector": (intento.get("conector") or {}).get("nombre"),
         # Lo envió el proceso automático (lo marca automatico.py).
         "automatico": bool(intento.get("automatico")),
     }

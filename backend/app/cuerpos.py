@@ -168,6 +168,8 @@ class _Contexto:
         self.campos = {campo["id"]: campo for campo in campos}
         self.sistema = sistema
         self.faltantes: list[str] = []
+        # Propiedades con origen "campo" que quedaron vacías (null), obligatorias o no: el historial de envíos las muestra.
+        self.vacios: list[str] = []
         self.advertencias: list[str] = []
         extras = [campo for campo in documento.get("campos_extra") or [] if isinstance(campo, dict)]
         # Campo de la configuración (id) → campo del documento (su id puede ser otro; lo liga plantilla_id).
@@ -246,6 +248,8 @@ def _evaluar(nodo: Nodo, contexto: _Contexto, fila: dict[str, Any] | None, ruta:
     origen = nodo.origen or Origen()
     if origen.tipo == "campo":
         valor = _valor_campo(contexto, origen.campo or "", fila, ruta)
+        if valor is None:
+            contexto.vacios.append(ruta)
     elif origen.tipo == "fijo":
         valor = _valor_fijo(origen)
     elif origen.tipo == "sistema":
@@ -260,11 +264,11 @@ def _evaluar(nodo: Nodo, contexto: _Contexto, fila: dict[str, Any] | None, ruta:
 
 def armar_cuerpo(estructura: dict[str, Any], documento: dict[str, Any], *, tipo: dict[str, Any], campos: list[dict[str, Any]],
                  sistema: dict[str, Any]) -> dict[str, Any]:
-    """``{"valor": dict, "faltantes": [ruta], "advertencias": [texto]}``. ``campos``: los de ``campos_disponibles``."""
+    """``{"valor": dict, "faltantes": [ruta], "vacios": [ruta], "advertencias": [texto]}``. ``campos``: los de ``campos_disponibles``."""
     modelo = Estructura.model_validate(estructura)
     contexto = _Contexto(documento, tipo, campos, sistema)
     valor = {nodo.nombre: _evaluar(nodo, contexto, None, nodo.nombre) for nodo in modelo.propiedades}
-    return {"valor": valor, "faltantes": contexto.faltantes, "advertencias": contexto.advertencias}
+    return {"valor": valor, "faltantes": contexto.faltantes, "vacios": contexto.vacios, "advertencias": contexto.advertencias}
 
 
 def datos_sistema(documento: dict[str, Any], tipo: dict[str, Any]) -> dict[str, Any]:

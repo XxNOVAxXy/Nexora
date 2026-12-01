@@ -128,7 +128,7 @@ function FilaIntento({ intento, onAbrir }: { intento: IntentoHistorial; onAbrir:
   return <li><button type="button" onClick={onAbrir} className="w-full rounded-lg border border-slate-100 bg-white p-3 text-left text-xs hover:border-coral/40" title="Abrir la extracción y el documento">
     <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio ? ' · actualización' : ' · primer envío'}{intento.automatico ? ' · envío automático' : ''}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultado[intento.resultado].clase}`}>{intento.accion === 'eliminar' && (intento.resultado === 'exito' || intento.resultado === 'no_existe') ? 'Eliminado' : etiquetaResultado[intento.resultado].texto}</span></div>
     {intento.accion === 'eliminar' ? <div className="mt-1 text-slate-500">Se pidió a SaveData borrar el registro.</div> : <>
-      <div className="mt-1 text-slate-500">Sucursal {intento.sucursal ?? '—'} · Artículo {intento.articulo ?? '—'} · Versión {intento.version_extraccion ?? '—'}</div>
+      <div className="mt-1 text-slate-500">{intento.conector ? `Conector ${intento.conector} · ` : ''}Sucursal {intento.sucursal ?? '—'} · Artículo {intento.articulo ?? '—'} · Versión {intento.version_extraccion ?? '—'}</div>
       {intento.faltantes.length > 0 ? <div className="mt-1 text-amber-800">Sin: {intento.faltantes.join(', ')}</div> : <div className="mt-1 text-emerald-700">Todos los campos con valor.</div>}
     </>}
     {intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}

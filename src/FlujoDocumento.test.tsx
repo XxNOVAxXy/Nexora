@@ -79,3 +79,15 @@ describe('Flujo del documento', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('No hay registro de este documento.')
   })
 })
+
+describe('Flujo del documento con conectores', () => {
+  it('dice a qué conector se mandó y con qué versión de la estructura del cuerpo', async () => {
+    const conConector: FlujoDocumento = { ...automatico, pasos: { ...automatico.pasos,
+      objeto: { disponible: true, fuente: 'envio', fecha: '2026-11-28T18:44:06Z', resultado: 'exito', interno: { Poliza: 'AUT-123456' }, conector: 'Portal', version_cuerpo: 2 },
+      envio: { ...automatico.pasos.envio, intentos: [{ ...automatico.pasos.envio.intentos[0], conector: 'Portal' }] } } }
+    obtenerMock.mockResolvedValue(conConector)
+    pintar()
+    expect((await screen.findByTestId('paso-objeto')).textContent).toContain('a Portal (estructura v2)')
+    expect(within(screen.getByTestId('paso-envio')).getByText(/Intento 1/).closest('li')?.textContent).toContain('· Portal')
+  })
+})

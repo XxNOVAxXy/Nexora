@@ -134,7 +134,7 @@ export function FlujoDocumentoPage() {
         </>}
       </Tarjeta>
 
-      <Tarjeta id="objeto" tono={tonos.objeto} subtitulo={objeto.disponible ? (objeto.fuente === 'envio' ? `Enviado ${fecha(objeto.fecha)}` : objeto.nota ?? null) : null}>
+      <Tarjeta id="objeto" tono={tonos.objeto} subtitulo={objeto.disponible ? (objeto.fuente === 'envio' ? `Enviado ${fecha(objeto.fecha)}${objeto.conector ? ` a ${objeto.conector}` : ''}${objeto.version_cuerpo ? ` (estructura v${objeto.version_cuerpo})` : ''}` : objeto.nota ?? null) : null}>
         {!objeto.disponible ? <NoAplica texto={objeto.motivo} /> : <>
           {objeto.interno && <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-xs">{['Id', 'Tipo', 'Aseguradora', 'Archivo'].filter((clave) => clave in (objeto.interno ?? {})).map((clave) => <Fragment key={clave}><dt className="text-slate-500">{clave}</dt><dd className="break-all text-ink">{String(objeto.interno?.[clave] ?? '—')}</dd></Fragment>)}</dl>}
           {objeto.fuente === 'vista_previa' && objeto.motivos && objeto.motivos.length > 0 && <p className="mt-2 text-[11px] text-amber-800">{objeto.motivos.join(' ')}</p>}
@@ -151,7 +151,7 @@ export function FlujoDocumentoPage() {
         {envio.motivo && <p className="mt-1 text-xs text-slate-500">{envio.motivo}</p>}
         {envio.automatico && envio.automatico.motivos.length > 0 && <p className="mt-2 text-xs text-amber-800">Envío automático: {envio.automatico.motivos.join(' · ')}</p>}
         {envio.intentos.length > 0 ? <ul className="mt-3 space-y-1.5 text-xs">{envio.intentos.map((intento, indice) => <li key={intento.id} className="rounded-lg border border-slate-100 px-3 py-2">
-          <span className="font-semibold text-slate-700">Intento {indice + 1}</span> · {fecha(intento.fecha)} · <span className={intento.resultado === 'exito' ? 'text-emerald-700' : 'text-red-700'}>{intento.resultado === 'exito' ? 'éxito' : intento.resultado}</span>{intento.origen === 'automatico' ? ' · automático' : ''}
+          <span className="font-semibold text-slate-700">Intento {indice + 1}</span> · {fecha(intento.fecha)} · <span className={intento.resultado === 'exito' ? 'text-emerald-700' : 'text-red-700'}>{intento.resultado === 'exito' ? 'éxito' : intento.resultado}</span>{intento.origen === 'automatico' ? ' · automático' : ''}{intento.conector ? ` · ${intento.conector}` : ''}
           {(intento.error || intento.respuesta) && <div className="mt-0.5 break-all text-slate-500">{intento.error ?? intento.respuesta}</div>}
         </li>)}</ul> : <p className="mt-2 text-xs text-slate-500">Sin intentos de envío.</p>}
       </Tarjeta>

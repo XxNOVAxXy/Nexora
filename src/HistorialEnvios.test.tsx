@@ -102,3 +102,14 @@ describe('Historial de envíos', () => {
     expect(await screen.findByText('Aún no se ha enviado ningún documento a SaveData.')).toBeTruthy()
   })
 })
+
+describe('Historial de envíos con conectores', () => {
+  it('muestra el conector de cada intento', async () => {
+    const conConector = intento({ conector: 'Portal' })
+    historialMock.mockResolvedValue({ documentos: [documento({ ultimo: conConector, intentos: [conConector] })] })
+    pintar()
+    expect(await screen.findByText('estado.pdf')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Ver intentos' }))
+    await waitFor(() => expect(document.body.textContent).toContain('Conector Portal'))
+  })
+})

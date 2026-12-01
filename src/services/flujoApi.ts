@@ -26,11 +26,13 @@ export type FlujoDocumento = {
     }
     objeto: NoDisponible | {
       disponible: true; fuente: 'envio' | 'vista_previa'; interno: Record<string, unknown> | null; fecha?: string | null; resultado?: string | null
+      /** Conector al que se mandó (o se mandaría) y la versión de la estructura del cuerpo. */
+      conector?: string | null; version_cuerpo?: number | null
       puede_enviar?: boolean; motivos?: string[]; nota?: string
     }
     envio: {
       estado: string; etiqueta: string; motivo: string | null; fecha?: string | null
-      intentos: { id: string; fecha: string | null; resultado: string; http_status: number | null; respuesta: string | null; error: string | null; origen: string | null }[]
+      intentos: { id: string; fecha: string | null; resultado: string; http_status: number | null; respuesta: string | null; error: string | null; origen: string | null; conector?: string | null }[]
       automatico: { estado: string | null; motivos: string[]; error: string | null } | null
     }
   }

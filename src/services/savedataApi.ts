@@ -41,6 +41,12 @@ export type VistaPreviaEnvio = {
   eliminado_de_savedata: boolean
   /** SaveData tiene este documento y se puede eliminar. */
   puede_eliminar: boolean
+  /** Conector al que se mandaría (el del tipo de documento) y la versión de su estructura del cuerpo. */
+  conector?: { id: string; nombre: string; metodo: string; formato: 'json' | 'xml'; url: string; version_cuerpo: number | null } | null
+  /** Petición que se mandaría (headers sensibles ocultos). */
+  peticion?: { metodo: string; url: string; headers: Record<string, string>; cuerpo: string | null } | null
+  /** Obligatorios de la estructura del cuerpo que el documento no tiene: no se envía. */
+  faltantes?: string[]
 }
 
 /** Un intento en el historial de envíos, con los campos que se mandaron vacíos. */
@@ -60,6 +66,8 @@ export type IntentoHistorial = {
   faltantes: string[]
   /** Lo envió el proceso automático. */
   automatico?: boolean
+  /** Conector al que se mandó (null: el SaveData de siempre, antes de los conectores). */
+  conector?: string | null
 }
 
 /** Estado del envío automático de un documento, tal como lo deja el backend en el documento. */
