@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unittest
-from email.message import Message
+from email.message import EmailMessage, Message
 from urllib.parse import unquote
 from unittest.mock import patch
 
@@ -11,7 +11,9 @@ from fastapi.testclient import TestClient
 
 from backend.app import main
 from backend.app.adjuntos import MAX_LONGITUD_NOMBRE, content_disposition, decodificar_nombre, nombre_seguro
-from backend.app.gmail import GmailAttachmentError, _attachments
+from backend.app.gmail import GmailAttachmentError
+from backend.app.imap import ClienteImap
+from backend.tests.test_imap import datos as datos_imap
 
 
 PDF = b"%PDF-1.4 contenido"
@@ -94,8 +96,8 @@ class ContentDispositionTests(unittest.TestCase):
 
 class DescargaDeAdjuntoTests(unittest.TestCase):
     def descargar(self, nombre: str) -> object:
-        with patch.object(main.gmail, "attachment", return_value=(PDF, "application/pdf", nombre)):
-            return TestClient(main.app, raise_server_exceptions=False).get("/api/gmail/messages/m/attachments/a")
+        with patch.object(main.correo, "attachment", return_value=(PDF, "application/pdf", nombre)):
+            return TestClient(main.app, raise_server_exceptions=False).get("/api/correo/mensajes/m/adjuntos/a")
 
     def test_ningun_nombre_produce_500(self) -> None:
         for recibido, esperado in NOMBRES + [("x" * 600 + ".pdf", None)]:
@@ -110,45 +112,57 @@ class DescargaDeAdjuntoTests(unittest.TestCase):
                     self.assertEqual(nombre_de_cabecera(cabecera), esperado)
 
     def test_adjunto_invalido_es_422_controlado(self) -> None:
-        with patch.object(main.gmail, "attachment", side_effect=GmailAttachmentError("Gmail devolvio un adjunto vacio.")):
-            r = TestClient(main.app, raise_server_exceptions=False).get("/api/gmail/messages/m/attachments/a")
+        with patch.object(main.correo, "attachment", side_effect=GmailAttachmentError("Gmail devolvio un adjunto vacio.")):
+            r = TestClient(main.app, raise_server_exceptions=False).get("/api/correo/mensajes/m/adjuntos/a")
         self.assertEqual(r.status_code, 422)
         self.assertEqual(r.json()["detail"], "Gmail devolvio un adjunto vacio.")
 
 
+def mensaje_imap(*partes: tuple[bytes, str, dict[str, str]]) -> bytes:
+    """Correo MIME crudo con las partes dadas: (contenido, tipo, cabeceras extra de la parte)."""
+    mensaje = EmailMessage()
+    mensaje["From"] = "banco@ejemplo.test"
+    mensaje["Subject"] = "Estado de cuenta"
+    mensaje.set_content("Texto del correo.")
+    for contenido, tipo, cabeceras in partes:
+        principal, secundario = tipo.split("/", 1)
+        mensaje.add_attachment(contenido, maintype=principal, subtype=secundario)
+        parte = mensaje.get_payload()[-1]
+        for nombre, valor in cabeceras.items():
+            del parte[nombre]
+            parte[nombre] = valor
+    return bytes(mensaje)
+
+
 class ListadoDeAdjuntosTests(unittest.TestCase):
-    def payload(self, *partes: dict[str, object]) -> dict[str, object]:
-        return {"mimeType": "multipart/mixed", "parts": list(partes)}
+    """Los nombres que llegan por IMAP se sanean igual que los de Gmail antes (RFC 2047/2231, sin saltos de línea)."""
+
+    ID = "imap1.777.5"
+
+    def adjuntos(self, crudo: bytes) -> list[dict[str, object]]:
+        cliente = ClienteImap(datos_imap())
+        cliente._cache[self.ID] = crudo
+        return cliente.get_message(self.ID)["attachments"]
 
     def test_nombres_saneados_y_decodificados(self) -> None:
-        adjuntos = _attachments(
-            self.payload(
-                {"partId": "1", "mimeType": "application/pdf", "filename": "=?UTF-8?B?ZXN0YWRvX8OxLnBkZg==?=", "body": {"attachmentId": "A1", "size": 10}},
-                {"partId": "2", "mimeType": "application/pdf", "filename": "a\r\nb.pdf", "body": {"attachmentId": "A2", "size": 10}},
-            )
-        )
+        adjuntos = self.adjuntos(mensaje_imap((PDF, "application/pdf", {"Content-Disposition": 'attachment; filename="=?UTF-8?B?ZXN0YWRvX8OxLnBkZg==?="'}),
+                                              (PDF, "application/pdf", {"Content-Disposition": 'attachment; filename="a\tb.pdf"'})))
         self.assertEqual([a["filename"] for a in adjuntos], ["estado_ñ.pdf", "a b.pdf"])
 
-    def test_rfc2231_solo_en_cabeceras(self) -> None:
-        parte = {
-            "partId": "3",
-            "mimeType": "application/octet-stream",
-            "filename": "",
-            "headers": [{"name": "Content-Disposition", "value": "attachment; filename*=UTF-8''estado%20oct%C3%BAbre.pdf"}],
-            "body": {"attachmentId": "A3", "size": 10},
-        }
-        adjuntos = _attachments(self.payload(parte))
-        self.assertEqual(adjuntos[0]["filename"], "estado octúbre.pdf")
-        self.assertEqual(adjuntos[0]["mimeType"], "application/pdf")
+    def test_rfc2231_y_tipo_por_extension(self) -> None:
+        adjuntos = self.adjuntos(mensaje_imap((PDF, "application/octet-stream", {"Content-Disposition": "attachment; filename*=UTF-8''estado%20oct%C3%BAbre.pdf"})))
+        self.assertEqual((adjuntos[0]["filename"], adjuntos[0]["mimeType"]), ("estado octúbre.pdf", "application/pdf"))
 
-    def test_pdf_sin_nombre_se_lista_pero_un_cuerpo_html_no(self) -> None:
-        adjuntos = _attachments(
-            self.payload(
-                {"partId": "1", "mimeType": "text/html", "filename": "", "body": {"attachmentId": "CUERPO", "size": 90000}},
-                {"partId": "2", "mimeType": "application/pdf", "filename": "", "body": {"attachmentId": "PDF", "size": 10}},
-            )
-        )
-        self.assertEqual([(a["id"], a["filename"], a["partId"]) for a in adjuntos], [("PDF", "adjunto.pdf", "2")])
+    def test_pdf_sin_nombre_se_lista_y_el_texto_del_correo_no(self) -> None:
+        adjuntos = self.adjuntos(mensaje_imap((PDF, "application/pdf", {"Content-Disposition": "inline"})))
+        self.assertEqual([(a["filename"], a["mimeType"]) for a in adjuntos], [("adjunto.pdf", "application/pdf")])
+
+    def test_pdf_anunciado_sin_firma_es_un_adjunto_invalido(self) -> None:
+        cliente = ClienteImap(datos_imap())
+        cliente._cache[self.ID] = mensaje_imap((b"no es un pdf", "application/pdf", {"Content-Disposition": 'attachment; filename="x.pdf"'}))
+        parte = cliente.get_message(self.ID)["attachments"][0]["id"]
+        with self.assertRaises(GmailAttachmentError):
+            cliente.attachment(self.ID, parte)
 
 
 if __name__ == "__main__":

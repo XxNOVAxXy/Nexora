@@ -55,7 +55,7 @@ def entorno():
         ciclos.append({"origen": kwargs.get("origen"), "resultado": resultado, "extraidos": (kwargs.get("ctx") or {}).get("resumen", {}).get("extraidos")})
         cerrar_original(email, resultado, error, **kwargs)
     extractor._cerrar_ciclo = cerrar  # type: ignore[method-assign]
-    parches = [patch.object(main, "automatico", extractor), patch.object(main, "gmail", gmail), patch.object(main, "almacen", almacen), patch.object(main, "envios", envios)]
+    parches = [patch.object(main, "automatico", extractor), patch.object(main, "correo", gmail), patch.object(main, "almacen", almacen), patch.object(main, "envios", envios)]
     for parche in parches:
         parche.start()
     try:

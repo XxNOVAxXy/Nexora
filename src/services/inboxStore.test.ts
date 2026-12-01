@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { statusMock, listarMock, remitentesMock, clasificacionesMock, migrarMock } = vi.hoisted(() => ({
-  statusMock: vi.fn(), listarMock: vi.fn(), remitentesMock: vi.fn(), clasificacionesMock: vi.fn(), migrarMock: vi.fn(),
+const { statusMock, listarMock, remitentesMock, clasificacionesMock, migrarMock, carpetasMock, sincronizarMock } = vi.hoisted(() => ({
+  statusMock: vi.fn(), listarMock: vi.fn(), remitentesMock: vi.fn(), clasificacionesMock: vi.fn(), migrarMock: vi.fn(), carpetasMock: vi.fn(), sincronizarMock: vi.fn(),
 }))
-vi.mock('./gmailApi', () => ({ gmailApi: { status: statusMock, listar: listarMock } }))
+vi.mock('./gmailApi', () => ({ gmailApi: { status: statusMock, listar: listarMock, carpetas: carpetasMock, sincronizar: sincronizarMock } }))
 vi.mock('./preferenciasApi', () => ({ preferenciasApi: { remitentes: remitentesMock, clasificaciones: clasificacionesMock, migrarClasificaciones: migrarMock } }))
 
 import { claveListado, inboxStore } from './inboxStore'
@@ -15,7 +15,7 @@ describe('inboxStore: listados filtrados y paginados', () => {
   beforeEach(async () => {
     inboxStore.clear()
     for (const mock of [statusMock, listarMock, remitentesMock, clasificacionesMock, migrarMock]) mock.mockReset()
-    statusMock.mockResolvedValue({ connected: true, provider: 'gmail', email: 'a@example.com', cuentaId: 'cuentaA' })
+    statusMock.mockResolvedValue({ connected: true, provider: 'imap', email: 'a@example.com', cuentaId: 'cuentaA' })
     remitentesMock.mockResolvedValue({ remitentes: ['estados@banco.com'], actualizado: null, firma: 'firma-a' })
     await inboxStore.loadStatus()
   })
@@ -89,7 +89,7 @@ describe('inboxStore: migración única de clasificaciones al backend', () => {
     vi.stubGlobal('window', { localStorage: { getItem: (k: string) => datos.get(k) ?? null, setItem: (k: string, v: string) => { datos.set(k, v) }, removeItem: (k: string) => { datos.delete(k) } } })
     inboxStore.clear()
     for (const mock of [statusMock, clasificacionesMock, migrarMock]) mock.mockReset()
-    statusMock.mockResolvedValue({ connected: true, provider: 'gmail', email: 'a@example.com', cuentaId: 'cuentaA' })
+    statusMock.mockResolvedValue({ connected: true, provider: 'imap', email: 'a@example.com', cuentaId: 'cuentaA' })
     await inboxStore.loadStatus()
   })
   afterEach(() => vi.unstubAllGlobals())
@@ -133,5 +133,37 @@ describe('inboxStore: migración única de clasificaciones al backend', () => {
     statusMock.mockResolvedValueOnce({ connected: true, provider: 'gmail', email: 'b@example.com', cuentaId: 'cuentaB' })
     await inboxStore.loadStatus()
     expect(inboxStore.cachedClasificaciones()).toEqual({})
+  })
+})
+
+describe('inboxStore: carpetas y «Sincronizar»', () => {
+  beforeEach(async () => {
+    inboxStore.clear()
+    for (const mock of [statusMock, listarMock, carpetasMock, sincronizarMock]) mock.mockReset()
+    statusMock.mockResolvedValue({ connected: true, provider: 'imap', email: 'a@example.com', cuentaId: 'cuentaA' })
+    await inboxStore.loadStatus()
+  })
+
+  it('las carpetas se piden una vez; «Sincronizar» las vuelve a leer y descarta los listados en caché', async () => {
+    carpetasMock.mockResolvedValue({ carpetas: [{ id: 'INBOX', nombre: 'Bandeja de entrada', especial: 'inbox' }] })
+    expect(await inboxStore.loadCarpetas()).toHaveLength(1)
+    await inboxStore.loadCarpetas()
+    expect(carpetasMock).toHaveBeenCalledTimes(1)
+    listarMock.mockResolvedValue(pagina(['m1'], null))
+    await inboxStore.loadListado('INBOX', 'estados')
+    expect(inboxStore.cachedListado('INBOX', 'estados')).not.toBeNull()
+    sincronizarMock.mockResolvedValue({ carpetas: [{ id: 'INBOX', nombre: 'Bandeja de entrada', especial: 'inbox' }, { id: '[Gmail]/Enviados', nombre: '[Gmail]/Enviados', especial: 'sent' }] })
+    expect((await inboxStore.sincronizar()).map((c) => c.id)).toEqual(['INBOX', '[Gmail]/Enviados'])
+    expect(inboxStore.cachedCarpetas()).toHaveLength(2)
+    expect(inboxStore.cachedListado('INBOX', 'estados')).toBeNull()
+  })
+
+  it('otra cuenta no usa las carpetas de la anterior', async () => {
+    carpetasMock.mockResolvedValue({ carpetas: [{ id: 'INBOX', nombre: 'Bandeja de entrada', especial: 'inbox' }] })
+    await inboxStore.loadCarpetas()
+    statusMock.mockResolvedValue({ connected: true, provider: 'imap', email: 'b@example.com', cuentaId: 'cuentaB' })
+    await inboxStore.loadStatus()
+    expect(inboxStore.cachedCarpetas()).toBeNull()
+    expect(inboxStore.lastFolder()).toBe('INBOX')
   })
 })

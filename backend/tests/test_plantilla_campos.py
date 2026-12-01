@@ -117,7 +117,7 @@ class Endpoints(Base):
             parche = patch.object(main, nombre, valor)
             parche.start()
             self.addCleanup(parche.stop)
-        perfil = patch.object(main.gmail, "profile", return_value={"email": EMAIL})
+        perfil = patch.object(main.correo, "profile", return_value={"email": EMAIL})
         perfil.start()
         self.addCleanup(perfil.stop)
         self.api = TestClient(main.app)

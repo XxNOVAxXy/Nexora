@@ -86,7 +86,7 @@ describe('fetch con sesión', () => {
     const llamadas: RequestInit[] = []
     const destino = { fetch: async (_url: RequestInfo | URL, init?: RequestInit) => { llamadas.push(init ?? {}); return respuesta }, dispatchEvent: vi.fn(() => true) }
     instalarSesionEnFetch(destino as unknown as Window, '/api')
-    await destino.fetch('/api/gmail/messages')
+    await destino.fetch('/api/correo/mensajes')
     await destino.fetch('https://otro.example/archivo')
     expect(llamadas[0].credentials).toBe('include')
     expect(llamadas[1].credentials).toBeUndefined()

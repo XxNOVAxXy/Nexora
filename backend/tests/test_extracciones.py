@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from backend.app import main
 from backend.app.extracciones import AlmacenExtracciones, GuardarExtraccionRequest, cuenta_id
-from backend.app.gmail import _attachments
 
 TRANSACCIONES = [
     {
@@ -57,7 +56,7 @@ class ApiExtraccionesTests(unittest.TestCase):
         plantillas = patch.object(main, "plantillas", main.AlmacenPlantillas(Path(self.directorio.name, "plantillas")))
         plantillas.start()
         self.addCleanup(plantillas.stop)
-        perfil = patch.object(main.gmail, "profile", side_effect=lambda: {"email": self.email})
+        perfil = patch.object(main.correo, "profile", side_effect=lambda: {"email": self.email})
         perfil.start()
         self.addCleanup(perfil.stop)
         self.api = TestClient(main.app)
@@ -138,7 +137,7 @@ class ApiExtraccionesTests(unittest.TestCase):
         self.assertEqual(listado["18f2b"]["partId"], "2")
 
     def test_sin_gmail_conectado_no_se_guarda(self) -> None:
-        with patch.object(main.gmail, "profile", side_effect=main.GmailNotConnectedError("no")):
+        with patch.object(main.correo, "profile", side_effect=main.GmailNotConnectedError("no")):
             self.assertEqual(self.put(cuerpo()).status_code, 401)
 
 
@@ -175,8 +174,21 @@ class EscrituraAtomicaTests(unittest.TestCase):
 
 class PartIdTests(unittest.TestCase):
     def test_adjuntos_exponen_part_id_estable(self) -> None:
-        payload = {"parts": [{"partId": "0", "mimeType": "text/plain", "body": {}}, {"partId": "1", "filename": "estado.pdf", "mimeType": "application/pdf", "body": {"attachmentId": "rotativo", "size": 10}}]}
-        self.assertEqual(_attachments(payload)[0]["partId"], "1")
+        from email.message import EmailMessage
+
+        from backend.app.imap import ClienteImap
+        from backend.tests.test_imap import datos
+
+        mensaje = EmailMessage()
+        mensaje.set_content("Texto.")
+        mensaje.add_attachment(b"%PDF-1.4 ficticio", maintype="application", subtype="pdf", filename="estado.pdf")
+        cliente = ClienteImap(datos())
+        cliente._cache["imap1.777.5"] = bytes(mensaje)
+        primero = cliente.get_message("imap1.777.5")["attachments"]
+        cliente.clear_cache()
+        cliente._cache["imap1.777.5"] = bytes(mensaje)
+        self.assertEqual([a["partId"] for a in primero], [a["partId"] for a in cliente.get_message("imap1.777.5")["attachments"]])
+        self.assertEqual(primero[0]["filename"], "estado.pdf")
 
 
 if __name__ == "__main__":

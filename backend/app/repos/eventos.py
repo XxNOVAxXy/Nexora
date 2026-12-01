@@ -6,12 +6,13 @@ documento y por fecha).
 
 Evento::
 
-    id, fecha (ISO UTC), etapa (lectura | diagnostico | extraccion | envio | login), codigo, mensaje,
+    id, fecha (ISO UTC), etapa (lectura | diagnostico | extraccion | envio | login | configuracion), codigo, mensaje,
     message_id, part_id, origen (automatico | manual | reprocesar | configurar), detalle (dict pequeño),
     usuario (quien hizo la acción; ``sistema`` sin login o en el ciclo automático)
 
-Los eventos del login (etapa ``login``) no son de ninguna cuenta de correo: se registran con ``email=None`` y van
-en ``<raiz>/_acceso.jsonl`` (en la base, ``cuenta_id`` NULL). Nunca llevan contraseñas ni códigos.
+Los eventos del login (etapa ``login``) y los cambios de la cuenta de correo (etapa ``configuracion``) no son de
+ninguna cuenta de correo: se registran con ``email=None`` y van en ``<raiz>/_acceso.jsonl`` (en la base,
+``cuenta_id`` NULL). Nunca llevan contraseñas ni códigos.
 """
 
 from __future__ import annotations
@@ -30,8 +31,8 @@ from ..extracciones import cuenta_id
 
 logger = logging.getLogger("nexora.repos.eventos")
 
-Etapa = Literal["lectura", "diagnostico", "extraccion", "envio", "login"]
-ETAPAS: tuple[str, ...] = ("lectura", "diagnostico", "extraccion", "envio", "login")
+Etapa = Literal["lectura", "diagnostico", "extraccion", "envio", "login", "configuracion"]
+ETAPAS: tuple[str, ...] = ("lectura", "diagnostico", "extraccion", "envio", "login", "configuracion")
 # "Cuenta" de los eventos del login (no son de ninguna cuenta de correo).
 CUENTA_ACCESO = "_acceso"
 MAX_MENSAJE = 500

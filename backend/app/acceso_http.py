@@ -6,14 +6,14 @@ trata como ``admin`` (cerrado por defecto) y ``test_acceso`` falla si aparece un
 - ``publico``: salud y el propio login. Nunca piden sesión.
 - ``parcial``: con una sesión a medias (falta el código de doble factor o activarlo).
 - ``sesion``: cualquier usuario con sesión completa (admin u operador): perfil, estado del acceso y lo que se ve en
-  todas las pantallas (estado de Gmail en el menú, la campana de avisos).
+  todas las pantallas (estado de la cuenta de correo en el menú, la campana de avisos).
 - una tupla de pestañas (Fase 2, catálogo en ``src/compartido/pestanas.json``): el usuario entra si tiene al menos
-  una; sin ninguna, 403. Los administradores entran siempre. Usuarios y Configuración > Acceso son ``solo_admin``:
+  una; sin ninguna, 403. Los administradores entran siempre. Usuarios, Correos > Correo y Configuración > Acceso son ``solo_admin``:
   no se asignan a operadores, así que esos endpoints quedan solo para administradores.
 - ``admin``: solo administradores (lo que no esté declarado).
 
 Con el login apagado nadie inicia sesión: cada petición es del usuario ``sistema`` (con permisos de administrador).
-Un 401 por falta de sesión lleva ``X-Nexora-Sesion: requerida`` para no confundirlo con "Gmail sin conectar" (que
+Un 401 por falta de sesión lleva ``X-Nexora-Sesion: requerida`` para no confundirlo con "sin cuenta de correo" (que
 también es 401).
 """
 
@@ -51,8 +51,10 @@ Permiso = Union[Nivel, tuple[str, ...]]
 
 # Pestañas (ids del catálogo). Las lecturas de configuración van ligadas a las pestañas operativas que las usan.
 CORREOS, EXTRACCION, CAPTURA, ENVIOS = ("correos",), ("extraccion",), ("captura",), ("envios",)
-CONEXIONES, SAVEDATA, TIPOS, AUTOMATIZACION = ("config.conexiones",), ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
-ACCESO, IMAP, USUARIOS, IA = ("config.acceso",), ("imap",), ("usuarios",), ("config.ia",)
+SAVEDATA, TIPOS, AUTOMATIZACION = ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
+ACCESO, USUARIOS, IA = ("config.acceso",), ("usuarios",), ("config.ia",)
+# Correos > Correo: la cuenta de correo (servidor, contraseña). Solo administradores.
+CUENTA_CORREO = ("correo.cuenta",)
 
 PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Públicos: salud y el propio login ---
@@ -86,18 +88,17 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/perfil"): "sesion",
     ("PUT", "/api/perfil"): "sesion",
     ("POST", "/api/perfil/contrasena"): "sesion",
-    # --- Configuración > Conexiones (Gmail) ---
-    ("GET", "/api/auth/gmail/start"): CONEXIONES,
-    ("GET", "/api/auth/callback/google"): CONEXIONES,
-    ("POST", "/api/gmail/disconnect"): CONEXIONES,
+    # --- Correos > Correo (solo admin): la cuenta de correo; se prueba la conexión al guardar ---
+    ("GET", "/api/correo/configuracion"): CUENTA_CORREO,
+    ("PUT", "/api/correo/configuracion"): CUENTA_CORREO,
     # --- Configuración de IA (solo admin): clave, modelo, prueba de conexión. La extracción lee el estado ---
     ("GET", "/api/gemini/status"): EXTRACCION + IA,
     ("POST", "/api/gemini/config"): IA,
     ("DELETE", "/api/gemini/config"): IA,
     ("POST", "/api/gemini/probar"): IA,
     ("PUT", "/api/gemini/comparar-auto"): IA,
-    ("GET", "/api/configuracion/remitentes"): CORREOS + CONEXIONES,
-    ("PUT", "/api/configuracion/remitentes"): CONEXIONES,
+    ("GET", "/api/configuracion/remitentes"): CORREOS + CUENTA_CORREO,
+    ("PUT", "/api/configuracion/remitentes"): CUENTA_CORREO,
     # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---
     ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
     ("PUT", "/api/savedata/config"): SAVEDATA,
@@ -122,22 +123,16 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("PUT", "/api/automatico/envio"): AUTOMATIZACION,
     ("PUT", "/api/automatico/intervalo"): AUTOMATIZACION,
     ("POST", "/api/automatico/revisar"): CORREOS + AUTOMATIZACION,
-    # --- Cuentas IMAP ---
-    ("GET", "/api/imap/cuentas"): IMAP,
-    ("POST", "/api/imap/probar"): IMAP,
-    ("POST", "/api/imap/cuentas"): IMAP,
-    ("DELETE", "/api/imap/cuentas/{cuenta_id}"): IMAP,
-    ("GET", "/api/imap/cuentas/{cuenta_id}/automatico"): IMAP,
-    ("PUT", "/api/imap/cuentas/{cuenta_id}/automatico"): IMAP,
-    ("POST", "/api/imap/cuentas/{cuenta_id}/revisar"): IMAP,
-    # --- Lo que se ve en todas las pantallas: estado de Gmail (menú) y la campana de avisos ---
-    ("GET", "/api/gmail/status"): "sesion",
+    # --- Lo que se ve en todas las pantallas: la cuenta de correo (menú) y la campana de avisos ---
+    ("GET", "/api/correo/estado"): "sesion",
     ("GET", "/api/automatico/estado"): "sesion",
     ("POST", "/api/automatico/avisos/leidos"): "sesion",
     # --- Correos ---
-    ("GET", "/api/gmail/messages"): CORREOS,
-    ("GET", "/api/gmail/messages/{message_id}"): CORREOS + EXTRACCION,
-    ("GET", "/api/gmail/messages/{message_id}/attachments/{attachment_id}"): CORREOS + EXTRACCION + CAPTURA,
+    ("GET", "/api/correo/carpetas"): CORREOS,
+    ("POST", "/api/correo/sincronizar"): CORREOS,
+    ("GET", "/api/correo/mensajes"): CORREOS,
+    ("GET", "/api/correo/mensajes/{message_id}"): CORREOS + EXTRACCION,
+    ("GET", "/api/correo/mensajes/{message_id}/adjuntos/{attachment_id}"): CORREOS + EXTRACCION + CAPTURA,
     ("GET", "/api/clasificaciones"): CORREOS,
     ("PUT", "/api/clasificaciones/{message_id}"): CORREOS,
     ("DELETE", "/api/clasificaciones/{message_id}"): CORREOS,
@@ -407,7 +402,7 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
     # Antes de /api/usuarios/{usuario_id}: si no, "cuentas" se tomaría como un id.
     @rutas.get("/api/usuarios/cuentas")
     def listar_cuentas() -> dict[str, Any]:
-        """Cuentas de correo conocidas (Gmail e IMAP) y a qué usuario pertenece cada una (sin asignar: solo admins)."""
+        """La cuenta de correo y a qué usuario pertenece (sin asignar: solo admins)."""
         duenos = propietarios().todos()
         # "usuarios": todos los que se pueden elegir como dueño (el tablero viene paginado y no sirve para la lista).
         return {"cuentas": [{**cuenta, "usuario_id": duenos.get(str(cuenta["correo"]).lower())} for cuenta in cuentas()],

@@ -46,8 +46,8 @@ def ana(ids: dict[str, str]) -> TestClient:
 
 @pytest.fixture
 def cuentas():
-    """Gmail conectada (cuenta@example.com) y una cuenta IMAP (polizas@empresa.com), sin red."""
-    with patch.object(main.gmail, "profile", return_value={"email": GMAIL}), patch.object(main.gestor_imap, "correos", return_value=[IMAP]):
+    """La cuenta de correo configurada (cuenta@example.com) y una histórica (polizas@empresa.com), sin red."""
+    with patch.object(main.correo, "profile", return_value={"email": GMAIL}), patch.object(main, "_anteriores", return_value=[IMAP]):
         yield
 
 
@@ -80,7 +80,8 @@ def test_operador_lee_la_configuracion_pero_no_la_cambia(ana: TestClient, admin:
     assert ana.put("/api/savedata/config", json={"sucursal_predeterminada": 1}).status_code == 403
     assert ana.get("/api/acceso/config").status_code == 403
     assert ana.get("/api/usuarios").status_code == 403
-    assert ana.get("/api/imap/cuentas").status_code == 403
+    assert ana.get("/api/correo/configuracion").status_code == 403
+    assert ana.put("/api/correo/configuracion", json={}).status_code == 403
     assert admin.get("/api/usuarios").status_code == 200
     assert admin.put("/api/savedata/config", json={"sucursal_predeterminada": 1}).status_code == 200
 
@@ -163,29 +164,29 @@ def test_cada_cuenta_es_de_un_usuario_y_el_operador_solo_ve_las_suyas(admin: Tes
     main.recepcion.eventos.registrar(GMAIL, etapa="lectura", codigo="ok", mensaje="de gmail")
     main.recepcion.eventos.registrar(IMAP, etapa="lectura", codigo="ok", mensaje="de imap")
     listado = admin.get("/api/usuarios/cuentas").json()["cuentas"]
-    assert listado == [{"correo": GMAIL, "proveedor": "gmail", "usuario_id": None}, {"correo": IMAP, "proveedor": "imap", "usuario_id": None}]
+    assert listado == [{"correo": GMAIL, "proveedor": "imap", "usuario_id": None}, {"correo": IMAP, "proveedor": "historico", "usuario_id": None}]
     # Sin cuentas asignadas, el operador no ve nada; el admin ve todo.
     assert ana.get("/api/eventos").status_code == 403
-    assert ana.get("/api/gmail/status").json() == {"connected": False, "provider": "gmail", "email": None, "sinAcceso": True}
+    assert ana.get("/api/correo/estado").json() == {"connected": False, "configurada": True, "provider": "imap", "email": None, "sinAcceso": True}
     assert ana.get("/api/extracciones").status_code == 403
     assert {e["mensaje"] for e in admin.get("/api/eventos").json()["eventos"]} >= {"de gmail", "de imap"}
-    # Se le asigna la IMAP.
+    # Se le asigna la histórica.
     asignada = admin.put("/api/usuarios/cuentas", json={"correo": IMAP, "usuario_id": ids["ana"]})
     assert asignada.status_code == 200
     assert {c["correo"]: c["usuario_id"] for c in asignada.json()["cuentas"]}[IMAP] == ids["ana"]
     mensajes = {e["mensaje"] for e in ana.get("/api/eventos").json()["eventos"]}
     assert "de imap" in mensajes and "de gmail" not in mensajes
     assert all(e["etapa"] != "login" for e in ana.get("/api/eventos").json()["eventos"])
-    # Un documento de la cuenta de Gmail (que no es suya): 403.
+    # Un documento de la cuenta configurada (que no es suya): 403.
     assert ana.get("/api/documentos/msg1/1/eventos").status_code == 403
-    assert ana.get("/api/gmail/messages/msg1").status_code == 403
-    # Ahora también la de Gmail.
+    assert ana.get("/api/correo/mensajes/msg1").status_code == 403
+    # Ahora también la configurada.
     admin.put("/api/usuarios/cuentas", json={"correo": GMAIL, "usuario_id": ids["ana"]})
-    assert ana.get("/api/gmail/status").json()["connected"] is True
+    assert ana.get("/api/correo/estado").json()["connected"] is True
     assert {e["mensaje"] for e in ana.get("/api/eventos").json()["eventos"]} >= {"de gmail", "de imap"}
     # Quitar la asignación.
     admin.put("/api/usuarios/cuentas", json={"correo": GMAIL, "usuario_id": None})
-    assert ana.get("/api/gmail/status").json()["connected"] is False
+    assert ana.get("/api/correo/estado").json()["connected"] is False
     assert admin.put("/api/usuarios/cuentas", json={"correo": "otra@x.com", "usuario_id": ids["ana"]}).status_code == 404
     assert admin.put("/api/usuarios/cuentas", json={"correo": IMAP, "usuario_id": "999"}).status_code == 404
     assert any(e["codigo"] == "cuenta_asignada" for e in main.recepcion.eventos.listar(None, etapa="login", limite=500))

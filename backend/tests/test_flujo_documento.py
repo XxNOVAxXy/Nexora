@@ -56,7 +56,7 @@ class FlujoApi(unittest.TestCase):
             self.extractor.configurar(EMAIL, True)
         self.extractor.configurar_envio(EMAIL, True, False)
         for parche in (patch.object(main, "automatico", self.extractor), patch.object(main, "almacen", self.almacen), patch.object(main, "recepcion", self.recepcion),
-                       patch.object(main, "comparaciones", self.comparaciones), patch.object(main, "envios", self.envios), patch.object(main, "gmail", self.gmail)):
+                       patch.object(main, "comparaciones", self.comparaciones), patch.object(main, "envios", self.envios), patch.object(main, "correo", self.gmail)):
             parche.start()
             self.addCleanup(parche.stop)
         self.api = TestClient(main.app)

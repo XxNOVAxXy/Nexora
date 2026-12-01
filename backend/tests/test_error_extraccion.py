@@ -232,7 +232,7 @@ class ApiDocumentosConError(unittest.TestCase):
         self.almacen = AlmacenExtracciones(raiz / "extracciones")
         self.extractor = ExtractorAutomatico(raiz / "automatico", self.gmail, self.gemini, self.almacen, recepcion=main.recepcion,
                                              plantillas=main.AlmacenPlantillas(raiz / "plantillas"))
-        self.parches = [patch.object(main, "gmail", self.gmail), patch.object(main, "gemini", self.gemini), patch.object(main, "almacen", self.almacen),
+        self.parches = [patch.object(main, "correo", self.gmail), patch.object(main, "gemini", self.gemini), patch.object(main, "almacen", self.almacen),
                         patch.object(main, "automatico", self.extractor), patch.object(main, "_cuenta_actual", return_value=EMAIL)]
         for parche in self.parches:
             parche.start()

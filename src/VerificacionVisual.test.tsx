@@ -78,7 +78,7 @@ const extraccionGuardada = (transacciones: Transaccion[]): ExtraccionGuardada =>
 
 const archivo = (filename: string): ArchivoExtraccion => ({ clave: 'm-a:a', messageId: 'm-a', attachmentId: 'att-a', partId: 'a', filename })
 function montar(filename: string, contenido: Uint8Array) {
-  vi.stubGlobal('fetch', vi.fn((url: string) => (String(url).includes('/attachments/') ? Promise.resolve(new Response(new Uint8Array(contenido))) : new Promise(() => undefined))))
+  vi.stubGlobal('fetch', vi.fn((url: string) => (String(url).includes('/adjuntos/') ? Promise.resolve(new Response(new Uint8Array(contenido))) : new Promise(() => undefined))))
   const router = createMemoryRouter([{ path: '*', element: <ExtractionTabsWorkspace archivos={[archivo(filename)]} lote={false} mode="manual" onModeChange={() => undefined} /> }], { initialEntries: ['/extraction'] })
   return render(<RouterProvider router={router} />)
 }

@@ -46,7 +46,7 @@ export type ConfigAcceso = {
 export type UsuarioNuevo = { correo: string; nombre: string; rol: Rol; contrasena: string; activo?: boolean; pestanas?: string[] }
 /** Lo que no venga se queda igual; ``contrasena`` vacía tampoco la cambia. */
 export type EdicionUsuario = Partial<{ nombre: string; correo: string; rol: Rol; activo: boolean; contrasena: string; pestanas: string[] }>
-export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
+export type CuentaCorreo = { correo: string; proveedor: 'imap' | 'historico'; usuario_id: string | null }
 /** Una página del tablero de usuarios (el backend pagina y busca con LIKE en correo y nombre). */
 export type PaginaUsuarios = { usuarios: UsuarioAcceso[]; total: number; pagina: number; por_pagina: number }
 export type ConsultaUsuarios = { pagina?: number; por_pagina?: number; buscar?: string }

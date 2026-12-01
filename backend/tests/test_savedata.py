@@ -128,7 +128,7 @@ class EnvioTests(unittest.TestCase):
             parche = patch.object(main, nombre, valor)
             parche.start()
             self.addCleanup(parche.stop)
-        perfil = patch.object(main.gmail, "profile", return_value={"email": "a@example.com"})
+        perfil = patch.object(main.correo, "profile", return_value={"email": "a@example.com"})
         perfil.start()
         self.addCleanup(perfil.stop)
         self.api = TestClient(main.app)

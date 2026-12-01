@@ -376,7 +376,7 @@ class ProcesoAutomatico(BaseProceso):
 class ApiTipos(BaseProceso):
     def setUp(self) -> None:
         super().setUp()
-        reemplazos = {"gmail": self.gmail, "gemini": self.gemini, "almacen": self.almacen, "plantillas": self.plantillas, "tipos": self.tipos, "envios": self.envios, "automatico": self.extractor}
+        reemplazos = {"correo": self.gmail, "gemini": self.gemini, "almacen": self.almacen, "plantillas": self.plantillas, "tipos": self.tipos, "envios": self.envios, "automatico": self.extractor}
         for nombre, valor in reemplazos.items():
             parche = patch.object(main, nombre, valor)
             parche.start()
@@ -467,14 +467,15 @@ class ApiTipos(BaseProceso):
             {"id": "x1", "subject": "Documentos de su seguro", "senderEmail": "otro@seguros.com", "attachments": [{"filename": "p.pdf", "mimeType": "application/pdf"}]},
         ]
 
-        def listar(folder: str, max_results: int, page_token: str | None = None, query: str | None = None) -> dict[str, Any]:
-            consultas.append(query or "")
+        def listar(folder: str, max_results: int, page_token: str | None = None, query: str | None = None, candidato: Any = None) -> dict[str, Any]:
+            consultas.append(candidato)
             return {"messages": mensajes, "nextPageToken": None}
         with patch.object(self.gmail, "list_messages", side_effect=listar, create=True), patch.object(main, "configuracion") as configuracion:
             configuracion.leer.return_value = {"remitentes": [], "firma": "sin-remitentes"}
-            respuesta = self.api.get("/api/gmail/messages").json()
+            respuesta = self.api.get("/api/correo/mensajes").json()
         self.assertEqual([m["id"] for m in respuesta["messages"]], ["p1"])
-        self.assertIn('from:"gnp.com.mx"', consultas[0])
+        self.assertTrue(consultas[0]("Documentos de su seguro", "polizas@gnp.com.mx"))
+        self.assertFalse(consultas[0]("Documentos de su seguro", "otro@seguros.com"))
         self.assertNotEqual(respuesta["firmaFiltro"], FIRMA_FILTRO)
 
 

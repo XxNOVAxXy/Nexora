@@ -96,8 +96,8 @@ MAX_AVISOS = 100
 
 # Motivos de descarte de un correo o adjunto (el frontend tiene su propio texto para cada código).
 MOTIVOS: dict[str, str] = {
-    "id_invalido": "Identificador de Gmail no valido.",
-    "sin_fecha": "Gmail no informo la fecha de recepcion.",
+    "id_invalido": "Identificador de mensaje no valido.",
+    "sin_fecha": "El correo no informo la fecha de recepcion.",
     "anterior_a_activacion": "Llego antes de activar la extraccion automatica.",
     "asunto_no_coincide": "El asunto no parece un estado de cuenta ni una poliza, y el remitente no esta en las reglas.",
     "sin_adjunto_valido": "El correo no trae un PDF o imagen extraible.",
@@ -522,6 +522,34 @@ class ExtractorAutomatico:
             estado["adjuntos"][clave] = entrada
         return self._mutar(email, cambio)["adjuntos"][clave]
 
+    def cambio_de_cuenta(self, email: str, *, es_de_la_cuenta: Callable[[str], bool], ajustes_de: str | None = None) -> None:
+        """La cuenta de correo cambió (de la cuenta de Gmail a IMAP, a otro correo o a otro servidor).
+
+        Los mensajes cambian de id, así que nada de lo anterior se vuelve a leer del correo: si el proceso estaba
+        activo, la fecha de activación pasa a ser ahora (solo se procesa lo que llegue desde ahora; nunca se vuelve a
+        extraer ni a enviar lo ya atendido) y los adjuntos con reintentos pendientes de la cuenta anterior quedan como
+        omitidos. Los envíos pendientes a SaveData siguen (no dependen del correo).
+
+        ``ajustes_de``: correo de la cuenta anterior cuando el correo cambió; su estado (activo, envío automático)
+        pasa a la cuenta nueva si esta todavía no tiene uno.
+        """
+        ahora = _iso(self.reloj())
+        previo = self._leer(ajustes_de) if ajustes_de and ajustes_de != email and not self._ruta(email).exists() else None
+
+        def cambio(estado: dict[str, Any]) -> None:
+            if previo is not None:
+                for clave in ("activo", "activado_en", "envio_activo", "solo_si_cuadra", "envio_activado_en"):
+                    estado[clave] = previo.get(clave)
+            if estado.get("activado_en"):
+                estado["activado_en"] = ahora
+            estado["ultimo_correo"] = None
+            estado["revisado_hasta"] = None
+            for clave, entrada in estado["adjuntos"].items():
+                if entrada.get("estado") not in TERMINALES and not es_de_la_cuenta(clave.split("__", 1)[0]):
+                    entrada.update(estado="omitido", causa="cuenta_anterior", proximo_intento=None, actualizado=ahora,
+                                   error="El correo es de la cuenta anterior: ya no se puede volver a leer.")
+        self._mutar(email, cambio)
+
     def configurar(self, email: str, activo: bool) -> dict[str, Any]:
         def cambio(estado: dict[str, Any]) -> None:
             estado["activo"] = activo
@@ -790,15 +818,15 @@ class ExtractorAutomatico:
         logger.info("Ciclo automatico inicio origen=%s", origen)
         try:
             email = self.gmail.profile().get("email")
-        except GmailNotConnectedError:
-            return self._salida_temprana(None, inicio, origen, "sin_gmail", "Gmail no esta conectado.")
+        except GmailNotConnectedError as error:
+            return self._salida_temprana(None, inicio, origen, "sin_gmail", str(error) or "No hay una cuenta de correo configurada.")
         except GmailRateLimitError:
-            return self._salida_temprana(None, inicio, origen, "limite_gmail", "Gmail limito las consultas; se reintentara en la siguiente revision.")
+            return self._salida_temprana(None, inicio, origen, "limite_gmail", "El servidor de correo limito las consultas; se reintentara en la siguiente revision.")
         except Exception as error:
             logger.warning("Ciclo automatico: no se pudo identificar la cuenta (%s)", error.__class__.__name__)
-            return self._salida_temprana(None, inicio, origen, "sin_gmail", "No se pudo identificar la cuenta de Gmail.")
+            return self._salida_temprana(None, inicio, origen, "sin_gmail", "No se pudo identificar la cuenta de correo.")
         if not email:
-            return self._salida_temprana(None, inicio, origen, "sin_gmail", "Gmail no esta conectado.")
+            return self._salida_temprana(None, inicio, origen, "sin_gmail", "No hay una cuenta de correo configurada.")
         self._cuenta_conocida = email
         # Con el bloqueo tomado, una marca de ciclo que quedó en el archivo es de un ciclo que el reinicio cortó.
         self._recuperar_interrumpido(email, con_bloqueo=True)

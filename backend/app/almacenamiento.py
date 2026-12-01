@@ -35,8 +35,8 @@ class Repositorios:
     eventos: Any
     envios: Any
     motor: "Engine | None" = None
-    # Cuentas IMAP guardadas (json o cuentas_correo con proveedor='imap').
-    cuentas_imap: Any = None
+    # La cuenta de correo (una sola, por IMAP): json o el renglón imap activo de cuentas_correo.
+    cuenta_correo: Any = None
     # Login: usuarios y sesiones (json o tablas usuarios y sesiones).
     usuarios: Any = None
     sesiones: Any = None
@@ -53,15 +53,15 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     if modo not in MODOS:
         raise ConfiguracionAlmacenInvalida(f"NEXORA_ALMACEN debe ser 'json' o 'db' (se recibio '{modo}').")
     if modo == "json":
-        from .cuentas_imap import CuentasImapJson
+        from .cuenta_correo import CuentaCorreoJson
         from .seguridad import Cifrador
 
-        # La llave se pide hasta que se guarda o se usa una cuenta IMAP (sin cuentas IMAP, el modo json no la necesita).
+        # La llave se pide hasta que se guarda o se usa la cuenta de correo (sin ella, el modo json no la necesita).
         from .repos.usuarios import PestanasJson, PropietariosJson, SesionesJson, UsuariosJson
 
-        imap = CuentasImapJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
+        imap = CuentaCorreoJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
         acceso = acceso_path or documentos_path.parent / "acceso"
-        return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuentas_imap=imap,
+        return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuenta_correo=imap,
                             usuarios=UsuariosJson(acceso / "usuarios.json"), sesiones=SesionesJson(acceso / "sesiones.json"),
                             propietarios=PropietariosJson(acceso / "propietarios.json"), pestanas=PestanasJson(acceso / "pestanas.json"))
 
@@ -77,10 +77,10 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     sesiones = fabrica_sesiones(motor)
     cuentas = CuentasDb(sesiones, cifrador, credencial_de)
     logger.info("Almacenamiento en base de datos (%s)", motor.dialect.name)
-    from .cuentas_imap import CuentasImapDb
+    from .cuenta_correo import CuentaCorreoDb
 
     return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), EnviosDb(sesiones, cuentas), motor,
-                        cuentas_imap=CuentasImapDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
+                        cuenta_correo=CuentaCorreoDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones))
 
 

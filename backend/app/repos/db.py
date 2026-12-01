@@ -44,7 +44,7 @@ logger = logging.getLogger("nexora.repos.db")
 _CON_COLUMNA = {"message_id", "part_id", "nombre", "ruta", "sha256", "tamano", "recibido_en", "asunto", "remitente", "guardado_en", "actualizado"}
 
 CODIGOS_OK = {"ok", "exito", "login_ok", "logout", "login_habilitado", "usuario_creado", "usuario_editado", "contrasena_cambiada", "doble_factor_activado",
-              "cuenta_asignada", "perfil_editado"}
+              "cuenta_asignada", "perfil_editado", "correo_configurado", "correo_actualizado", "correo_cambiado"}
 CODIGOS_AVISO = {"pdf_escaneado", "descartado", "omitido", "incierto", "requiere_revision", "sin_savedata", "no_existe", "original_no_guardado",
                  "reintento_programado", "reintento_en_espera", "estado_recuperado", "login_fallido", "login_deshabilitado", "configuracion_acceso",
                  "doble_factor_quitado", "codigo_respaldo_usado", "contrasena_restablecida", "usuario_desactivado"}
@@ -75,7 +75,7 @@ class CuentasDb:
     """email → ``cuentas_correo.id``. Crea la cuenta (y el usuario ``sistema``) la primera vez que se necesita."""
 
     def __init__(self, sesiones: sessionmaker[Session], cifrador: Cifrador, credencial_de: Callable[[str], str | None] = lambda _email: None,
-                 proveedor: str = "gmail") -> None:
+                 proveedor: str = "imap") -> None:
         self.sesiones = sesiones
         self.cifrador = cifrador
         self.credencial_de = credencial_de

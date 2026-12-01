@@ -5,13 +5,12 @@
     { "id": "extraccion", "etiqueta": "Extracción", "grupo": "Operación", "ruta": "/extraction", "predeterminada": true },
     { "id": "captura", "etiqueta": "Captura manual", "grupo": "Operación", "ruta": "/bandeja", "predeterminada": true },
     { "id": "envios", "etiqueta": "Envíos", "grupo": "Operación", "ruta": "/envios", "predeterminada": true },
-    { "id": "config.conexiones", "etiqueta": "Conexiones (Gmail)", "grupo": "Configuración", "ruta": "/configuracion/conexiones" },
+    { "id": "correo.cuenta", "etiqueta": "Correo", "grupo": "Correos", "ruta": "/correos/correo", "solo_admin": true },
     { "id": "config.savedata", "etiqueta": "SaveData", "grupo": "Configuración", "ruta": "/configuracion/savedata" },
     { "id": "config.tipos-documento", "etiqueta": "Tipos de documento", "grupo": "Configuración", "ruta": "/configuracion/tipos-documento" },
     { "id": "config.automatizacion", "etiqueta": "Automatización", "grupo": "Configuración", "ruta": "/configuracion/automatizacion" },
     { "id": "config.ia", "etiqueta": "Configuración de IA", "grupo": "Configuración", "ruta": "/configuracion/ia", "solo_admin": true },
     { "id": "config.acceso", "etiqueta": "Acceso (login)", "grupo": "Configuración", "ruta": "/configuracion/acceso", "solo_admin": true },
-    { "id": "imap", "etiqueta": "Cuentas IMAP", "grupo": "Sistema", "ruta": "/imap" },
     { "id": "usuarios", "etiqueta": "Usuarios", "grupo": "Sistema", "ruta": "/usuarios", "solo_admin": true }
   ]
 }

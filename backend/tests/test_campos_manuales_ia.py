@@ -94,7 +94,7 @@ class LlenarCampoTests(unittest.TestCase):
                 recibido.update(nombre=nombre, filas=filas)
                 return {"nombre": nombre, "clave": "nombre", "encontrado": False, "valores": []}
 
-        with patch.object(main, "gmail", FakeGmail()), patch.object(main, "gemini", FakeGemini()):
+        with patch.object(main, "correo", FakeGmail()), patch.object(main, "gemini", FakeGemini()):
             respuesta = TestClient(main.app).post("/api/gemini/campos", json={"messageId": "m", "attachmentId": "a", "nombre": "Nombre", "filas": [{"fecha": "02/10", "concepto": "PAGO", "extra": "ignorado"}]})
         self.assertEqual(respuesta.status_code, 200)
         self.assertEqual(respuesta.json()["encontrado"], False)

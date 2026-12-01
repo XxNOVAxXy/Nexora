@@ -80,8 +80,8 @@ class FakeGmail:
     def profile(self) -> dict[str, Any]:
         return {"email": "a@example.com"}
 
-    def list_messages(self, folder: str, max_results: int, page_token: str | None = None, query: str | None = None) -> dict[str, Any]:
-        self.consultas.append({"folder": folder, "query": query})
+    def list_messages(self, folder: str, max_results: int, page_token: str | None = None, query: str | None = None, candidato: Any = None) -> dict[str, Any]:
+        self.consultas.append({"folder": folder, "query": query, "candidato": candidato})
         mensajes = [
             {"id": "ok-bbva", "subject": "Tu estado de cuenta", "senderEmail": "avisos@bbva.mx", "attachments": [PDF]},
             {"id": "ok-mp", "subject": "Resumen de cuenta octubre", "senderEmail": "info@mercadopago.com", "attachments": [PDF]},
@@ -99,7 +99,7 @@ class RutaEstadosTests(unittest.TestCase):
         self.addCleanup(directorio.cleanup)
         self.gmail = FakeGmail()
         reemplazos = {
-            "gmail": self.gmail,
+            "correo": self.gmail,
             "configuracion": ConfiguracionCuenta(Path(directorio.name, "configuracion")),
             "clasificaciones": AlmacenClasificaciones(Path(directorio.name, "clasificaciones")),
         }
@@ -110,10 +110,14 @@ class RutaEstadosTests(unittest.TestCase):
         self.api = TestClient(main.app)
 
     def test_por_defecto_filtra_por_asunto_y_documento_sin_remitentes_configurados(self) -> None:
-        respuesta = self.api.get("/api/gmail/messages").json()
+        respuesta = self.api.get("/api/correo/mensajes").json()
         self.assertEqual(respuesta["filtro"], "estados")
         self.assertFalse(respuesta["sinRemitentes"])
-        self.assertEqual(self.gmail.consultas[0]["query"], construir_query("inbox"))
+        # Por IMAP se revisan primero asunto y remitente (sin descargar el correo) y después el documento.
+        candidato = self.gmail.consultas[0]["candidato"]
+        self.assertEqual(self.gmail.consultas[0]["folder"], "INBOX")
+        self.assertTrue(candidato("Tu estado de cuenta", "avisos@bbva.mx"))
+        self.assertFalse(candidato("Cuenta nueva: tu estado", "x@banco.com"))
         self.assertEqual([m["id"] for m in respuesta["messages"]], ["ok-bbva", "ok-mp", "solo-imagen"])
         self.assertEqual(respuesta["descartados"], 3)
         self.assertEqual(respuesta["firmaFiltro"], FIRMA_FILTRO)

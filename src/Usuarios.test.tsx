@@ -22,9 +22,13 @@ vi.mock('./services/inboxStore', () => ({
   inboxStore: {
     subscribe: () => () => undefined, version: () => 0, loadStatus: vi.fn(async () => ({ connected: false, email: null })), cachedStatus: () => ({ connected: false, email: null }),
     cachedListado: () => null, loadListado: vi.fn(async () => null), loadEstados: vi.fn(async () => null), loadMore: vi.fn(async () => null), lastFiltro: () => 'estados',
-    lastFolder: () => 'inbox', setLastFolder: vi.fn(), clear: vi.fn(), invalidarEstados: vi.fn(),
+    lastFolder: () => 'INBOX', setLastFolder: vi.fn(), clear: vi.fn(), invalidarEstados: vi.fn(), cachedCarpetas: () => null, loadCarpetas: vi.fn(async () => []),
   },
 }))
+vi.mock('./services/cuentaCorreoApi', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./services/cuentaCorreoApi')>()
+  return { ...real, cuentaCorreoApi: { obtener: vi.fn(async () => ({ cuenta: null, ayuda: null })), guardar: vi.fn() } }
+})
 
 const { ProveedorAccesoFijo } = await import('./Acceso')
 const { PerfilPage, UsuariosPage } = await import('./Usuarios')
@@ -50,17 +54,17 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe('Menú y pantallas según el rol', () => {
-  it('el operador no ve Configuración, Cuentas IMAP ni Usuarios', async () => {
+  it('el operador no ve Configuración, Correos → Correo ni Usuarios', async () => {
     pintarApp('operador', '/perfil')
     const menu = await screen.findByRole('navigation')
     expect(within(menu).queryByRole('link', { name: /Configuración/ })).toBeNull()
-    expect(within(menu).queryByRole('link', { name: /Cuentas IMAP/ })).toBeNull()
+    expect(within(menu).queryByRole('link', { name: /^Correo$/ })).toBeNull()
     expect(within(menu).queryByRole('link', { name: /Usuarios/ })).toBeNull()
     expect(within(menu).getByRole('link', { name: /Correos/ })).toBeTruthy()
   })
 
   it('el operador que escribe la dirección de una pantalla de admin vuelve a Correos', async () => {
-    for (const ruta of ['/configuracion/acceso', '/imap', '/usuarios']) {
+    for (const ruta of ['/configuracion/acceso', '/correos/correo', '/imap', '/configuracion/conexiones', '/usuarios']) {
       pintarApp('operador', ruta)
       await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/emails'))
       cleanup()
@@ -85,13 +89,13 @@ describe('Menú y pantallas según el rol', () => {
     api.cuentas.mockResolvedValue({ cuentas: [] })
     pintarApp('admin', '/usuarios')
     const menu = await screen.findByRole('navigation')
-    for (const nombre of [/Configuración/, /Cuentas IMAP/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
+    for (const nombre of [/Configuración/, /^Correo$/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
     expect(screen.getByTestId('ruta').textContent).toBe('/usuarios')
   })
 })
 
 describe('Usuarios (P-0)', () => {
-  const cuentas: CuentaCorreo[] = [{ correo: 'cuenta@example.com', proveedor: 'gmail', usuario_id: null }]
+  const cuentas: CuentaCorreo[] = [{ correo: 'cuenta@example.com', proveedor: 'imap', usuario_id: null }]
   const dueno = usuario({ correo: 'dueno@empresa.com', nombre: 'Dueño', superadmin: true })
   const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', correo: 'ana@empresa.com', rol: 'operador', pestanas: ['correos', 'extraccion'] })
   const jefa = usuario({ id: '3', usuario: 'jefa', nombre: 'Jefa', correo: 'jefa@empresa.com', rol: 'admin' })
@@ -322,7 +326,7 @@ describe('Permisos por pestaña', () => {
     const enlaces = within(menu).getAllByRole('link').map((enlace) => enlace.textContent)
     expect(enlaces.some((texto) => texto?.includes('Envíos'))).toBe(true)
     expect(enlaces.some((texto) => texto?.includes('Configuración'))).toBe(true)
-    for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /Cuentas IMAP/, /Usuarios/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
+    for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /^Correo$/, /Usuarios/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
   })
 
   it('la URL directa a una pestaña no permitida redirige a la primera permitida con un aviso', async () => {
@@ -341,9 +345,14 @@ describe('Permisos por pestaña', () => {
     pintarApp('operador', '/configuracion', ['config.savedata'])
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
     cleanup()
+    pintarApp('operador', '/configuracion/ia', ['config.savedata'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    expect(screen.getByRole('alert').textContent).toContain('Configuración de IA')
+    cleanup()
+    // La cuenta de correo (antes Configuración → Conexiones) es solo de administradores.
     pintarApp('operador', '/configuracion/conexiones', ['config.savedata'])
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
-    expect(screen.getByRole('alert').textContent).toContain('Conexiones')
+    expect(screen.getByRole('alert').textContent).toContain('Correo')
   })
 
   it('sin pestañas: aviso de que no tiene ninguna, y Mi perfil sigue disponible', async () => {
@@ -357,8 +366,9 @@ describe('Permisos por pestaña', () => {
     api.cuentas.mockResolvedValue({ cuentas: [] })
     pintarApp('admin', '/imap', [])
     const menu = await screen.findByRole('navigation')
-    for (const nombre of [/Correos/, /Configuración/, /Cuentas IMAP/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
-    expect(screen.getByTestId('ruta').textContent).toBe('/imap')
+    for (const nombre of [/Correos/, /Configuración/, /^Correo$/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
+    // La URL de las antiguas Cuentas IMAP lleva a Correos → Correo.
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/correos/correo'))
   })
 
   it('en el modal de Usuarios el admin marca las pestañas de un operador; Usuarios y Acceso no se pueden marcar', async () => {

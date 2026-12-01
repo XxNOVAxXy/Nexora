@@ -119,7 +119,7 @@ class DeteccionDeTruncamientoTests(unittest.TestCase):
 
         cliente = ClienteFalso(respuesta(JSON_CORTADO, types.FinishReason.MAX_TOKENS))
         with tempfile.TemporaryDirectory() as directorio, patch.object(genai, "Client", return_value=cliente):
-            with patch.object(main, "gmail", GmailFalso()), patch.object(main, "gemini", gemini_configurado(directorio)):
+            with patch.object(main, "correo", GmailFalso()), patch.object(main, "gemini", gemini_configurado(directorio)):
                 r = TestClient(main.app).post("/api/gemini/extract", json={"messageId": "m", "attachmentId": "a"})
         self.assertEqual(r.status_code, 422)
         self.assertEqual(r.json()["detail"]["code"], "respuesta_truncada")

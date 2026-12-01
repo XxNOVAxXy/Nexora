@@ -29,7 +29,6 @@ from backend.app.cuerpo_html import ID_CUERPO, MARCA, MIME_CUERPO, NOMBRE_CUERPO
 from backend.app.diagnostico import diagnosticar
 from backend.app.filtro_estados import es_documento_extraible
 from backend.app.gemini import _call_gemini_sdk
-from backend.app.gmail import GmailClient
 from backend.app.imap import ClienteImap
 from backend.app.reglas_extraccion import leer_documento
 from backend.tests.pdf_ficticio import pdf_con_texto
@@ -159,100 +158,6 @@ class Construccion(unittest.TestCase):
 
 # --- Gmail -------------------------------------------------------------------------------------------
 
-def _b64(datos: bytes) -> str:
-    return base64.urlsafe_b64encode(datos).decode()
-
-
-def parte_html(html: str, part_id: str = "0.1") -> dict[str, Any]:
-    return {"partId": part_id, "mimeType": "text/html", "filename": "", "headers": [{"name": "Content-Type", "value": "text/html; charset=utf-8"}],
-            "body": {"size": len(html.encode()), "data": _b64(html.encode())}}
-
-
-def parte_inline(cid: str, datos: bytes, part_id: str, nombre: str = "imagen.png") -> dict[str, Any]:
-    return {"partId": part_id, "mimeType": "image/png", "filename": nombre, "headers": [{"name": "Content-ID", "value": f"<{cid}>"},
-            {"name": "Content-Disposition", "value": f"inline; filename={nombre}"}], "body": {"size": len(datos), "attachmentId": f"att-{part_id}"}}
-
-
-def parte_pdf(part_id: str = "2") -> dict[str, Any]:
-    return {"partId": part_id, "mimeType": "application/pdf", "filename": "poliza.pdf", "headers": [{"name": "Content-Disposition", "value": "attachment"}],
-            "body": {"size": 1000, "attachmentId": "att-pdf"}}
-
-
-def mensaje_gmail(*partes: dict[str, Any]) -> dict[str, Any]:
-    return {"id": "m1", "threadId": "t", "snippet": "", "labelIds": ["INBOX"], "internalDate": "1764000000000",
-            "payload": {"mimeType": "multipart/mixed", "headers": [{"name": "From", "value": "Seguros <seguros@aseguradora.test>"},
-                                                                  {"name": "Subject", "value": "Su póliza"}], "parts": list(partes)}}
-
-
-class _Pedido:
-    def __init__(self, valor: dict[str, Any]) -> None:
-        self.valor = valor
-
-    def execute(self, **_kwargs: Any) -> dict[str, Any]:
-        return self.valor
-
-
-class ServicioGmailFalso:
-    """Lo mínimo de ``users().messages()`` y ``attachments()`` que usa GmailClient."""
-
-    def __init__(self, crudo: dict[str, Any], adjuntos: dict[str, bytes]) -> None:
-        self.crudo, self.adjuntos = crudo, adjuntos
-        self.descargados: list[str] = []
-
-    def users(self) -> "ServicioGmailFalso":
-        return self
-
-    def messages(self) -> "ServicioGmailFalso":
-        return self
-
-    def attachments(self) -> "ServicioGmailFalso":
-        return self
-
-    def get(self, *, userId: str, messageId: str | None = None, id: str, format: str | None = None) -> _Pedido:  # noqa: A002, N803
-        if messageId is None:
-            return _Pedido(self.crudo)
-        self.descargados.append(id)
-        return _Pedido({"data": _b64(self.adjuntos[id])})
-
-
-class Gmail(unittest.TestCase):
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.cliente = GmailClient(token_path=Path(self.tmp.name, "token.json"))
-
-    def listar(self, crudo: dict[str, Any]) -> list[dict[str, Any]]:
-        return self.cliente._serialize_message(crudo)["attachments"]
-
-    def test_solo_html_lista_el_cuerpo_como_principal(self) -> None:
-        adjuntos = self.listar(mensaje_gmail(parte_html(f"<p>{TEXTO}</p>")))
-        self.assertEqual([(a["id"], a["partId"], a["mimeType"], a["filename"], a["secundario"]) for a in adjuntos],
-                         [(ID_CUERPO, ID_CUERPO, "text/html", NOMBRE_CUERPO, False)])
-        self.assertTrue(es_documento_extraible(adjuntos[0]))
-
-    def test_adjunto_y_html_el_adjunto_es_el_principal(self) -> None:
-        adjuntos = self.listar(mensaje_gmail(parte_html(f"<p>{TEXTO}</p>"), parte_pdf()))
-        self.assertEqual([a["filename"] for a in adjuntos], ["poliza.pdf", NOMBRE_CUERPO])
-        self.assertTrue(adjuntos[1]["secundario"])
-
-    def test_html_sin_informacion_util_no_se_lista(self) -> None:
-        self.assertEqual(self.listar(mensaje_gmail(parte_html("<p>Saludos.</p>"), parte_pdf())), [self.listar(mensaje_gmail(parte_pdf()))[0]])
-
-    def test_cid_la_imagen_inline_es_parte_del_cuerpo_y_se_arma_al_pedirla(self) -> None:
-        foto = imagen(200, 120)
-        crudo = mensaje_gmail(parte_html("<p>Su estado:</p><img src='cid:foto@x'>"), parte_inline("foto@x", foto, "3"))
-        adjuntos = self.listar(crudo)
-        self.assertEqual([a["id"] for a in adjuntos], [ID_CUERPO])  # la imagen inline no se lista suelta
-        servicio = ServicioGmailFalso(crudo, {"att-3": foto})
-        with patch.object(GmailClient, "service", return_value=servicio):
-            documento, mime, nombre = self.cliente.attachment("m1", ID_CUERPO)
-            self.assertEqual(self.cliente.attachment("m1", ID_CUERPO)[0], documento)  # en caché
-        self.assertEqual((mime, nombre), (MIME_CUERPO, NOMBRE_CUERPO))
-        self.assertIn(data_uri(foto), documento.decode("utf-8"))
-        self.assertIn("seguros@aseguradora.test", documento.decode("utf-8"))
-        self.assertEqual(servicio.descargados, ["att-3"])
-
-
 # --- IMAP --------------------------------------------------------------------------------------------
 
 def correo_imap(html: str, *, inline: tuple[str, bytes] | None = None, pdf: bytes | None = None) -> bytes:
@@ -372,7 +277,7 @@ class Api(unittest.TestCase):
         documento = construir(f"<p>{TEXTO}</p>{TABLA}<img src='{data_uri(imagen(200, 150))}'>")
         assert documento is not None
         self.documento = documento
-        self.parches = [patch.object(main, "gmail", GmailDeUnCuerpo(documento)), patch.object(main, "gemini", gemini_configurado(self.tmp.name)),
+        self.parches = [patch.object(main, "correo", GmailDeUnCuerpo(documento)), patch.object(main, "gemini", gemini_configurado(self.tmp.name)),
                         patch.object(genai, "Client", return_value=ClienteFalso(respuesta(JSON_COMPLETO, types.FinishReason.STOP)))]
         for parche in self.parches:
             parche.start()
@@ -380,7 +285,7 @@ class Api(unittest.TestCase):
         self.api = TestClient(main.app)
 
     def test_descarga_con_cabeceras_seguras(self) -> None:
-        respuesta_http = self.api.get(f"/api/gmail/messages/m1/attachments/{ID_CUERPO}")
+        respuesta_http = self.api.get(f"/api/correo/mensajes/m1/adjuntos/{ID_CUERPO}")
         self.assertEqual(respuesta_http.status_code, 200)
         self.assertTrue(respuesta_http.headers["content-type"].startswith("text/html"))
         self.assertIn("sandbox", respuesta_http.headers["content-security-policy"])

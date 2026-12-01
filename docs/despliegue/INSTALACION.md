@@ -63,8 +63,7 @@ Lo indispensable para que funcione detrás de Apache:
 | Variable | Valor | Por qué |
 |---|---|---|
 | `NEXORA_ENTORNO` | `produccion` | CORS deja de aceptar `localhost:5173`; el log avisa al arrancar si algo apunta a localhost. |
-| `FRONTEND_URL` | `https://nexora.empresa.com` | A donde regresa el usuario después de conectar Gmail. |
-| `GOOGLE_REDIRECT_URI` | `https://nexora.empresa.com/api/auth/callback/google` | Regístrala también en Google Cloud (Credenciales → tu cliente OAuth → URI de redirección autorizados). |
+| `FRONTEND_URL` | `https://nexora.empresa.com` | URL pública de Nexora (CORS). |
 | `NEXORA_COOKIE_SEGURA` | `1` | La cookie de sesión solo viaja por https. |
 | `HOST` / `PORT` | `127.0.0.1` / `8000` | Deben coincidir con el `ProxyPass` de Apache y con el comando del servicio. |
 | `VITE_API_URL` | **no la definas** | El frontend usa `/api` del mismo dominio. |
@@ -149,7 +148,7 @@ Comprueba: `curl http://127.0.0.1:8000/api/health` → `{"status":"ok","service"
 
 ## 9. Primer arranque
 
-1. Entra a Nexora y conecta Gmail en Configuración (o da de alta las cuentas IMAP).
+1. Entra a Nexora como administrador y configura la cuenta de correo en **Correos → Correo** (IMAP; para Gmail: `imap.gmail.com`, SSL/TLS, puerto 993 y una contraseña de aplicación).
 2. Enciende el login en Configuración → Acceso: pide crear el primer administrador (el **SuperAdmin**, con su correo).
    Después, en Usuarios, agrega a los demás (se entra con el correo). Si alguien queda fuera:
    `.\.venv\Scripts\python.exe scripts\acceso_emergencia.py apagar` (o `restablecer <correo>`; si todavía no hay SuperAdmin, `superadmin <correo> --nombre "..."` lo crea).
@@ -174,7 +173,7 @@ Qué respaldar y con qué frecuencia sugerida:
 | Qué | Cómo | Frecuencia |
 |---|---|---|
 | Tablas de Nexora en la base | `mysqldump -u <usuario> -p --single-transaction <base> $(tablas nexora_*) > nexora_AAAAMMDD.sql` (o el respaldo general de la base del cliente) | Diario |
-| `backend/data/` | Copia de la carpeta (configuración, tipos de documento, extracciones en JSON, comparaciones con IA, token de Gmail) | Diario |
+| `backend/data/` | Copia de la carpeta (configuración, tipos de documento, extracciones en JSON, comparaciones con IA, la cuenta de correo cifrada en `imap/`) | Diario |
 | `storage/` | Copia de la carpeta (archivos originales de los correos) | Diario o incremental |
 | `.env` (sobre todo `NEXORA_LLAVE_CIFRADO`) | Copia en un lugar seguro, fuera del servidor | Cada vez que cambie |
 
@@ -205,6 +204,6 @@ WHERE table_schema = '<base>' AND table_name LIKE 'nexora\_%';
 | 404 al recargar una ruta como `/settings` | Falta el fallback (`mod_rewrite` sin activar o las reglas `RewriteCond`/`RewriteRule` fuera del VirtualHost). |
 | El login entra pero al recargar pide sesión otra vez | La cookie no se guarda: se entra por http, o el navegador abre otro dominio que el de `FRONTEND_URL`. |
 | La app llama a `localhost:8000` | El build se hizo con un frontend viejo o con `VITE_API_URL` absoluta; recompila con esta versión. |
-| Gmail: `redirect_uri_mismatch` | `GOOGLE_REDIRECT_URI` no coincide exactamente con la registrada en Google Cloud. |
+| Correo: «Usuario o contraseña incorrectos» con Gmail | Usa una contraseña de aplicación (requiere la verificación en 2 pasos) y revisa que IMAP esté habilitado. |
 | Los PDFs no se ven (worker de pdf.js) | Apache sirve `.mjs` o `.wasm` con un tipo incorrecto: revisa las líneas `AddType` de `nexora.conf`. |
 | Una extracción larga termina en 502/504 | Sube `ProxyTimeout` en `nexora.conf`. |

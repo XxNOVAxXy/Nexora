@@ -79,8 +79,8 @@ export const textoMotivo = (motivo: string) => ETIQUETA_MOTIVO[motivo] ?? motivo
 
 const ETIQUETA_RESULTADO: Record<string, string> = {
   ok: 'Completado',
-  sin_gmail: 'Sin Gmail conectado',
-  limite_gmail: 'Gmail limitó las consultas',
+  sin_gmail: 'Sin cuenta de correo',
+  limite_gmail: 'El servidor de correo limitó las consultas',
   sin_gemini: 'Falta configurar Gemini',
   pausado: 'En pausa',
   interrumpido: 'Interrumpido (se retoma en la siguiente revisión)',

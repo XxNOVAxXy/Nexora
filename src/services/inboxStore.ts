@@ -1,10 +1,12 @@
-import { gmailApi, type FiltroCorreo, type GmailMessage, type GmailStatus } from './gmailApi'
+import { gmailApi, type CarpetaCorreo, type FiltroCorreo, type GmailMessage, type GmailStatus } from './gmailApi'
 import { FINGERPRINT_LEGADO, type ClassificationCache, type EmailClassification } from './emailClassification'
 import { extraccionesApi, type EntradaListado } from './extraccionesApi'
 import { preferenciasApi, type ConfigRemitentes } from './preferenciasApi'
 import { seleccionAdjuntos } from './seleccionAdjuntos'
 
-export type MailFolder = 'inbox' | 'sent' | 'archive' | 'trash'
+/** Carpeta de la cuenta de correo: su nombre en el servidor IMAP (``INBOX`` es la Bandeja de entrada). */
+export type MailFolder = string
+export const BANDEJA_ENTRADA: MailFolder = 'INBOX'
 export type ClassificationOverride = { classification: EmailClassification; fingerprint: string }
 export type EstadosExtraccion = Record<string, EntradaListado>
 
@@ -22,7 +24,7 @@ export type Listado = {
   fetchedAt: number
 }
 
-/** How long a listing is reused before asking Gmail again. */
+/** Cuánto se reutiliza un listado antes de volver a pedirlo al correo. */
 const MESSAGES_TTL_MS = 60_000
 const ESTADOS_TTL_MS = 30_000
 /** Clave antigua, sin cuenta: se conserva intacta como respaldo y solo se reparte a la cuenta dueña de cada correo. */
@@ -36,7 +38,9 @@ const listados = new Map<string, Listado>()
 const inflightListados = new Map<string, Promise<Listado>>()
 let inflightStatus: Promise<GmailStatus> | null = null
 let lastStatus: GmailStatus | null = null
-let lastFolder: MailFolder = 'inbox'
+let lastFolder: MailFolder = BANDEJA_ENTRADA
+let carpetas: { cuentaId: string | null; lista: CarpetaCorreo[] } | null = null
+let inflightCarpetas: Promise<CarpetaCorreo[]> | null = null
 let lastFiltro: FiltroCorreo = 'estados'
 let classificationCache: ClassificationCache = {}
 let estados: { cuentaId: string; mapa: EstadosExtraccion; fetchedAt: number } | null = null
@@ -70,6 +74,8 @@ function leerOverrides(clave: string): Record<string, ClassificationOverride> {
 
 const limpiarCuenta = () => {
   listados.clear()
+  carpetas = null
+  lastFolder = BANDEJA_ENTRADA
   classificationCache = {}
   estados = null
   remitentes = null
@@ -131,6 +137,29 @@ export const inboxStore = {
       })
       .finally(() => { inflightStatus = null })
     return inflightStatus
+  },
+
+  // --- Carpetas de la cuenta ---------------------------------------------------------------------
+  cachedCarpetas: (): CarpetaCorreo[] | null => (carpetas && carpetas.cuentaId === (lastStatus?.cuentaId ?? null) ? carpetas.lista : null),
+  loadCarpetas: (): Promise<CarpetaCorreo[]> => {
+    const guardadas = inboxStore.cachedCarpetas()
+    if (guardadas) return Promise.resolve(guardadas)
+    if (inflightCarpetas) return inflightCarpetas
+    const cuenta = lastStatus?.cuentaId ?? null
+    inflightCarpetas = gmailApi.carpetas()
+      .then(({ carpetas: lista }) => { carpetas = { cuentaId: cuenta, lista }; notify(); return lista })
+      .finally(() => { inflightCarpetas = null })
+    return inflightCarpetas
+  },
+  /** "Sincronizar": vuelve a leer las carpetas y descarta los listados en caché (se vuelven a pedir los mensajes). */
+  sincronizar: async (): Promise<CarpetaCorreo[]> => {
+    const cuenta = lastStatus?.cuentaId ?? null
+    const { carpetas: lista } = await gmailApi.sincronizar()
+    carpetas = { cuentaId: cuenta, lista }
+    listados.clear()
+    estados = null
+    notify()
+    return lista
   },
 
   // --- Remitentes (configuración del backend) ---------------------------------------------------

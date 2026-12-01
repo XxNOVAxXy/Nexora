@@ -146,7 +146,7 @@ class ContratoDb(Contrato, unittest.TestCase):
         self.documentos.actualizar(EMAIL.lower(), "m2", "1", lambda _p: {"nombre": "b"})
         [cuenta] = self.filas(CuentaCorreo)
         [usuario] = self.filas(Usuario)
-        self.assertEqual((cuenta.correo, cuenta.proveedor, cuenta.usuario_id), ("cuenta@example.com", "gmail", usuario.id))
+        self.assertEqual((cuenta.correo, cuenta.proveedor, cuenta.usuario_id), ("cuenta@example.com", "imap", usuario.id))
         # Credencial cifrada con Fernet: no está en claro y se descifra con la llave.
         self.assertNotIn("ficticio", cuenta.credencial_cifrada)
         self.assertEqual(Cifrador(LLAVE).descifrar(cuenta.credencial_cifrada), '{"token": "ficticio"}')

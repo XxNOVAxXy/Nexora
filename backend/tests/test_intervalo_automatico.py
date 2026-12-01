@@ -118,7 +118,7 @@ class Api(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        for parche in (patch.object(main.programacion, "ruta", Path(self.tmp.name) / "programacion.json"), patch.object(main, "gmail", GmailFalso()),
+        for parche in (patch.object(main.programacion, "ruta", Path(self.tmp.name) / "programacion.json"), patch.object(main, "correo", GmailFalso()),
                        patch.object(main.automatico, "gmail", GmailFalso()), patch.object(main.automatico, "raiz", Path(self.tmp.name) / "automatico")):
             parche.start()
             self.addCleanup(parche.stop)
@@ -138,14 +138,10 @@ class Api(unittest.TestCase):
                 self.assertEqual(self.api.put("/api/automatico/intervalo", json=cuerpo).status_code, 422)
         self.assertEqual(main.automatico.intervalo_minutos, 30.0)
 
-    def test_las_cuentas_imap_usan_la_misma_programacion(self) -> None:
-        with patch.object(main.gestor_imap, "reprogramar") as reprogramar:
-            self.api.put("/api/automatico/intervalo", json={"valor": 45, "unidad": "minutos"})
-        reprogramar.assert_called_once()
-        datos = main.DatosCuentaImap(id="imap-x", correo="x@example.com", servidor="imap.example.com", puerto=993, seguridad="ssl", usuario="x", contrasena="c")
-        _cliente, extractor, _correo = main.gestor_imap._crear(datos)
-        self.assertIs(extractor.programacion, main.programacion)
-        self.assertEqual(extractor.intervalo_minutos, 45.0)
+    def test_el_ciclo_de_la_cuenta_de_correo_usa_la_programacion_compartida(self) -> None:
+        self.api.put("/api/automatico/intervalo", json={"valor": 45, "unidad": "minutos"})
+        self.assertIs(main.automatico.programacion, main.programacion)
+        self.assertEqual(main.automatico.intervalo_minutos, 45.0)
 
 
 if __name__ == "__main__":

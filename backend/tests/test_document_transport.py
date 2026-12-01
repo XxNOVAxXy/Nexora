@@ -71,7 +71,7 @@ class DocumentTransportTests(unittest.TestCase):
                 return {"filename": filename, "transacciones": [], "validacion": {"cuadra": None}}
 
         fake_gemini = FakeGemini()
-        with patch.object(main, "gmail", FakeGmail()), patch.object(main, "gemini", fake_gemini):
+        with patch.object(main, "correo", FakeGmail()), patch.object(main, "gemini", fake_gemini):
             response = TestClient(main.app).post(
                 "/api/gemini/extract",
                 json={"messageId": "message-selected", "attachmentId": "attachment-selected"},

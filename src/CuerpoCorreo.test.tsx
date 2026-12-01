@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 describe('Cuerpo del correo', () => {
   it('se muestra en un iframe con sandbox vacío (sin scripts ni el origen de Nexora)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(DOCUMENTO, { status: 200, headers: { 'Content-Type': 'text/html' } })))
-    render(<VisorCuerpoCorreo url="/api/gmail/messages/m1/attachments/cuerpo-html" />)
+    render(<VisorCuerpoCorreo url="/api/correo/mensajes/m1/adjuntos/cuerpo-html" />)
     const marco = await screen.findByTitle('Cuerpo del correo') as HTMLIFrameElement
     expect(marco.getAttribute('sandbox')).toBe('')
     expect(marco.getAttribute('srcdoc')).toBe(DOCUMENTO)

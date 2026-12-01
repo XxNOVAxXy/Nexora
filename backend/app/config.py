@@ -18,21 +18,14 @@ STORAGE_DIR = Path(os.getenv("NEXORA_STORAGE_DIR", "").strip() or PROJECT_ROOT /
 
 @dataclass(frozen=True)
 class Settings:
-    google_client_id: str = os.getenv("GOOGLE_CLIENT_ID", "")
-    google_client_secret: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
-    google_redirect_uri: str = os.getenv(
-        "GOOGLE_REDIRECT_URI",
-        "http://localhost:8000/api/auth/callback/google",
-    )
-    # URL pública del frontend (a donde vuelve el OAuth de Gmail). Puede ser una lista separada por comas: la primera es
-    # la principal y todas se aceptan en CORS. Detrás de Apache: https://nexora.empresa.com
+    # URL pública del frontend. Puede ser una lista separada por comas: la primera es la principal y todas se aceptan
+    # en CORS. Detrás de Apache: https://nexora.empresa.com
     frontend_url: str = ""  # se calcula en __post_init__: la primera de FRONTEND_URL
     frontend_urls: str = os.getenv("FRONTEND_URL", "")
     # "desarrollo" (por defecto) o "produccion". En producción CORS solo acepta FRONTEND_URL (nada de localhost:5173).
     entorno: str = os.getenv("NEXORA_ENTORNO", "desarrollo").strip().lower() or "desarrollo"
     host: str = os.getenv("HOST", "127.0.0.1")
     port: int = int(os.getenv("PORT", "8000"))
-    token_path: Path = DATOS_DIR / "gmail_token.json"
     gemini_settings_path: Path = DATOS_DIR / "gemini_settings.json"
     extracciones_path: Path = DATOS_DIR / "extracciones"
     savedata_settings_path: Path = DATOS_DIR / "savedata_settings.json"
@@ -48,7 +41,7 @@ class Settings:
     # Repositorios en JSON (después, la base de datos): documentos recibidos y eventos del proceso.
     documentos_path: Path = DATOS_DIR / "documentos"
     eventos_path: Path = DATOS_DIR / "eventos"
-    # Cuentas IMAP en modo json (en modo db van en cuentas_correo). Contraseñas cifradas con NEXORA_LLAVE_CIFRADO.
+    # La cuenta de correo en modo json (en modo db va en cuentas_correo). Contraseña cifrada con NEXORA_LLAVE_CIFRADO.
     imap_cuentas_path: Path = DATOS_DIR / "imap" / "cuentas.json"
     # Login: configuración (interruptor y horas de inactividad) y, en modo json, usuarios y sesiones.
     acceso_path: Path = DATOS_DIR / "acceso"
@@ -107,8 +100,6 @@ def advertencias_produccion(config: "Settings") -> list[str]:
     locales = ("localhost", "127.0.0.1")
     if not config.frontend_urls.strip() or any(local in config.frontend_urls for local in locales):
         avisos.append("FRONTEND_URL apunta a localhost o no está definida: pon la URL pública (https://...).")
-    if any(local in config.google_redirect_uri for local in locales):
-        avisos.append("GOOGLE_REDIRECT_URI apunta a localhost: usa https://<dominio>/api/auth/callback/google y regístrala en Google Cloud.")
     if os.getenv("NEXORA_COOKIE_SEGURA", "").strip().lower() in {"0", "false", "no"}:
         avisos.append("NEXORA_COOKIE_SEGURA=0 en producción: la cookie de sesión viajaría también por http.")
     return avisos

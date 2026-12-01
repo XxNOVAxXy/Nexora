@@ -1,3 +1,8 @@
+/**
+ * La cuenta de correo de Nexora (una sola, leída por IMAP en el backend; también Gmail con una contraseña de
+ * aplicación). Los tipos conservan el nombre ``Gmail*`` de cuando se leía con la API de Gmail: la forma de los
+ * mensajes y adjuntos es la misma.
+ */
 import { API_URL } from './apiBase'
 import { automatica } from './sesionFetch'
 
@@ -38,31 +43,35 @@ export type GmailMessage = {
 /** `estados`: automático por asunto + PDF o imagen (por defecto). `remitentes`: por lista configurada. `todos`: sin filtro. */
 export type FiltroCorreo = 'estados' | 'remitentes' | 'todos'
 
-/** Una página del listado de Gmail. */
+/** Una carpeta de la cuenta (``id``: el nombre en el servidor; ``INBOX`` es la Bandeja de entrada). */
+export type CarpetaCorreo = { id: string; nombre: string; especial: string | null }
+
+/** Una página del listado de una carpeta. */
 export type PaginaGmail = {
   folder: string
   filtro: FiltroCorreo
   /** Identifica la configuración de remitentes con que se filtró (clave de caché). */
   firmaFiltro: string
   remitentes: number
-  /** No hay remitentes configurados: no se consultó Gmail. */
+  /** No hay remitentes configurados: no se consultó el correo. */
   sinRemitentes: boolean
   messages: GmailMessage[]
   nextPageToken: string | null
-  /** Correos que Gmail devolvió pero cuya dirección no coincide exactamente con un remitente. */
+  /** Correos revisados que no pasaron el filtro (sin la frase en el asunto, sin PDF o imagen o de otro remitente). */
   descartados: number
 }
 
 export type GmailStatus = {
+  /** Hay cuenta de correo configurada (y este usuario puede verla). */
   connected: boolean
-  provider: 'gmail'
+  provider: 'imap'
+  /** Un administrador ya configuró la cuenta (aunque este usuario no la tenga asignada). */
+  configurada?: boolean
   email?: string | null
-  /** Hash de la cuenta conectada; separa datos locales y guardados entre cuentas. */
+  /** Hash de la cuenta; separa datos locales y guardados entre cuentas. */
   cuentaId?: string | null
-  /** Con el login encendido: la cuenta de Gmail existe pero no está asignada a este usuario. */
+  /** Con el login encendido: la cuenta existe pero no está asignada a este usuario. */
   sinAcceso?: boolean
-  messagesTotal?: number
-  threadsTotal?: number
   error?: string
 }
 
@@ -72,28 +81,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, init)
   } catch (error) {
-    console.error('[Nexora][Gmail] No se pudo contactar FastAPI', { url, error })
+    console.error('[Nexora][Correo] No se pudo contactar FastAPI', { url, error })
     throw new Error('No se pudo contactar el backend FastAPI. Ejecuta npm run dev:all.')
   }
   if (!response.ok) {
-    const payload = await response.json().catch(() => null) as { detail?: string } | null
-    console.error('[Nexora][Gmail] Error de API', { url, status: response.status, detail: payload?.detail })
-    throw new Error(payload?.detail ?? `La API respondió con ${response.status}.`)
+    const payload = await response.json().catch(() => null) as { detail?: string | { message?: string } } | null
+    const detalle = typeof payload?.detail === 'string' ? payload.detail : payload?.detail?.message
+    console.error('[Nexora][Correo] Error de API', { url, status: response.status, detail: detalle })
+    throw new Error(detalle ?? `La API respondió con ${response.status}.`)
   }
-  console.info('[Nexora][Gmail] Respuesta correcta', { url, status: response.status })
   return response.json() as Promise<T>
 }
 
 export const gmailApi = {
   // ``automatica``: recarga silenciosa (tras el ciclo automático), no cuenta como actividad del usuario.
-  status: ({ automatica: esAutomatica = false }: { automatica?: boolean } = {}) => request<GmailStatus>('/gmail/status', esAutomatica ? automatica() : undefined),
-  listar: (folder: string, { filtro, pageToken, automatica: esAutomatica = false }: { filtro: FiltroCorreo; pageToken?: string | null; automatica?: boolean }) =>
-    request<PaginaGmail>(`/gmail/messages?folder=${encodeURIComponent(folder)}&limit=25&filtro=${filtro}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, esAutomatica ? automatica() : undefined),
-  message: (id: string) => request<GmailMessage>(`/gmail/messages/${encodeURIComponent(id)}`),
-  disconnect: () => request<{ connected: boolean }>('/gmail/disconnect', { method: 'POST' }),
-  startAuth: () => {
-    console.info('[Nexora][Gmail] Abriendo OAuth', { url: `${API_URL}/auth/gmail/start` })
-    window.location.assign(`${API_URL}/auth/gmail/start`)
-  },
-  attachmentUrl: (messageId: string, attachmentId: string) => `${API_URL}/gmail/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  status: ({ automatica: esAutomatica = false }: { automatica?: boolean } = {}) => request<GmailStatus>('/correo/estado', esAutomatica ? automatica() : undefined),
+  carpetas: () => request<{ carpetas: CarpetaCorreo[] }>('/correo/carpetas'),
+  /** Botón "Sincronizar": vuelve a leer las carpetas de la cuenta (después se vuelven a pedir los mensajes). */
+  sincronizar: () => request<{ carpetas: CarpetaCorreo[] }>('/correo/sincronizar', { method: 'POST' }),
+  listar: (carpeta: string, { filtro, pageToken, automatica: esAutomatica = false }: { filtro: FiltroCorreo; pageToken?: string | null; automatica?: boolean }) =>
+    request<PaginaGmail>(`/correo/mensajes?carpeta=${encodeURIComponent(carpeta)}&limit=25&filtro=${filtro}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, esAutomatica ? automatica() : undefined),
+  message: (id: string) => request<GmailMessage>(`/correo/mensajes/${encodeURIComponent(id)}`),
+  attachmentUrl: (messageId: string, attachmentId: string) => `${API_URL}/correo/mensajes/${encodeURIComponent(messageId)}/adjuntos/${encodeURIComponent(attachmentId)}`,
 }

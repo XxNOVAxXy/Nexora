@@ -39,12 +39,13 @@ def _ruta_concreta(plantilla: str) -> str:
 # --- Catálogo y tabla de permisos ------------------------------------------------------------------
 
 def test_catalogo_compartido() -> None:
-    assert catalogo.IDS == ("correos", "extraccion", "captura", "envios", "config.conexiones", "config.savedata", "config.tipos-documento",
-                            "config.automatizacion", "config.ia", "config.acceso", "imap", "usuarios")
-    assert catalogo.SOLO_ADMIN == {"usuarios", "config.acceso", "config.ia"}
+    assert catalogo.IDS == ("correos", "extraccion", "captura", "envios", "correo.cuenta", "config.savedata", "config.tipos-documento",
+                            "config.automatizacion", "config.ia", "config.acceso", "usuarios")
+    # Correos → Correo (la cuenta de correo) solo la ven los administradores.
+    assert catalogo.SOLO_ADMIN == {"usuarios", "config.acceso", "config.ia", "correo.cuenta"}
     assert catalogo.PREDETERMINADAS == ("correos", "extraccion", "captura", "envios")
     for pestana in catalogo.CATALOGO:
-        assert pestana["etiqueta"] and pestana["grupo"] in {"Operación", "Configuración", "Sistema"} and pestana["ruta"].startswith("/")
+        assert pestana["etiqueta"] and pestana["grupo"] in {"Operación", "Correos", "Configuración", "Sistema"} and pestana["ruta"].startswith("/")
 
 
 def test_cada_endpoint_declara_pestanas_del_catalogo_y_cada_pestana_se_usa() -> None:
@@ -104,8 +105,8 @@ def test_un_operador_nuevo_recibe_las_predeterminadas_y_el_estado_las_dice(admin
     assert usuarios["ana"]["pestanas"] == list(catalogo.PREDETERMINADAS)
     assert usuarios["admin"]["pestanas"] == list(catalogo.IDS)
     # Con pestañas indicadas al crearlo.
-    luis = admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "imap"]})
-    assert luis.status_code == 200 and luis.json()["usuario"]["pestanas"] == ["envios", "imap"]
+    luis = admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "config.savedata"]})
+    assert luis.status_code == 200 and luis.json()["usuario"]["pestanas"] == ["envios", "config.savedata"]
 
 
 @pytest.mark.parametrize("pestana", catalogo.ASIGNABLES)

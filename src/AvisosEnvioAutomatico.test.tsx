@@ -31,7 +31,7 @@ vi.mock('./services/inboxStore', async (importOriginal) => {
     inboxStore: {
       ...real.inboxStore,
       loadStatus: vi.fn(async () => ({ connected: true, email: 'a@example.com', cuentaId: 'cuenta-1' })), cachedStatus: () => null,
-      cachedListado: () => null, loadListado: vi.fn(async () => listado()), loadEstados: vi.fn(async () => ({})), lastFolder: () => 'inbox', setLastFolder: vi.fn(), invalidarEstados: vi.fn(),
+      cachedListado: () => null, loadListado: vi.fn(async () => listado()), loadEstados: vi.fn(async () => ({})), lastFolder: () => 'INBOX', setLastFolder: vi.fn(), invalidarEstados: vi.fn(),
     },
   }
 })

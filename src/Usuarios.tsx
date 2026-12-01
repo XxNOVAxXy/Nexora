@@ -359,9 +359,9 @@ export function UsuariosPage() {
 
     <section className="panel overflow-hidden" aria-label="Cuentas de correo por usuario">
       <div className="border-b border-slate-100 px-5 py-4"><div className="flex items-center gap-2 text-sm font-bold text-ink"><Mail size={16} />Cuentas de correo</div><p className="mt-1 text-[11px] text-slate-500">Cada cuenta pertenece a un usuario: el operador solo ve sus cuentas y sus documentos. Sin asignar, solo la ven los administradores.</p></div>
-      {cuentas.length === 0 ? <div className="p-5 text-sm text-slate-500">No hay cuentas conectadas (Gmail o IMAP).</div>
+      {cuentas.length === 0 ? <div className="p-5 text-sm text-slate-500">No hay una cuenta de correo configurada (Correos → Correo).</div>
         : <ul className="divide-y divide-slate-100">{cuentas.map((cuenta) => <li key={cuenta.correo} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
-          <div><div className="text-sm font-semibold text-ink">{cuenta.correo}</div><div className="text-[11px] uppercase tracking-wider text-slate-400">{cuenta.proveedor}</div></div>
+          <div><div className="text-sm font-semibold text-ink">{cuenta.correo}</div><div className="text-[11px] uppercase tracking-wider text-slate-400">{cuenta.proveedor === 'historico' ? 'Histórica (cuenta anterior)' : 'IMAP'}</div></div>
           <select aria-label={`Usuario de ${cuenta.correo}`} value={cuenta.usuario_id ?? ''} disabled={ocupado !== null} onChange={(e) => { const destino = e.target.value || null; void accion(`cuenta-${cuenta.correo}`, async () => { await accesoApi.asignarCuenta(cuenta.correo, destino); return destino ? `${cuenta.correo} asignada.` : `${cuenta.correo} quedó sin asignar.` }) }} className="input w-auto min-w-[220px] py-1.5 text-xs">
             <option value="">Sin asignar (solo administradores)</option>
             {opciones.map((opcion) => <option key={opcion.id} value={opcion.id}>{opcion.nombre} ({opcion.correo ?? opcion.usuario})</option>)}

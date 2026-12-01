@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,8 +20,8 @@ from .contexto_usuario import es_admin, usuario_actual
 from .originales import AlmacenOriginales
 from .recepcion import MOTIVOS_BANDEJA, ServicioRecepcion
 from .almacenamiento import crear_repositorios, salud_db
-from .cuentas_imap import CuentaImapRequest
-from .imap import ClienteImap, ImapError, ImapSinConexion, DatosCuentaImap, cuenta_de_id, es_id_imap
+from .cuenta_correo import ClienteCorreo, CuentaCorreoRequest, misma_cuenta, motivo as motivo_error_correo
+from .imap import ClienteImap, DatosCuentaImap, ImapError, ImapSinConexion
 from .seguridad import Cifrador, LlaveCifradoInvalida
 from .comparaciones import AlmacenComparaciones
 from .flujo import armar_flujo
@@ -30,7 +30,7 @@ from .plantilla_campos import AlmacenPlantillas, PlantillaRequest, aplicar_plant
 from .config import advertencias_produccion, origenes_cors, settings
 from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
-from .remitentes import CONSULTAS_CARPETA, ListaRemitentesInvalida, coincide, construir_query
+from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
 from .savedata import EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
 from .tipos_documento import (
@@ -52,10 +52,10 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
 from .gemini import GeminiRequestError, GeminiSettings, GeminiUnavailableError
-from .gmail import GmailAttachmentError, GmailClient, GmailNotConfiguredError, GmailNotConnectedError, GmailRateLimitError
+from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
 
-logger = logging.getLogger("nexora.gmail")
+logger = logging.getLogger("nexora.correo")
 logging.basicConfig(level=logging.INFO, format="[%(levelname)s] %(name)s: %(message)s")
 
 
@@ -65,11 +65,9 @@ async def lifespan(_: FastAPI):
         logger.warning("Configuración de producción: %s", aviso)
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
     automatico.iniciar()
-    gestor_imap.iniciar()
     try:
         yield
     finally:
-        gestor_imap.detener()
         automatico.detener()
 
 
@@ -87,7 +85,6 @@ app.add_middleware(
     expose_headers=["X-Nexora-Sesion", "X-Nexora-Vence-En"],
 )
 
-gmail = GmailClient()
 gemini = GeminiSettings()
 almacen = AlmacenExtracciones(settings.extracciones_path)
 savedata_config = SaveDataConfig(settings.savedata_settings_path)
@@ -122,18 +119,12 @@ def campos_del_documento(email: str, documento: dict[str, Any]) -> list[dict[str
     return plantillas.efectiva(email) if tipo.get("contable") else list(tipo.get("campos") or [])
 
 
-def _credencial_gmail(_email: str) -> str | None:
-    """Token OAuth de la cuenta conectada: se guarda cifrado al registrar la cuenta en la base (modo db)."""
-    try:
-        return settings.token_path.read_text(encoding="utf-8") if settings.token_path.exists() else None
-    except OSError:
-        return None
-
-
 # NEXORA_ALMACEN=json|db (por defecto json): documentos, eventos y envíos en archivos o en la base de datos.
 repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_path=settings.documentos_path, eventos_path=settings.eventos_path,
-                                  database_url=settings.database_url, llave_cifrado=settings.llave_cifrado, credencial_de=_credencial_gmail,
+                                  database_url=settings.database_url, llave_cifrado=settings.llave_cifrado,
                                   imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path)
+# La cuenta de correo de Nexora: una sola, por IMAP (también Gmail). Sin cuenta configurada, todo responde "sin cuenta".
+correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
 recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path))
 # Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
@@ -141,13 +132,12 @@ almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
 envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lambda email: plantillas.efectiva(email), tipo_de=lambda email, documento: tipo_del_documento(email, documento),
                        registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs))
-# Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20). Lo comparten Gmail e IMAP.
+# Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20).
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
 # Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).
 comparaciones = AlmacenComparaciones(settings.comparaciones_path)
-automatico = ExtractorAutomatico(settings.automatico_path, gmail, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
+automatico = ExtractorAutomatico(settings.automatico_path, correo, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
                                  recepcion=recepcion, programacion=programacion, comparaciones=comparaciones)
-oauth_states: dict[str, datetime] = {}
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
                                  registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs),
@@ -155,122 +145,13 @@ servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, C
 app.include_router(crear_rutas_acceso(lambda: servicio_acceso, lambda: repositorios.propietarios, lambda: _cuentas_conocidas()))
 
 
-class _ConfigCompartida:
-    """Las cuentas IMAP usan la configuración (tipos de documento y campos) de la cuenta principal (la de Gmail, o la
-    primera que se conozca): así se configura una sola vez en Configuración."""
-
-    def __init__(self, objeto: Any) -> None:
-        self._objeto = objeto
-
-    def __getattr__(self, nombre: str) -> Any:
-        valor = getattr(self._objeto, nombre)
-        if not callable(valor):
-            return valor
-
-        def con_cuenta_principal(*args: Any, **kwargs: Any) -> Any:
-            if args and isinstance(args[0], str) and "@" in args[0]:
-                principal = automatico._cuenta_conocida
-                args = (principal or args[0], *args[1:])
-            return valor(*args, **kwargs)
-        return con_cuenta_principal
-
-
-class GestorImap:
-    """Un proceso automático por cuenta IMAP (el ciclo, "Revisar ahora", la bandeja y los reintentos de siempre)."""
-
-    def __init__(self) -> None:
-        self._activos: dict[str, tuple[ClienteImap, ExtractorAutomatico, str]] = {}
-        self._iniciado = False
-
-    @property
-    def cuentas(self) -> Any:
-        return repositorios.cuentas_imap
-
-    def _crear(self, datos: DatosCuentaImap) -> tuple[ClienteImap, ExtractorAutomatico, str]:
-        cliente = ClienteImap(datos)
-        extractor = ExtractorAutomatico(settings.automatico_path / f"imap-{datos.id}", cliente, gemini, almacen,
-                                        plantillas=_ConfigCompartida(plantillas), envios=envios, tipos=_ConfigCompartida(tipos), recepcion=recepcion,
-                                        programacion=programacion, comparaciones=comparaciones)
-        return cliente, extractor, datos.correo
-
-    def _asegurar(self, cuenta_id: str) -> tuple[ClienteImap, ExtractorAutomatico, str] | None:
-        if cuenta_id in self._activos:
-            return self._activos[cuenta_id]
-        try:
-            datos = self.cuentas.privada(cuenta_id)
-        except Exception:
-            logger.exception("No se pudo leer la cuenta IMAP %s", cuenta_id)
-            return None
-        if datos is None:
-            return None
-        self._activos[cuenta_id] = self._crear(datos)
-        if self._iniciado:
-            self._activos[cuenta_id][1].iniciar()
-        return self._activos[cuenta_id]
-
-    def iniciar(self) -> None:
-        self._iniciado = True
-        try:
-            cuentas = self.cuentas.listar()
-        except Exception:
-            logger.warning("No se pudieron cargar las cuentas IMAP (revisa NEXORA_LLAVE_CIFRADO)")
-            return
-        for cuenta in cuentas:
-            activo = self._asegurar(str(cuenta["id"]))
-            if activo is not None:
-                activo[1].iniciar()
-
-    def detener(self) -> None:
-        for _cliente, extractor, _correo in list(self._activos.values()):
-            extractor.detener()
-        self._iniciado = False
-
-    def reprogramar(self) -> None:
-        """El intervalo del ciclo cambió: cada cuenta IMAP recalcula su próxima revisión."""
-        for _cliente, extractor, _correo in list(self._activos.values()):
-            extractor.reprogramar()
-
-    def quitar(self, cuenta_id: str) -> None:
-        activo = self._activos.pop(cuenta_id, None)
-        if activo is not None:
-            activo[1].detener()
-
-    def cliente(self, cuenta_id: str) -> ClienteImap | None:
-        activo = self._asegurar(cuenta_id)
-        return None if activo is None else activo[0]
-
-    def extractor(self, cuenta_id: str) -> ExtractorAutomatico | None:
-        activo = self._asegurar(cuenta_id)
-        return None if activo is None else activo[1]
-
-    def correo(self, cuenta_id: str) -> str | None:
-        activo = self._asegurar(cuenta_id)
-        return None if activo is None else activo[2]
-
-    def correos(self) -> list[str]:
-        try:
-            return [str(cuenta["correo"]) for cuenta in self.cuentas.listar()]
-        except Exception:
-            return []
-
-    def extractor_de_correo(self, correo: str) -> ExtractorAutomatico | None:
-        try:
-            cuenta = next((item for item in self.cuentas.listar() if item["correo"] == correo), None)
-        except Exception:
-            return None
-        return None if cuenta is None else self.extractor(str(cuenta["id"]))
-
-
-gestor_imap = GestorImap()
-
-
 @app.exception_handler(RequestValidationError)
 async def _validacion_sin_secretos(request: Request, error: RequestValidationError) -> JSONResponse:
-    """Errores 422 de siempre, pero sin repetir lo enviado donde podría ir una contraseña (IMAP, login, usuarios, perfil)."""
+    """Errores 422 de siempre, pero sin repetir lo enviado donde podría ir una contraseña (correo, login, usuarios, perfil)."""
     from fastapi.encoders import jsonable_encoder
 
     errores = error.errors()
-    if request.url.path.startswith(("/api/imap", "/api/acceso", "/api/usuarios", "/api/perfil")):
+    if request.url.path.startswith(("/api/correo", "/api/acceso", "/api/usuarios", "/api/perfil")):
         errores = [{clave: valor for clave, valor in item.items() if clave not in {"input", "ctx", "url"}} for item in errores]
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errores)})
 
@@ -330,61 +211,17 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "nexora-api"}
 
 
-@app.get("/api/auth/gmail/start")
-def start_gmail_auth() -> RedirectResponse:
+@app.get("/api/correo/estado")
+def estado_correo() -> dict[str, Any]:
+    """La cuenta de correo configurada (para el menú y la bandeja). No se conecta al servidor."""
     try:
-        authorization_url, state = gmail.authorization_url()
-    except GmailNotConfiguredError as error:
-        logger.exception("Gmail OAuth is not configured")
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    oauth_states[state] = datetime.now(timezone.utc) + timedelta(minutes=10)
-    logger.info("Gmail OAuth started with redirect_uri=%s", settings.google_redirect_uri)
-    return RedirectResponse(authorization_url)
-
-
-@app.get("/api/auth/callback/google")
-def gmail_callback(code: str | None = None, state: str | None = None, error: str | None = None) -> RedirectResponse:
-    if error:
-        logger.error("Google denied Gmail OAuth: %s", error)
-        return RedirectResponse(f"{settings.frontend_url}/settings?gmailError={error}")
-    if not code or not state or state not in oauth_states:
-        logger.error("Gmail OAuth callback has an invalid or missing state")
-        return RedirectResponse(f"{settings.frontend_url}/settings?gmailError=oauth_state_invalid")
-    if oauth_states.pop(state) < datetime.now(timezone.utc):
-        logger.error("Gmail OAuth callback state expired")
-        return RedirectResponse(f"{settings.frontend_url}/settings?gmailError=oauth_state_expired")
-    try:
-        gmail.complete_authorization(code, state)
-    except Exception:
-        logger.exception("Gmail OAuth token exchange failed")
-        return RedirectResponse(f"{settings.frontend_url}/settings?gmailError=oauth_exchange_failed")
-    logger.info("Gmail OAuth completed and token saved at %s", settings.token_path)
-    return RedirectResponse(f"{settings.frontend_url}/settings?gmail=connected")
-
-
-@app.get("/api/gmail/status")
-def gmail_status() -> dict[str, Any]:
-    try:
-        profile = gmail.profile()
-        email = profile.get("email")
-        if email and not _puede_ver(email):
-            # La cuenta de Gmail no es de este operador: para él es como si no hubiera Gmail.
-            return {"connected": False, "provider": "gmail", "email": None, "sinAcceso": True}
-        return {"connected": True, "provider": "gmail", **profile, "cuentaId": cuenta_id(email) if email else None}
+        email = str(correo.profile().get("email") or "")
     except GmailNotConnectedError:
-        return {"connected": False, "provider": "gmail", "email": None}
-    except GmailRateLimitError as error:
-        # The token is valid; Gmail is only throttling. Don't report the account as disconnected.
-        return {"connected": True, "provider": "gmail", "email": None, "error": str(error)}
-    except Exception as error:
-        logger.exception("Gmail status check failed")
-        return {"connected": False, "provider": "gmail", "email": None, "error": str(error)}
-
-
-@app.post("/api/gmail/disconnect")
-def disconnect_gmail() -> dict[str, bool]:
-    gmail.disconnect()
-    return {"connected": False}
+        return {"connected": False, "configurada": False, "provider": "imap", "email": None}
+    if email and not _puede_ver(email):
+        # La cuenta no está asignada a este operador: para él es como si no hubiera cuenta.
+        return {"connected": False, "configurada": True, "provider": "imap", "email": None, "sinAcceso": True}
+    return {"connected": True, "configurada": True, "provider": "imap", "email": email, "cuentaId": cuenta_id(email)}
 
 
 @app.get("/api/gemini/status")
@@ -586,88 +423,110 @@ def fill_gemini_field(payload: GeminiCampoRequest) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"No se pudo buscar el campo en el documento: {error}") from error
 
 
-@app.get("/api/gmail/messages")
-def list_gmail_messages(
-    folder: str = Query("inbox", pattern="^(inbox|sent|archive|trash)$"),
+def _error_correo(error: Exception, accion: str) -> HTTPException:
+    """Error del servidor de correo → respuesta HTTP. Sin cuenta configurada: 401 (como antes "Gmail no conectado")."""
+    if isinstance(error, GmailRateLimitError):
+        return _rate_limited(error)
+    if isinstance(error, GmailNotConnectedError) and getattr(error, "codigo", "sin_cuenta") == "sin_cuenta":
+        return HTTPException(status_code=401, detail=str(error))
+    if isinstance(error, GmailAttachmentError):
+        return HTTPException(status_code=422, detail=str(error))
+    if isinstance(error, ImapError) and error.codigo == "historico":
+        return HTTPException(status_code=410, detail=str(error))
+    if isinstance(error, ImapError) and error.codigo == "carpeta":
+        return HTTPException(status_code=404, detail=str(error))
+    if isinstance(error, (ImapError, ImapSinConexion)):
+        return HTTPException(status_code=502, detail=f"{accion}: {motivo_error_correo(error)[1]}")
+    logger.exception("%s", accion)
+    return HTTPException(status_code=502, detail=f"{accion}: {error}")
+
+
+@app.get("/api/correo/carpetas")
+def carpetas_correo() -> dict[str, Any]:
+    """Carpetas de la cuenta (la Bandeja de entrada primero), guardadas en memoria hasta "Sincronizar"."""
+    _cuenta_correo()
+    try:
+        return {"carpetas": correo.carpetas()}
+    except Exception as error:
+        raise _error_correo(error, "No se pudieron leer las carpetas del correo") from error
+
+
+@app.post("/api/correo/sincronizar")
+def sincronizar_correo() -> dict[str, Any]:
+    """Botón "Sincronizar": vuelve a leer las carpetas de la cuenta; la pantalla vuelve a pedir los mensajes."""
+    _cuenta_correo()
+    try:
+        return {"carpetas": correo.carpetas(recargar=True)}
+    except Exception as error:
+        raise _error_correo(error, "No se pudo sincronizar el correo") from error
+
+
+@app.get("/api/correo/mensajes")
+def listar_mensajes(
+    carpeta: str = Query("INBOX", min_length=1, max_length=300),
     limit: int = Query(25, ge=1, le=50),
     filtro: str = Query("estados", pattern="^(estados|remitentes|todos)$"),
     pageToken: str | None = Query(None, max_length=500, pattern=r"^[A-Za-z0-9_-]+$"),
 ) -> dict[str, Any]:
-    """Una página de correos.
+    """Una página de correos de una carpeta de la cuenta.
 
-    - ``filtro=estados`` (por defecto): estados de cuenta de cualquier remitente. Gmail busca términos en el asunto,
-      y aquí se descartan los que no tienen la frase completa en el asunto o no traen un PDF o una imagen.
-    - ``filtro=remitentes``: búsqueda con ``from:`` y ``has:attachment``; se descartan los falsos positivos con la
-      comparación exacta del remitente.
+    - ``filtro=estados`` (por defecto): estados de cuenta y pólizas de cualquier remitente (o de los remitentes de las
+      reglas de los tipos). Primero se revisan asunto y remitente; se descartan los que no traen un PDF o una imagen.
+    - ``filtro=remitentes``: solo lo que llega de los remitentes configurados (comparación exacta de la dirección).
     - ``filtro=todos``: la carpeta sin filtro.
     """
-    email = _cuenta_gmail()
+    email = _cuenta_correo()
     config = configuracion.leer(email)
     reglas = config["remitentes"]
     # El filtro de documentos también toma lo que llega de los remitentes de las reglas de los tipos.
     reglas_tipos = tipos.remitentes(email) if filtro == "estados" else []
     firma = filtro_estados.firma_filtro(reglas_tipos) if filtro == "estados" else config["firma"]
-    base = {"folder": folder, "filtro": filtro, "firmaFiltro": firma, "remitentes": len(reglas)}
+    base = {"folder": carpeta, "filtro": filtro, "firmaFiltro": firma, "remitentes": len(reglas)}
     if filtro == "remitentes" and not reglas:
-        # Sin remitentes no se consulta Gmail: la interfaz pide configurarlos o ver todos los correos.
+        # Sin remitentes no se consulta el correo: la interfaz pide configurarlos o ver todos los correos.
         return {**base, "sinRemitentes": True, "messages": [], "nextPageToken": None, "descartados": 0, "count": 0}
     if filtro == "estados":
-        query = filtro_estados.construir_query(folder, reglas_tipos)
+        candidato: Any = lambda asunto, remitente: filtro_estados.es_candidato(asunto, remitente, reglas_tipos)  # noqa: E731
     elif filtro == "remitentes":
-        query = construir_query(folder, reglas)
+        candidato = lambda _asunto, remitente: coincide(remitente, reglas) is not None  # noqa: E731
     else:
-        query = CONSULTAS_CARPETA[folder]
+        candidato = None
     try:
-        pagina = gmail.list_messages(folder=folder, max_results=limit, page_token=pageToken, query=query)
-    except GmailNotConnectedError as error:
-        raise HTTPException(status_code=401, detail=str(error)) from error
-    except GmailRateLimitError as error:
-        raise _rate_limited(error) from error
+        pagina = correo.list_messages(folder=carpeta, max_results=limit, page_token=pageToken, candidato=candidato)
     except Exception as error:
-        logger.exception("Gmail message listing failed for folder=%s", folder)
-        raise HTTPException(status_code=502, detail=f"No se pudieron consultar los mensajes de Gmail: {error}") from error
+        raise _error_correo(error, "No se pudieron consultar los mensajes del correo") from error
     messages: list[dict[str, Any]] = []
     descartados = 0
     for message in pagina["messages"]:
         regla = coincide(message.get("senderEmail", ""), reglas)
         termino = filtro_estados.asunto_coincide(message.get("subject", ""))
         if filtro == "remitentes" and regla is None:
-            descartados += 1  # Gmail lo devolvió (p. ej. por el nombre visible) pero la dirección no coincide.
+            descartados += 1
             continue
-        candidato = filtro_estados.es_candidato(message.get("subject", ""), message.get("senderEmail", ""), reglas_tipos)
-        if filtro == "estados" and (not candidato or not filtro_estados.tiene_documento(message.get("attachments", []))):
-            descartados += 1  # Gmail coincide por palabras sueltas; aquí se exige la frase completa y un PDF o imagen.
+        candidato_ok = filtro_estados.es_candidato(message.get("subject", ""), message.get("senderEmail", ""), reglas_tipos)
+        if filtro == "estados" and (not candidato_ok or not filtro_estados.tiene_documento(message.get("attachments", []))):
+            descartados += 1  # Se exige la frase completa en el asunto (o un remitente de las reglas) y un PDF o imagen.
             continue
         messages.append({**message, "remitenteCoincide": regla is not None, "reglaRemitente": regla, "asuntoCoincide": termino is not None, "terminoAsunto": termino})
     return {**base, "sinRemitentes": False, "messages": messages, "nextPageToken": pagina["nextPageToken"], "descartados": descartados, "count": len(messages)}
 
 
-@app.get("/api/gmail/messages/{message_id}")
-def get_gmail_message(message_id: str) -> dict[str, Any]:
+@app.get("/api/correo/mensajes/{message_id}")
+def obtener_mensaje(message_id: str) -> dict[str, Any]:
     cliente = _cliente_de(message_id)
     try:
         return cliente.get_message(message_id)
-    except GmailNotConnectedError as error:
-        raise HTTPException(status_code=401, detail=str(error)) from error
-    except GmailRateLimitError as error:
-        raise _rate_limited(error) from error
     except Exception as error:
-        raise HTTPException(status_code=502, detail=f"No se pudo leer el mensaje: {error}") from error
+        raise _error_correo(error, "No se pudo leer el mensaje") from error
 
 
-@app.get("/api/gmail/messages/{message_id}/attachments/{attachment_id}")
-def download_gmail_attachment(message_id: str, attachment_id: str) -> StreamingResponse:
+@app.get("/api/correo/mensajes/{message_id}/adjuntos/{attachment_id}")
+def descargar_adjunto(message_id: str, attachment_id: str) -> StreamingResponse:
     cliente = _cliente_de(message_id)
     try:
         data, media_type, filename = cliente.attachment(message_id, attachment_id)
-    except GmailNotConnectedError as error:
-        raise HTTPException(status_code=401, detail=str(error)) from error
-    except GmailRateLimitError as error:
-        raise _rate_limited(error) from error
-    except GmailAttachmentError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
     except Exception as error:
-        raise HTTPException(status_code=502, detail=f"No se pudo descargar el adjunto: {error}") from error
+        raise _error_correo(error, "No se pudo descargar el adjunto") from error
     try:
         disposicion = content_disposition(filename, media_type)
     except Exception:
@@ -697,90 +556,96 @@ def _exigir_cuenta(correo: str) -> str:
     return correo
 
 
-def _cuenta_gmail() -> str:
-    """La cuenta de Gmail para pantallas de operación (correos, extracciones): solo si el usuario puede verla."""
+def _cuenta_correo() -> str:
+    """La cuenta de correo para pantallas de operación (correos, extracciones): solo si el usuario puede verla."""
     return _exigir_cuenta(_cuenta_actual())
 
 
+def _anteriores() -> list[str]:
+    """Cuentas históricas (la de Gmail de antes y cuentas anteriores): sus documentos se conservan."""
+    try:
+        return list(repositorios.cuenta_correo.anteriores())
+    except Exception:
+        logger.exception("No se pudieron leer las cuentas de correo anteriores")
+        return []
+
+
 def _cuentas_conocidas() -> list[dict[str, Any]]:
-    """Gmail (si está conectada) y las cuentas IMAP activas, para asignarlas a un usuario en la pantalla Usuarios."""
+    """La cuenta de correo configurada y las históricas (sus documentos se conservan), para asignarlas a un usuario en
+    la pantalla Usuarios."""
     cuentas: list[dict[str, Any]] = []
     try:
-        correo = gmail.profile().get("email")
-        if correo:
-            cuentas.append({"correo": str(correo).lower(), "proveedor": "gmail"})
+        email = correo.profile().get("email")
+        if email:
+            cuentas.append({"correo": str(email).lower(), "proveedor": "imap"})
     except Exception:
         pass
-    for correo in gestor_imap.correos():
-        if correo.lower() not in {cuenta["correo"] for cuenta in cuentas}:
-            cuentas.append({"correo": correo.lower(), "proveedor": "imap"})
+    for email in _anteriores():
+        if email.lower() not in {cuenta["correo"] for cuenta in cuentas}:
+            cuentas.append({"correo": email.lower(), "proveedor": "historico"})
     return cuentas
 
 
 def _cuenta_actual() -> str:
-    """Email de la cuenta conectada, según el token del backend (nunca según datos del cliente)."""
+    """Correo de la cuenta configurada en el backend (nunca según datos del cliente)."""
     try:
-        email = gmail.profile().get("email")
+        email = correo.profile().get("email")
     except GmailNotConnectedError as error:
-        raise HTTPException(status_code=401, detail="Conecta Gmail para guardar o consultar extracciones.") from error
-    except GmailRateLimitError as error:
-        raise _rate_limited(error) from error
+        raise HTTPException(status_code=401, detail=str(error)) from error
     except Exception as error:
-        logger.exception("No se pudo identificar la cuenta de Gmail")
-        raise HTTPException(status_code=502, detail=f"No se pudo identificar la cuenta de Gmail: {error}") from error
+        logger.exception("No se pudo identificar la cuenta de correo")
+        raise HTTPException(status_code=502, detail=f"No se pudo identificar la cuenta de correo: {error}") from error
     if not email:
-        raise HTTPException(status_code=503, detail="No se pudo identificar la cuenta de Gmail conectada.")
-    # La cuenta principal: su configuración (tipos y campos) también la usan las cuentas IMAP.
+        raise HTTPException(status_code=401, detail="No hay una cuenta de correo configurada.")
     automatico._cuenta_conocida = email
     return email
 
 
-def _email_de(message_id: str) -> str:
-    """Cuenta de un documento: la de su cuenta IMAP si el id es de IMAP (``imap<id>.<validez>.<uid>``), si no la de Gmail."""
-    if es_id_imap(message_id):
-        correo = gestor_imap.correo(cuenta_de_id(message_id) or "")
-        if correo is None:
-            raise HTTPException(status_code=404, detail="La cuenta IMAP de este documento ya no existe.")
-        return _exigir_cuenta(correo)
-    return _cuenta_gmail()
+def _tiene_documento(email: str, message_id: str, part_id: str | None) -> bool:
+    try:
+        if part_id:
+            return almacen.leer_completo(email, message_id, part_id) is not None or recepcion.documentos.obtener(email, message_id, part_id) is not None
+        return any(entrada.get("messageId") == message_id for entrada in almacen.listar(email))
+    except Exception:
+        return False
+
+
+def _email_de(message_id: str, part_id: str | None = None) -> str:
+    """Cuenta de un documento: la configurada o, si el mensaje es de una cuenta anterior (la de Gmail de antes u otro
+    correo), la cuenta histórica donde está guardado."""
+    anteriores = _anteriores()
+    if anteriores and not correo.es_de_la_cuenta(message_id):
+        for email in anteriores:
+            if _tiene_documento(email, message_id, part_id):
+                return _exigir_cuenta(email)
+    return _cuenta_correo()
 
 
 def _cliente_de(message_id: str) -> Any:
-    """Gmail o el cliente IMAP de la cuenta del mensaje (misma interfaz)."""
-    if es_id_imap(message_id):
-        cliente = gestor_imap.cliente(cuenta_de_id(message_id) or "")
-        if cliente is None:
-            raise HTTPException(status_code=404, detail="La cuenta IMAP de este documento ya no existe.")
-        _exigir_cuenta(gestor_imap.correo(cuenta_de_id(message_id) or "") or "")
-        return cliente
+    """El cliente de la cuenta de correo (un mensaje de una cuenta anterior responde 410: es histórico)."""
     if not es_admin():
-        _cuenta_gmail()
-    return gmail
+        _email_de(message_id)
+    return correo
 
 
-def _automatico_de(message_id: str) -> ExtractorAutomatico:
-    """El proceso automático de la cuenta del mensaje (cada cuenta IMAP tiene el suyo)."""
-    if es_id_imap(message_id):
-        extractor = gestor_imap.extractor(cuenta_de_id(message_id) or "")
-        if extractor is None:
-            raise HTTPException(status_code=404, detail="La cuenta IMAP de este documento ya no existe.")
-        return extractor
+def _automatico_de(_message_id: str) -> ExtractorAutomatico:
     return automatico
 
 
 def _correos() -> list[str]:
-    """Todas las cuentas visibles: la de Gmail (si está conectada) y las IMAP activas; un operador, solo las suyas."""
+    """Cuentas visibles: la configurada y las históricas (sus documentos, envíos y bitácora se conservan); un operador,
+    solo las suyas."""
     correos: list[str] = []
     try:
         correos.append(_cuenta_actual())
     except HTTPException:
         pass
-    for correo in gestor_imap.correos():
-        if correo not in correos:
-            correos.append(correo)
+    for email in _anteriores():
+        if email not in correos:
+            correos.append(email)
     if not correos:
-        raise HTTPException(status_code=401, detail="Conecta Gmail o agrega una cuenta IMAP.")
-    visibles = [correo for correo in correos if _puede_ver(correo)]
+        raise HTTPException(status_code=401, detail="No hay una cuenta de correo configurada: un administrador la configura en Correos → Correo.")
+    visibles = [email for email in correos if _puede_ver(email)]
     if not visibles:
         raise HTTPException(status_code=403, detail={"code": "sin_cuentas", "message": "No tienes cuentas de correo asignadas: pide a un administrador que te asigne una."})
     return visibles
@@ -793,14 +658,14 @@ def _ids_validos(message_id: str, part_id: str) -> None:
 
 @app.get("/api/extracciones")
 def listar_extracciones() -> dict[str, Any]:
-    email = _cuenta_gmail()
+    email = _cuenta_correo()
     return {"cuentaId": cuenta_id(email), "extracciones": almacen.listar(email)}
 
 
 @app.get("/api/extracciones/{message_id}/{part_id}")
 def obtener_extraccion(message_id: str, part_id: str) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         documento = almacen.obtener(email, message_id, part_id)
     except ExtraccionDanada as error:
@@ -816,7 +681,7 @@ def obtener_extraccion(message_id: str, part_id: str) -> dict[str, Any]:
 @app.put("/api/extracciones/{message_id}/{part_id}")
 def guardar_extraccion(message_id: str, part_id: str, payload: GuardarExtraccionRequest) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         documento = almacen.guardar(email, message_id, part_id, payload)
     except ConflictoVersion as conflicto:
@@ -860,103 +725,110 @@ def _documento_publico(registro: dict[str, Any]) -> dict[str, Any]:
     return {**{campo: registro.get(campo) for campo in campos}, "estado": estado, "motivo": motivo, "tiene_original": bool(registro.get("ruta"))}
 
 
-# --- Cuentas IMAP corporativas -------------------------------------------------------------------
+# --- Correos → Correo: la cuenta de correo (solo administradores) ---------------------------------
 
-def _cuentas_imap() -> Any:
-    return repositorios.cuentas_imap
+AYUDA_CORREO = {
+    "gmail": {"servidor": "imap.gmail.com", "seguridad": "ssl", "puerto": 993,
+              "texto": "Para Gmail: servidor imap.gmail.com, SSL/TLS, puerto 993 y una contraseña de aplicación (Cuenta de Google → Seguridad → "
+                       "Verificación en 2 pasos → Contraseñas de aplicaciones). La contraseña normal de la cuenta no funciona."},
+    "puertos": {"ssl": 993, "starttls": 143},
+}
+SEGURIDAD_TEXTO = {"ssl": "SSL/TLS", "starttls": "STARTTLS"}
 
 
 def _error_llave(error: Exception) -> HTTPException:
-    return HTTPException(status_code=503, detail=f"Para guardar contrasenas IMAP hace falta la llave de cifrado: {error}")
+    return HTTPException(status_code=503, detail={"code": "sin_llave", "message": f"Para guardar la contraseña del correo hace falta la llave de cifrado: {error}"})
 
 
-@app.get("/api/imap/cuentas")
-def listar_cuentas_imap() -> dict[str, Any]:
-    """Cuentas IMAP con el estado de su proceso automático (nunca la contraseña)."""
+@app.get("/api/correo/configuracion")
+def obtener_configuracion_correo() -> dict[str, Any]:
+    """La cuenta configurada (nunca la contraseña) y la ayuda para Gmail."""
     try:
-        cuentas = _cuentas_imap().listar()
+        cuenta = repositorios.cuenta_correo.leer()
     except LlaveCifradoInvalida as error:
         raise _error_llave(error) from error
-    salida = []
-    for cuenta in cuentas:
-        extractor = gestor_imap.extractor(str(cuenta["id"]))
-        estado = extractor.estado(cuenta["correo"]) if extractor is not None else None
-        salida.append({**cuenta, "automatico": None if estado is None else {k: estado.get(k) for k in ("activo", "en_curso", "ultima_revision", "ultimo_resultado", "ultimo_error", "ultimo_ciclo")}})
-    return {"cuentas": salida}
+    return {"cuenta": cuenta, "ayuda": AYUDA_CORREO}
 
 
-@app.post("/api/imap/probar")
-def probar_cuenta_imap(payload: CuentaImapRequest) -> dict[str, Any]:
-    """"Probar conexión" sin guardar nada."""
-    datos = DatosCuentaImap(id="0", correo=payload.correo, servidor=payload.servidor, puerto=payload.puerto, seguridad=payload.seguridad,
-                            usuario=payload.usuario, contrasena=payload.contrasena)
+def _al_cambiar_de_cuenta(anterior: str | None, nueva: str) -> None:
+    """Cambió el buzón: el ciclo automático empieza desde ahora con la cuenta nueva (nunca reprocesa lo anterior) y,
+    si el correo es otro, la configuración (tipos de documento, campos, remitentes) pasa a la cuenta nueva si esta
+    todavía no tiene una."""
+    if anterior and anterior != nueva:
+        for raiz in (settings.tipos_documento_path, settings.plantilla_campos_path, settings.configuracion_path):
+            origen, destino = raiz / f"{cuenta_id(anterior)}.json", raiz / f"{cuenta_id(nueva)}.json"
+            try:
+                if origen.exists() and not destino.exists():
+                    destino.parent.mkdir(parents=True, exist_ok=True)
+                    destino.write_bytes(origen.read_bytes())
+            except OSError:
+                logger.exception("No se pudo copiar la configuracion de la cuenta anterior (%s)", raiz.name)
     try:
-        return ClienteImap(datos).probar()
-    except (ImapError, ImapSinConexion) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
+        automatico.cambio_de_cuenta(nueva, es_de_la_cuenta=correo.es_de_la_cuenta, ajustes_de=anterior)
+    except Exception:
+        logger.exception("No se pudo reiniciar el ciclo automatico con la cuenta nueva")
 
 
-@app.post("/api/imap/cuentas")
-def agregar_cuenta_imap(payload: CuentaImapRequest) -> dict[str, Any]:
-    """Guarda la cuenta (contraseña cifrada con Fernet) después de probar la conexión, y arranca su proceso automático (en pausa)."""
+@app.put("/api/correo/configuracion")
+def guardar_configuracion_correo(payload: CuentaCorreoRequest) -> dict[str, Any]:
+    """«Guardar»: prueba la conexión con lo escrito y solo si conecta guarda (contraseña cifrada con Fernet).
+
+    Contraseña vacía = se conserva la guardada. Si no conecta, no se guarda nada y se responde 422 con el motivo
+    (usuario o contraseña incorrectos, servidor no encontrado…). Queda en la bitácora quién lo hizo (nunca la contraseña)."""
+    repo = repositorios.cuenta_correo
+    try:
+        anterior = repo.leer()
+        guardada = repo.privada() if anterior is not None else None
+        principal = repo.principal_anterior()
+    except LlaveCifradoInvalida as error:
+        raise _error_llave(error) from error
+    nueva_contrasena = bool(payload.contrasena and payload.contrasena.strip())
+    contrasena = payload.contrasena if nueva_contrasena else (guardada.contrasena if guardada is not None else "")
+    if not contrasena:
+        raise HTTPException(status_code=422, detail={"code": "falta_contrasena", "message": "Escribe la contraseña del correo (en Gmail, una contraseña de aplicación)."})
     datos = DatosCuentaImap(id="0", correo=payload.correo, servidor=payload.servidor, puerto=payload.puerto, seguridad=payload.seguridad,
-                            usuario=payload.usuario, contrasena=payload.contrasena)
+                            usuario=payload.correo, contrasena=contrasena)
     try:
         ClienteImap(datos).probar()
     except (ImapError, ImapSinConexion) as error:
-        raise HTTPException(status_code=422, detail=f"No se guardo: {error}") from error
+        codigo, mensaje = motivo_error_correo(error, payload.puerto)
+        logger.info("Configuracion de correo no guardada: no conecto (%s)", codigo)
+        raise HTTPException(status_code=422, detail={"code": codigo, "message": f"No se guardó: {mensaje}"}) from error
     try:
-        cuenta = _cuentas_imap().agregar(payload)
+        cuenta = repo.guardar(payload, contrasena)
     except LlaveCifradoInvalida as error:
         raise _error_llave(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    gestor_imap.extractor(str(cuenta["id"]))
-    logger.info("Cuenta IMAP agregada id=%s", cuenta["id"])
-    return {"cuenta": cuenta}
+    correo.recargar()
+    automatico._cuenta_conocida = cuenta["correo"]
+    if not misma_cuenta(anterior, cuenta):
+        _al_cambiar_de_cuenta(principal, cuenta["correo"])
+    _registrar_configuracion_correo(anterior, cuenta, contrasena_cambiada=nueva_contrasena)
+    logger.info("Cuenta de correo guardada id=%s", cuenta["id"])
+    return {"cuenta": cuenta, "mensaje": "Configuración guardada"}
 
 
-@app.delete("/api/imap/cuentas/{cuenta_id}")
-def quitar_cuenta_imap(cuenta_id: str) -> dict[str, bool]:
-    gestor_imap.quitar(cuenta_id)
+def _registrar_configuracion_correo(anterior: dict[str, Any] | None, cuenta: dict[str, Any], *, contrasena_cambiada: bool) -> None:
+    """Bitácora (etapa ``configuracion``, sin cuenta de correo, como los eventos del login): qué cambió y quién lo hizo
+    (el usuario lo pone la bitácora). Nunca la contraseña: solo si se cambió."""
+    def resumen(datos: dict[str, Any]) -> dict[str, Any]:
+        return {clave: datos.get(clave) for clave in ("correo", "servidor", "puerto", "seguridad")}
+
+    seguridad = SEGURIDAD_TEXTO.get(str(cuenta.get("seguridad") or ""), cuenta.get("seguridad"))
+    texto = f"{cuenta['correo']} ({cuenta['servidor']}:{cuenta['puerto']}, {seguridad})"
+    if anterior is None:
+        codigo, mensaje = "correo_configurado", f"Cuenta de correo configurada: {texto}."
+    elif anterior.get("correo") != cuenta["correo"]:
+        codigo, mensaje = "correo_cambiado", f"Cuenta de correo cambiada de {anterior.get('correo')} a {texto}."
+    else:
+        codigo, mensaje = "correo_actualizado", f"Configuración de la cuenta de correo actualizada: {texto}."
+    cambios = [clave for clave in ("correo", "servidor", "puerto", "seguridad") if anterior is None or anterior.get(clave) != cuenta.get(clave)]
+    if contrasena_cambiada:
+        cambios.append("contrasena")
     try:
-        if not _cuentas_imap().desactivar(cuenta_id):
-            raise HTTPException(status_code=404, detail="No existe esa cuenta IMAP.")
-    except LlaveCifradoInvalida as error:
-        raise _error_llave(error) from error
-    return {"ok": True}
-
-
-class AutomaticoImapRequest(BaseModel):
-    activo: bool
-
-
-def _extractor_imap(cuenta_id: str) -> tuple[ExtractorAutomatico, str]:
-    extractor, correo = gestor_imap.extractor(cuenta_id), gestor_imap.correo(cuenta_id)
-    if extractor is None or correo is None:
-        raise HTTPException(status_code=404, detail="No existe esa cuenta IMAP.")
-    return extractor, correo
-
-
-@app.get("/api/imap/cuentas/{cuenta_id}/automatico")
-def estado_automatico_imap(cuenta_id: str) -> dict[str, Any]:
-    extractor, correo = _extractor_imap(cuenta_id)
-    return extractor.estado(correo)
-
-
-@app.put("/api/imap/cuentas/{cuenta_id}/automatico")
-def configurar_automatico_imap(cuenta_id: str, payload: AutomaticoImapRequest) -> dict[str, Any]:
-    extractor, correo = _extractor_imap(cuenta_id)
-    return extractor.configurar(correo, payload.activo)
-
-
-@app.post("/api/imap/cuentas/{cuenta_id}/revisar")
-def revisar_ahora_imap(cuenta_id: str) -> dict[str, Any]:
-    """"Revisar ahora" de una cuenta IMAP."""
-    extractor, correo = _extractor_imap(cuenta_id)
-    if not extractor.revisar_ahora(correo):
-        raise HTTPException(status_code=409, detail="Ya hay una revision en curso para esta cuenta.")
-    return extractor.estado(correo)
+        recepcion.eventos.registrar(None, etapa="configuracion", codigo=codigo, mensaje=mensaje, origen="manual",
+                                    detalle={"cuenta": resumen(cuenta), "anterior": None if anterior is None else resumen(anterior), "cambios": cambios})
+    except Exception:
+        logger.exception("No se pudo registrar el cambio de la cuenta de correo en la bitacora")
 
 
 @app.get("/api/salud/db")
@@ -968,7 +840,7 @@ def salud_base_datos() -> dict[str, Any]:
 @app.get("/api/bandeja")
 def listar_bandeja(estado: str = Query("pendiente", pattern="^(pendiente|resuelto|descartado|error)$")) -> dict[str, Any]:
     """``error``: documentos en error o que se quedaron sin terminar (``leido``), con el botón "Reintentar".
-    Junta todas las cuentas (Gmail e IMAP); cada documento dice de qué cuenta es."""
+    Junta la cuenta configurada y las históricas; cada documento dice de qué cuenta es."""
     documentos = []
     for email in _correos():
         if estado != "error":
@@ -981,7 +853,7 @@ def listar_bandeja(estado: str = Query("pendiente", pattern="^(pendiente|resuelt
 def _documentos_con_error(email: str) -> list[dict[str, Any]]:
     """En error, sin terminar (leido) o en espera de reintento automático, con cuántos intentos van y cuándo es el siguiente."""
     try:
-        adjuntos = (gestor_imap.extractor_de_correo(email) or automatico).registro_adjuntos(email)
+        adjuntos = automatico.registro_adjuntos(email)
     except Exception:
         logger.exception("No se pudo leer el registro del proceso automatico")
         adjuntos = {}
@@ -1018,7 +890,7 @@ def reintentar_documento(message_id: str, part_id: str) -> dict[str, Any]:
 @app.post("/api/bandeja/{message_id}/{part_id}/reprocesar")
 def reprocesar_bandeja(message_id: str, part_id: str) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         resultado = _automatico_de(message_id).reprocesar_bandeja(email, message_id, part_id)
     except KeyError as error:
@@ -1042,7 +914,7 @@ def reprocesar_bandeja(message_id: str, part_id: str) -> dict[str, Any]:
 @app.post("/api/bandeja/{message_id}/{part_id}/descartar")
 def descartar_de_bandeja(message_id: str, part_id: str) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     registro = recepcion.resolver(email, message_id, part_id, "descartado_por_usuario", estado="descartado")
     if registro is None:
         raise HTTPException(status_code=404, detail="El documento no esta pendiente en la bandeja.")
@@ -1053,23 +925,24 @@ def descartar_de_bandeja(message_id: str, part_id: str) -> dict[str, Any]:
 @app.get("/api/documentos/{message_id}/{part_id}/eventos")
 def eventos_del_documento(message_id: str, part_id: str) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     return {"eventos": recepcion.eventos.listar(email, message_id=message_id, part_id=part_id)}
 
 
 @app.get("/api/eventos")
-def listar_eventos(etapa: str | None = Query(None, pattern="^(lectura|diagnostico|extraccion|envio|login)$"), desde: str | None = Query(None, max_length=40),
+def listar_eventos(etapa: str | None = Query(None, pattern="^(lectura|diagnostico|extraccion|envio|login|configuracion)$"), desde: str | None = Query(None, max_length=40),
                    hasta: str | None = Query(None, max_length=40), limite: int = Query(200, ge=1, le=500)) -> dict[str, Any]:
-    """Bitácora de todas las cuentas visibles. Los administradores ven además los eventos del login (etapa ``login``)."""
+    """Bitácora de todas las cuentas visibles. Los administradores ven además los eventos del login (etapa ``login``) y
+    los cambios de la cuenta de correo (etapa ``configuracion``)."""
     correos: list[str] = []
-    if etapa != "login":
+    if etapa not in ("login", "configuracion"):
         try:
             correos = _correos()
         except HTTPException:
             if not es_admin():
                 raise
     eventos = [evento for email in correos for evento in recepcion.eventos.listar(email, etapa=etapa, desde=desde, hasta=hasta, limite=limite)]
-    if es_admin() and etapa in (None, "login"):
+    if es_admin() and etapa in (None, "login", "configuracion"):
         eventos.extend(recepcion.eventos.listar(None, etapa=etapa, desde=desde, hasta=hasta, limite=limite))
     eventos.sort(key=lambda evento: str(evento.get("fecha") or ""), reverse=True)
     return {"eventos": eventos[:limite]}
@@ -1080,7 +953,7 @@ def flujo_documento(message_id: str, part_id: str) -> dict[str, Any]:
     """Vista de flujo: documento → campos mapeados → lo que extrajo la IA → comparación → objeto enviado → estado del
     envío. Solo lee lo guardado (nunca llama a la IA ni a SaveData); igual para documentos manuales y automáticos."""
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     documento = almacen.leer_completo(email, message_id, part_id)
     recibido = recepcion.documentos.obtener(email, message_id, part_id)
     if documento is None and recibido is None:
@@ -1100,7 +973,7 @@ def flujo_documento(message_id: str, part_id: str) -> dict[str, Any]:
 @app.get("/api/documentos/{message_id}/{part_id}/original")
 def descargar_original(message_id: str, part_id: str) -> StreamingResponse:
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     original = recepcion.original(email, message_id, part_id)
     if original is None:
         raise HTTPException(status_code=404, detail="El original no esta guardado en disco.")
@@ -1147,7 +1020,7 @@ def eliminar_envio(message_id: str, part_id: str, payload: EliminarRequest) -> d
     _ids_validos(message_id, part_id)
     if not payload.confirmar:
         raise HTTPException(status_code=400, detail={"code": "requiere_confirmar", "message": "Confirma que quieres eliminar el registro de SaveData."})
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         respuesta, intento, documento = eliminar_de_savedata(envios, email, message_id, part_id)
     except NoSePuedeEnviar as error:
@@ -1182,7 +1055,7 @@ def listar_envios() -> dict[str, Any]:
 def vista_previa_envio(message_id: str, part_id: str, payload: VistaPreviaEnvioRequest) -> dict[str, Any]:
     """Cuerpo exacto que se enviaría a SaveData. No contacta SaveData."""
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         return envios.vista_previa(email, message_id, part_id, sucursal=payload.sucursal, articulo=payload.articulo.strip(), carga_inicial=payload.carga_inicial)
     except NoSePuedeEnviar as error:
@@ -1195,7 +1068,7 @@ def vista_previa_envio(message_id: str, part_id: str, payload: VistaPreviaEnvioR
 def enviar_extraccion(message_id: str, part_id: str, payload: EnvioRequest) -> dict[str, Any]:
     """Envía la extracción revisada a SaveData. Éxito solo con HTTP 200 y code 200; cualquier otro caso queda auditado."""
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         respuesta, intento, documento = envios.enviar(email, message_id, part_id, payload)
     except NoSePuedeEnviar as error:
@@ -1247,7 +1120,7 @@ def guardar_remitentes(payload: RemitentesRequest) -> dict[str, Any]:
 
 @app.get("/api/clasificaciones")
 def obtener_clasificaciones() -> dict[str, Any]:
-    return clasificaciones.leer(_cuenta_gmail())
+    return clasificaciones.leer(_cuenta_correo())
 
 
 @app.put("/api/clasificaciones/{message_id}")
@@ -1273,7 +1146,7 @@ def quitar_clasificacion(message_id: str) -> dict[str, bool]:
 @app.post("/api/clasificaciones/migrar")
 def migrar_clasificaciones(payload: MigracionRequest) -> dict[str, Any]:
     """Migración única desde el navegador: no sobrescribe y un segundo intento no cambia nada."""
-    email = _cuenta_gmail()
+    email = _cuenta_correo()
     try:
         return clasificaciones.migrar(email, payload)
     except ValueError as error:
@@ -1288,7 +1161,7 @@ class AutomaticoRequest(BaseModel):
 
 @app.get("/api/automatico/estado")
 def estado_automatico() -> dict[str, Any]:
-    return automatico.estado(_cuenta_gmail())
+    return automatico.estado(_cuenta_correo())
 
 
 @app.put("/api/automatico")
@@ -1319,7 +1192,6 @@ def configurar_intervalo(payload: IntervaloRequest) -> dict[str, Any]:
         logger.exception("No se pudo guardar el intervalo del ciclo automatico")
         raise HTTPException(status_code=500, detail=f"No se pudo guardar el intervalo: {error}") from error
     automatico.reprogramar()
-    gestor_imap.reprogramar()
     logger.info("Intervalo del ciclo automatico: %s minutos", programacion.minutos())
     return automatico.estado(email)
 
@@ -1345,7 +1217,7 @@ def configurar_envio_automatico(payload: EnvioAutomaticoRequest) -> dict[str, An
 @app.post("/api/automatico/revisar")
 def revisar_automatico() -> dict[str, Any]:
     """"Revisar ahora": adelanta la siguiente revisión. Nunca envía nada a SaveData."""
-    email = _cuenta_gmail()
+    email = _cuenta_correo()
     if not automatico.revisar_ahora(email):
         raise HTTPException(status_code=409, detail={"code": "revision_en_curso", "message": "Ya hay una revision en curso."})
     return automatico.estado(email)
@@ -1359,7 +1231,7 @@ class AvisosLeidosRequest(BaseModel):
 @app.post("/api/automatico/avisos/leidos")
 def marcar_avisos_leidos(payload: AvisosLeidosRequest) -> dict[str, Any]:
     """Marca como leídos los avisos de la extracción automática (campanita)."""
-    email = _cuenta_gmail()
+    email = _cuenta_correo()
     try:
         return automatico.marcar_avisos_leidos(email, payload.ids)
     except OSError as error:
@@ -1575,7 +1447,7 @@ def elegir_version(tipo_id: str, estructura_id: str, payload: VersionActivaReque
 def comparar_con_ia(message_id: str, part_id: str, payload: CompararRequest) -> dict[str, Any]:
     """«Comparar con IA»: reglas y Gemini sobre el mismo documento, lado a lado."""
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         return _automatico_de(message_id).comparar(email, message_id, part_id, payload.attachmentId)
     except KeyError as error:
@@ -1594,7 +1466,7 @@ def comparar_con_ia(message_id: str, part_id: str, payload: CompararRequest) -> 
 def reprocesar_con_version(message_id: str, part_id: str, payload: ReprocesarVersionRequest) -> dict[str, Any]:
     """Reprocesa el documento con otra versión de los campos de su estructura (reemplaza la extracción; queda en borrador)."""
     _ids_validos(message_id, part_id)
-    email = _email_de(message_id)
+    email = _email_de(message_id, part_id)
     try:
         return _automatico_de(message_id).reprocesar_version(email, message_id, part_id, payload.version, payload.attachmentId)
     except KeyError as error:
@@ -1741,7 +1613,7 @@ def configurar_con_documento(payload: ConfigurarDocumentoRequest) -> dict[str, A
     """Crea o actualiza el tipo, agrega las reglas a su estructura y guarda los campos. Con ``extraer_y_enviar``
     vuelve a extraer el documento con la configuración nueva y lo envía a SaveData; si no, solo le asigna el tipo."""
     _ids_validos(payload.messageId, payload.partId)
-    email = _email_de(payload.messageId)
+    email = _email_de(payload.messageId, payload.partId)
     try:
         if payload.nuevo is not None:
             seccion = {"nombre": payload.nuevo.seccion} if payload.nuevo.seccion and payload.nuevo.seccion.strip() else None

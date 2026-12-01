@@ -90,11 +90,10 @@ def test_frontend_url_principal_es_la_primera_de_la_lista() -> None:
 
 
 def test_avisos_de_produccion() -> None:
-    mal = Settings(entorno="produccion", frontend_urls="", google_redirect_uri="http://localhost:8000/api/auth/callback/google")
+    mal = Settings(entorno="produccion", frontend_urls="")
     avisos = advertencias_produccion(mal)
-    assert any("FRONTEND_URL" in aviso for aviso in avisos) and any("GOOGLE_REDIRECT_URI" in aviso for aviso in avisos)
-    bien = Settings(entorno="produccion", frontend_urls="https://nexora.empresa.com",
-                    google_redirect_uri="https://nexora.empresa.com/api/auth/callback/google")
+    assert any("FRONTEND_URL" in aviso for aviso in avisos)
+    bien = Settings(entorno="produccion", frontend_urls="https://nexora.empresa.com")
     assert advertencias_produccion(bien) == []
     assert advertencias_produccion(Settings(entorno="desarrollo")) == []
 
@@ -134,9 +133,11 @@ def test_env_de_produccion_sin_valores_reales() -> None:
     texto = (DESPLIEGUE / "env.produccion.ejemplo").read_text(encoding="utf-8")
     valores = dict(linea.split("=", 1) for linea in texto.splitlines() if linea and not linea.startswith("#") and "=" in linea)
     assert valores["NEXORA_ENTORNO"] == "produccion" and valores["NEXORA_COOKIE_SEGURA"] == "1"
-    assert valores["FRONTEND_URL"].startswith("https://") and valores["GOOGLE_REDIRECT_URI"].startswith("https://")
+    assert valores["FRONTEND_URL"].startswith("https://")
     assert "VITE_API_URL" not in valores
-    for clave in ("GOOGLE_CLIENT_SECRET", "GOOGLE_GEMINI_API_KEY", "NEXORA_LLAVE_CIFRADO"):
+    # Gmail se lee por IMAP: ya no hay cliente OAuth de Google.
+    assert not {"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_REDIRECT_URI"} & set(valores)
+    for clave in ("GOOGLE_GEMINI_API_KEY", "NEXORA_LLAVE_CIFRADO"):
         assert valores[clave] == "CAMBIAR"
 
 
