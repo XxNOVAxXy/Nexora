@@ -187,16 +187,20 @@ describe('Usuarios (P-0)', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
-  it('al editar con contraseña, se manda; el SuperAdmin no puede cambiar su rol ni su estatus', async () => {
+  it('fila del SuperAdmin: solo «Editar»; su modal bloquea rol y estatus con el aviso, y manda la contraseña nueva', async () => {
     api.editarUsuario.mockResolvedValue({ usuario: dueno })
     pintar()
     const renglon = await fila('dueno@empresa.com')
-    expect((within(renglon).getByRole('button', { name: 'Dar de baja a Dueño' }) as HTMLButtonElement).disabled).toBe(true)
-    expect((within(renglon).getByRole('button', { name: 'Eliminar a Dueño' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(within(renglon).getAllByRole('button').map((boton) => boton.textContent)).toEqual(['Editar'])
+    expect(within(renglon).queryByRole('button', { name: /Dar de baja|Reactivar|Eliminar/ })).toBeNull()
+    // Los demás sí tienen las tres acciones.
+    expect(within(await fila('ana@empresa.com')).getAllByRole('button').map((boton) => boton.textContent)).toEqual(['Editar', 'Dar de baja', 'Eliminar'])
     fireEvent.click(within(renglon).getByRole('button', { name: 'Editar Dueño' }))
     const modal = dialogo()
+    expect(within(modal).getByRole('note').textContent).toBe('El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol')
     expect((within(modal).getByLabelText('Rol') as HTMLSelectElement).disabled).toBe(true)
     expect((within(modal).getByLabelText('Estatus') as HTMLSelectElement).disabled).toBe(true)
+    for (const campo of ['Correo (para iniciar sesión)', 'Nombre', 'Contraseña nueva (opcional)']) expect((within(modal).getByLabelText(campo) as HTMLInputElement).disabled).toBe(false)
     fireEvent.change(within(modal).getByLabelText('Contraseña nueva (opcional)'), { target: { value: 'nueva-clave-99' } })
     fireEvent.click(within(modal).getByRole('button', { name: 'Guardar cambios' }))
     await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('1', { correo: 'dueno@empresa.com', nombre: 'Dueño', contrasena: 'nueva-clave-99' }))
@@ -204,11 +208,10 @@ describe('Usuarios (P-0)', () => {
 
   it('un administrador que no es el SuperAdmin solo administra operadores', async () => {
     pintar(estadoDe('admin', IDS_PESTANAS, false))
-    for (const [correo, nombre] of [['dueno@empresa.com', 'Dueño'], ['jefa@empresa.com', 'Jefa']]) {
-      const renglon = await fila(correo)
-      for (const accion of [`Editar ${nombre}`, `Dar de baja a ${nombre}`, `Eliminar a ${nombre}`]) {
-        expect((within(renglon).getByRole('button', { name: accion }) as HTMLButtonElement).disabled).toBe(true)
-      }
+    expect((within(await fila('dueno@empresa.com')).getByRole('button', { name: 'Editar Dueño' }) as HTMLButtonElement).disabled).toBe(true)
+    const otraAdmin = await fila('jefa@empresa.com')
+    for (const accion of ['Editar Jefa', 'Dar de baja a Jefa', 'Eliminar a Jefa']) {
+      expect((within(otraAdmin).getByRole('button', { name: accion }) as HTMLButtonElement).disabled).toBe(true)
     }
     const renglon = await fila('ana@empresa.com')
     expect((within(renglon).getByRole('button', { name: 'Editar Ana' }) as HTMLButtonElement).disabled).toBe(false)

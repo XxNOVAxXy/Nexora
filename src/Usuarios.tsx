@@ -119,7 +119,7 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
     <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-usuario" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6" onMouseDown={(evento) => evento.stopPropagation()}>
       <div className="mb-4 flex items-start justify-between gap-3">
         <div><div className="eyebrow mb-1">Usuarios</div><h2 id="titulo-modal-usuario" className="font-display text-xl font-extrabold tracking-tight text-ink">{titulo}</h2>
-          {esSuperadmin && <p className="mt-1 text-[11px] text-slate-500">Es el SuperAdmin: su rol y su estatus no se pueden cambiar.</p>}</div>
+          {esSuperadmin && <p role="note" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol</p>}</div>
         <button type="button" aria-label="Cerrar" className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink" disabled={guardando} onClick={onCerrar}><X size={18} /></button>
       </div>
       <form onSubmit={(evento) => void guardar(evento)} noValidate aria-label={titulo} className="space-y-3.5">
@@ -218,7 +218,7 @@ export function UsuariosPage() {
 
   /** Lo que el usuario en sesión no puede hacer con ``usuario`` (null: sí puede). */
   const bloqueo = (usuario: UsuarioAcceso, que: 'editar' | 'baja' | 'eliminar'): string | null => {
-    if (usuario.superadmin && que !== 'editar') return 'El SuperAdmin no se puede dar de baja ni eliminar.'
+    if (usuario.superadmin && que !== 'editar') return 'El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol'
     if (usuario.rol === 'admin' && !soySuperadmin) return 'Solo el SuperAdmin edita, da de baja o elimina administradores.'
     if (que === 'eliminar' && yo?.id != null && String(yo.id) === String(usuario.id)) return 'No puedes eliminarte a ti mismo.'
     if (que === 'baja' && yo?.id != null && String(yo.id) === String(usuario.id) && usuario.activo !== false) return 'No puedes darte de baja a ti mismo.'
@@ -276,8 +276,11 @@ export function UsuariosPage() {
               <td className="px-3 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{activo ? 'Activo' : 'Inactivo'}</span></td>
               <td className="px-5 py-3"><div className="flex flex-wrap justify-end gap-1.5">
                 <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noEditar !== null} title={noEditar ?? undefined} aria-label={`Editar ${usuario.nombre}`} onClick={() => { setAviso(null); setModal({ usuario }) }}><Pencil size={13} />Editar</button>
-                <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noBaja !== null} title={noBaja ?? undefined} aria-label={`${activo ? 'Dar de baja' : 'Reactivar'} a ${usuario.nombre}`} onClick={() => alternarBaja(usuario)}>{activo ? <UserX size={13} /> : <UserCheck size={13} />}{activo ? 'Dar de baja' : 'Reactivar'}</button>
-                <button type="button" className="btn-soft py-1.5 text-xs text-red-700" disabled={ocupado !== null || noEliminar !== null} title={noEliminar ?? undefined} aria-label={`Eliminar a ${usuario.nombre}`} onClick={() => setPorEliminar(usuario)}><Trash2 size={13} />Eliminar</button>
+                {/* El SuperAdmin no se da de baja ni se elimina: en su fila solo queda «Editar». */}
+                {!usuario.superadmin && <>
+                  <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null || noBaja !== null} title={noBaja ?? undefined} aria-label={`${activo ? 'Dar de baja' : 'Reactivar'} a ${usuario.nombre}`} onClick={() => alternarBaja(usuario)}>{activo ? <UserX size={13} /> : <UserCheck size={13} />}{activo ? 'Dar de baja' : 'Reactivar'}</button>
+                  <button type="button" className="btn-soft py-1.5 text-xs text-red-700" disabled={ocupado !== null || noEliminar !== null} title={noEliminar ?? undefined} aria-label={`Eliminar a ${usuario.nombre}`} onClick={() => setPorEliminar(usuario)}><Trash2 size={13} />Eliminar</button>
+                </>}
                 {usuario.doble_factor && noEditar === null && <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado !== null} onClick={() => void accion(`2fa-${id}`, async () => { await accesoApi.quitarDobleFactorDe(id); return `Doble factor de ${usuario.nombre} quitado (teléfono perdido): se cerraron sus sesiones.` })}>Quitar doble factor</button>}
               </div></td>
             </tr>
