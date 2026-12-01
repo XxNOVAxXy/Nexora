@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 from typing import Annotated, Any, Literal
 
@@ -32,7 +33,8 @@ from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
-from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, probar as probar_conector
+from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
+from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
 from .savedata import EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
 from .tipos_documento import (
@@ -52,6 +54,7 @@ from .tipos_documento import (
 )
 from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
+from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
 from .gemini import GeminiRequestError, GeminiSettings, GeminiUnavailableError
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
@@ -127,6 +130,8 @@ repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_
                                   imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
+# Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.
+cuerpos = AlmacenCuerpos(repositorios.cuerpos, lambda conector_id: conectores.obtener(conector_id) is not None)
 # La cuenta de correo de Nexora: una sola, por IMAP (también Gmail). Sin cuenta configurada, todo responde "sin cuenta".
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
@@ -1061,10 +1066,19 @@ def activar_conector(conector_id: str, payload: ActivoRequest) -> dict[str, Any]
 @app.delete("/api/conectores/{conector_id}")
 def eliminar_conector(conector_id: str) -> dict[str, Any]:
     try:
-        conectores.eliminar(conector_id)
+        conectores.eliminar(conector_id, en_uso=_tipos_que_usan)
     except ConectorInvalido as error:
         raise _error_conector(error) from error
     return {"eliminado": True}
+
+
+def _tipos_que_usan(conector_id: str) -> list[str]:
+    """Tipos de documento que mandan a este conector («Pólizas (A)»): no se puede eliminar mientras tenga alguno."""
+    nombres = []
+    for cuenta, tipo_id in cuerpos.usos(conector_id):
+        tipo = tipos.obtener(cuenta, tipo_id) if cuenta else None
+        nombres.append(f"{tipo['nombre']} ({tipo['codigo']})" if tipo else tipo_id)
+    return nombres
 
 
 @app.post("/api/conectores/probar")
@@ -1546,6 +1560,109 @@ def reprocesar_con_version(message_id: str, part_id: str, payload: ReprocesarVer
         raise HTTPException(status_code=503, detail=str(error)) from error
     except GeminiRequestError as error:
         raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+
+
+# --- Mapeo manual: estructura del cuerpo de cada tipo de documento (Fase C2) ------------------------------
+
+def _error_cuerpo(error: Exception) -> HTTPException:
+    if isinstance(error, (CuerpoInvalido, ConectorInvalido)):
+        return HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error)})
+    raise error
+
+
+def _tipo_y_campos(email: str, tipo_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """El tipo (con los campos de su versión activa) y lo que se puede asignar a una propiedad."""
+    tipo = tipos.obtener(email, tipo_id)
+    if tipo is None:
+        raise HTTPException(status_code=404, detail="El tipo de documento ya no existe.")
+    if tipo.get("contable"):
+        configurados = plantillas.efectiva(email)
+    else:
+        configurados, _numero = campos_version(tipo)
+        tipo = {**tipo, "campos": configurados}
+    return tipo, campos_disponibles(tipo, list(configurados))
+
+
+def _documentos_del_tipo(email: str, tipo_id: str, limite: int = 30) -> list[dict[str, Any]]:
+    """Extracciones guardadas de este tipo, para la vista previa con datos reales (más recientes primero)."""
+    lista = [entrada for entrada in almacen.listar(email)
+             if ((entrada.get("tipo_documento") or {}).get("tipo_id") or TIPO_EC_ID) == tipo_id]
+    lista.sort(key=lambda entrada: entrada.get("actualizado") or entrada.get("creado") or "", reverse=True)
+    return [{"messageId": entrada["messageId"], "partId": entrada["partId"], "filename": entrada.get("filename", ""), "estado": entrada.get("estado"),
+             "actualizado": entrada.get("actualizado")} for entrada in lista[:limite]]
+
+
+@app.get("/api/tipos/{tipo_id}/cuerpo")
+def obtener_cuerpo(tipo_id: str) -> dict[str, Any]:
+    email = _cuenta_actual()
+    tipo, campos = _tipo_y_campos(email, tipo_id)
+    try:
+        cuerpo = cuerpos.obtener(email, tipo_id)
+    except CuerpoInvalido as error:
+        raise _error_cuerpo(error) from error
+    return {**cuerpo, "campos": campos, "seccion": (tipo.get("seccion") or {}).get("nombre"), "contable": bool(tipo.get("contable")),
+            "datos_sistema": [{"id": clave, "nombre": nombre} for clave, nombre in DATOS_SISTEMA.items()], "documentos": _documentos_del_tipo(email, tipo_id)}
+
+
+@app.put("/api/tipos/{tipo_id}/cuerpo")
+def guardar_cuerpo(tipo_id: str, payload: CuerpoRequest) -> dict[str, Any]:
+    """Guarda el conector y la estructura; si la estructura cambió crea la versión siguiente (v1, v2…) y la deja activa."""
+    email = _cuenta_actual()
+    _tipo_y_campos(email, tipo_id)
+    try:
+        return cuerpos.guardar(email, tipo_id, payload)
+    except (CuerpoInvalido, ConectorInvalido) as error:
+        raise _error_cuerpo(error) from error
+
+
+@app.get("/api/tipos/{tipo_id}/cuerpo/versiones/{numero}")
+def version_cuerpo(tipo_id: str, numero: int) -> dict[str, Any]:
+    email = _cuenta_actual()
+    try:
+        return cuerpos.version(email, tipo_id, numero)
+    except CuerpoInvalido as error:
+        raise _error_cuerpo(error) from error
+
+
+class VersionActivaCuerpoRequest(BaseModel):
+    numero: int = Field(ge=1)
+
+
+@app.put("/api/tipos/{tipo_id}/cuerpo/version-activa")
+def activar_version_cuerpo(tipo_id: str, payload: VersionActivaCuerpoRequest) -> dict[str, Any]:
+    email = _cuenta_actual()
+    try:
+        return cuerpos.activar(email, tipo_id, payload.numero)
+    except CuerpoInvalido as error:
+        raise _error_cuerpo(error) from error
+
+
+class VistaPreviaCuerpoRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    conector_id: str | None = Field(default=None, max_length=40)
+    raiz_xml: str = Field(default="Documento", max_length=60)
+    estructura: Estructura
+    messageId: str = Field(min_length=1, max_length=200)
+    partId: str = Field(min_length=1, max_length=100)
+
+
+@app.post("/api/tipos/{tipo_id}/cuerpo/vista-previa")
+def vista_previa_cuerpo(tipo_id: str, payload: VistaPreviaCuerpoRequest) -> dict[str, Any]:
+    """La estructura (aunque no se haya guardado) armada con los datos de un documento ya extraído. No envía nada."""
+    _ids_validos(payload.messageId, payload.partId)
+    email = _email_de(payload.messageId, payload.partId)
+    tipo, campos = _tipo_y_campos(email, tipo_id)
+    documento = almacen.leer_completo(email, payload.messageId, payload.partId)
+    if documento is None:
+        raise HTTPException(status_code=404, detail="Ese documento no tiene una extracción guardada.")
+    configurados = plantillas.efectiva(email) if tipo.get("contable") else list(tipo.get("campos") or [])
+    normalizado = aplicar_plantilla(migrar_columnas_unicas(documento), configurados)
+    resultado = armar_cuerpo(payload.estructura.model_dump(mode="json"), normalizado, tipo=tipo, campos=campos, sistema=datos_sistema(documento, tipo))
+    conector = conectores.obtener(payload.conector_id) if payload.conector_id else None
+    formato = (conector or {}).get("formato", "json")
+    texto = cuerpo_final(resultado["valor"], conector, payload.raiz_xml) if conector else json.dumps(resultado["valor"], ensure_ascii=False)
+    return {**resultado, "texto": texto, "formato": formato, "conector": (conector or {}).get("nombre"), "filename": documento.get("filename")}
 
 
 @app.post("/api/tipos/{tipo_id}/estructuras")

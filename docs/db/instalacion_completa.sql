@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0008_conectores
+-- Versión de la estructura: 0009_cuerpos
 --
--- Crea las 8 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 10 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -181,9 +181,35 @@ CREATE TABLE `nexora_conectores` (
 INSERT INTO `nexora_conectores` (`clave`, `nombre`, `url`, `usa_savedata_url`, `metodo`, `headers`, `formato`, `envolver`, `campo_envoltura`, `validar_code`, `activo`, `predeterminado`)
 VALUES ('conector-savedata', 'SaveData', NULL, TRUE, 'POST', '[]', 'json', TRUE, 'data', TRUE, TRUE, TRUE);
 
--- 9. VERSIÓN DE LA ESTRUCTURA (Alembic) -------------------------------------------------------------------------------
+-- 9. ESTRUCTURA DEL CUERPO POR TIPO DE DOCUMENTO (mapeo manual) y sus versiones ---------------------------------------
+CREATE TABLE `nexora_cuerpos` (
+  `id`             BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `cuenta`         VARCHAR(191) NOT NULL COMMENT 'Correo de la cuenta dueña de los tipos de documento',
+  `tipo_id`        VARCHAR(40)  NOT NULL COMMENT 'Id del tipo de documento (tipo-ec, tipo-…)',
+  `conector_id`    BIGINT       NULL COMMENT 'Conector al que se envían los documentos de este tipo (nexora_conectores.id); NULL = sin elegir',
+  `raiz_xml`       VARCHAR(60)  NOT NULL DEFAULT 'Documento' COMMENT 'Etiqueta raíz cuando el conector manda XML',
+  `version_activa` INT          NULL COMMENT 'Número de la versión de la estructura que se usa al enviar (v1, v2…)',
+  `creado`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
+  `actualizado`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
+  CONSTRAINT `nexora_uq_cuerpos_tipo`      UNIQUE (`cuenta`, `tipo_id`),
+  CONSTRAINT `nexora_fk_cuerpos_conector`  FOREIGN KEY (`conector_id`) REFERENCES `nexora_conectores`(`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: estructura del cuerpo que se envía por cada tipo de documento (conector y versión activa)';
+CREATE INDEX `nexora_ix_cuerpos_conector` ON `nexora_cuerpos` (`conector_id`);
+
+CREATE TABLE `nexora_cuerpo_versiones` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `cuerpo_id`  BIGINT       NOT NULL COMMENT 'Estructura a la que pertenece (nexora_cuerpos.id)',
+  `numero`     INT          NOT NULL COMMENT 'Número de versión: 1, 2, 3…',
+  `estructura` LONGTEXT     NOT NULL COMMENT 'JSON (texto): árbol de propiedades y el origen de cada valor (campo, fijo o dato del sistema)',
+  `nota`       VARCHAR(300) NULL COMMENT 'Qué cambió en esta versión',
+  `creado`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo se guardó (UTC)',
+  CONSTRAINT `nexora_uq_cuerpo_versiones`        UNIQUE (`cuerpo_id`, `numero`),
+  CONSTRAINT `nexora_fk_cuerpo_versiones_cuerpo` FOREIGN KEY (`cuerpo_id`) REFERENCES `nexora_cuerpos`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versiones de la estructura del cuerpo (propiedades, objetos, listas y de dónde sale cada valor)';
+
+-- 10. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0008_conectores');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0009_cuerpos');

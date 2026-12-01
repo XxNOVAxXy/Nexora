@@ -13,7 +13,8 @@ Estos modelos no crean ni cambian tablas: la estructura la llevan las migracione
 y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, ``eventos.origen`` y
 ``eventos.detalle``; la ``0003`` agrega el login (bloqueo y doble factor en ``usuarios`` y la tabla ``sesiones``);
 la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña); la ``0008``
-agrega ``conectores`` (a dónde se mandan los datos).
+agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerpos`` y ``cuerpo_versiones`` (la estructura
+del cuerpo que se manda por cada tipo de documento, con sus versiones).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -49,7 +50,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -249,3 +250,42 @@ class Conector(Base):
     predeterminado: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="El conector SaveData que crea la migración (configuración de siempre)")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Fecha de alta (UTC)")
     actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now(), comment="Último cambio del renglón (UTC)")
+
+
+class Cuerpo(Base):
+    """Alembic 0009: por cada tipo de documento (de una cuenta), su conector y la versión activa de la estructura del cuerpo."""
+
+    __tablename__ = tabla("cuerpos")
+    __table_args__ = (
+        UniqueConstraint("cuenta", "tipo_id", name=nombre("uq_cuerpos_tipo")),
+        Index(nombre("ix_cuerpos_conector"), "conector_id"),
+        {"comment": "Nexora: estructura del cuerpo que se envía por cada tipo de documento (conector y versión activa)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    cuenta: Mapped[str] = mapped_column(String(191), nullable=False, comment="Correo de la cuenta dueña de los tipos de documento")
+    tipo_id: Mapped[str] = mapped_column(String(40), nullable=False, comment="Id del tipo de documento (tipo-ec, tipo-…)")
+    conector_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('conectores')}.id", name=nombre("fk_cuerpos_conector")), nullable=True,
+                                                    comment="Conector al que se envían los documentos de este tipo (nexora_conectores.id); NULL = sin elegir")
+    raiz_xml: Mapped[str] = mapped_column(String(60), nullable=False, server_default=text("'Documento'"), comment="Etiqueta raíz cuando el conector manda XML")
+    version_activa: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="Número de la versión de la estructura que se usa al enviar (v1, v2…)")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Fecha de alta (UTC)")
+    actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now(), comment="Último cambio del renglón (UTC)")
+
+
+class CuerpoVersion(Base):
+    """Alembic 0009: cada versión guardada de la estructura del cuerpo (no se modifican: guardar crea la siguiente)."""
+
+    __tablename__ = tabla("cuerpo_versiones")
+    __table_args__ = (
+        UniqueConstraint("cuerpo_id", "numero", name=nombre("uq_cuerpo_versiones")),
+        {"comment": "Nexora: versiones de la estructura del cuerpo (propiedades, objetos, listas y de dónde sale cada valor)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    cuerpo_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('cuerpos')}.id", name=nombre("fk_cuerpo_versiones_cuerpo"), ondelete="CASCADE"), nullable=False,
+                                           comment="Estructura a la que pertenece (nexora_cuerpos.id)")
+    numero: Mapped[int] = mapped_column(Integer, nullable=False, comment="Número de versión: 1, 2, 3…")
+    estructura: Mapped[Any] = mapped_column(JSONNexora(), nullable=False, comment="JSON (texto): árbol de propiedades y el origen de cada valor (campo, fijo o dato del sistema)")
+    nota: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Qué cambió en esta versión")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se guardó (UTC)")

@@ -103,7 +103,8 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
     ("PUT", "/api/savedata/config"): SAVEDATA,
     # Configuración > Conectores (misma pestaña que SaveData: ``config.savedata``). Los headers sensibles nunca se devuelven.
-    ("GET", "/api/conectores"): SAVEDATA,
+    # Tipos de documento elige el conector de cada tipo: también lista los conectores.
+    ("GET", "/api/conectores"): SAVEDATA + TIPOS,
     ("POST", "/api/conectores"): SAVEDATA,
     ("PUT", "/api/conectores/{conector_id}"): SAVEDATA,
     ("PUT", "/api/conectores/{conector_id}/activo"): SAVEDATA,
@@ -125,6 +126,12 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/tipos/documentos"): TIPOS,
     ("POST", "/api/tipos/sugerir"): TIPOS,
     ("POST", "/api/tipos/configurar-documento"): TIPOS,
+    # Mapeo manual = estructura del cuerpo de cada tipo (conector, árbol de propiedades y versiones).
+    ("GET", "/api/tipos/{tipo_id}/cuerpo"): TIPOS,
+    ("PUT", "/api/tipos/{tipo_id}/cuerpo"): TIPOS,
+    ("GET", "/api/tipos/{tipo_id}/cuerpo/versiones/{numero}"): TIPOS,
+    ("PUT", "/api/tipos/{tipo_id}/cuerpo/version-activa"): TIPOS,
+    ("POST", "/api/tipos/{tipo_id}/cuerpo/vista-previa"): TIPOS,
     # --- Configuración > Automatización ---
     ("PUT", "/api/automatico"): AUTOMATIZACION,
     ("PUT", "/api/automatico/envio"): AUTOMATIZACION,

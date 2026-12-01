@@ -46,6 +46,8 @@ class Repositorios:
     pestanas: Any = None
     # Conectores (json o tabla conectores, Alembic 0008).
     conectores: Any = None
+    # Estructura del cuerpo por tipo de documento y sus versiones (json o tablas cuerpos y cuerpo_versiones, Alembic 0009).
+    cuerpos: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -63,12 +65,14 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
 
         imap = CuentaCorreoJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
         from .repos.conectores import ConectoresJson
+        from .repos.cuerpos import CuerposJson
 
         acceso = acceso_path or documentos_path.parent / "acceso"
         return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuenta_correo=imap,
                             usuarios=UsuariosJson(acceso / "usuarios.json"), sesiones=SesionesJson(acceso / "sesiones.json"),
                             propietarios=PropietariosJson(acceso / "propietarios.json"), pestanas=PestanasJson(acceso / "pestanas.json"),
-                            conectores=ConectoresJson(conectores_path or documentos_path.parent / "conectores.json"))
+                            conectores=ConectoresJson(conectores_path or documentos_path.parent / "conectores.json"),
+                            cuerpos=CuerposJson((conectores_path or documentos_path.parent / "conectores.json").with_name("cuerpos.json")))
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
     from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, PestanasDb, PropietariosDb, SesionesDb, UsuariosDb
@@ -84,12 +88,13 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     logger.info("Almacenamiento en base de datos (%s)", motor.dialect.name)
     from .cuenta_correo import CuentaCorreoDb
     from .repos.conectores import ConectoresDb
+    from .repos.cuerpos import CuerposDb
 
     # conectores.json (de cuando los conectores iban en archivo) se importa a la tabla la primera vez.
     return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), EnviosDb(sesiones, cuentas), motor,
                         cuenta_correo=CuentaCorreoDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
-                        conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"))
+                        conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

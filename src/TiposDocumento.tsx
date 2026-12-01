@@ -21,6 +21,7 @@ import {
   type SiDifiere,
 } from './services/tiposDocumentoApi'
 import { formatoMexico } from './services/fechas'
+import { EditorCuerpo } from './EditorCuerpo'
 
 type Avisos = { onNotice: (texto: string) => void; onError: (texto: string) => void }
 type Pestana = 'documentos' | 'tipos'
@@ -374,6 +375,7 @@ function DetalleTipo({ tipo, tipos, onTipos, onNotice, onError, editorEstadoDeCu
     {!tipo.contable && <FormularioTipo tipo={tipo} tipos={tipos} onGuardado={(lista) => { onTipos(lista); onNotice(`Tipo «${tipo.nombre}» guardado.`) }} onError={onError} />}
     <Estructuras tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />
     {tipo.contable ? editorEstadoDeCuenta ?? null : <EditorCamposTipo tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />}
+    <EditorCuerpo key={`cuerpo-${tipo.id}`} tipo={tipo} onNotice={onNotice} onError={onError} />
   </div>
 }
 
