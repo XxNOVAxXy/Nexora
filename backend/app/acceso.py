@@ -49,9 +49,12 @@ MIN_MINUTOS, MAX_MINUTOS = 5, 240
 HORAS_MAXIMAS = 8
 MIN_HORAS, MAX_HORAS = 1, 72
 MIN_CONTRASENA, MAX_CONTRASENA = 8, 128
+# nexora_usuarios.correo es VARCHAR(191): índice único que cabe en MySQL 5.6 (767 bytes en utf8mb4).
+MAX_CORREO = 191
 # La última actividad se escribe como mucho una vez cada 15 s por sesión (no en cada petición).
 SEGUNDOS_TOQUE = 15
-MENSAJE_CREDENCIALES = "Usuario o contraseña incorrectos."
+MENSAJE_CREDENCIALES = "Correo o contraseña incorrectos."
+MENSAJE_SOLO_SUPERADMIN = "Solo el SuperAdmin puede crear, editar o eliminar administradores."
 MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
 # Doble factor: nombre que muestra la app autenticadora y códigos de respaldo (10, de un solo uso, "abcd-efgh").
 EMISOR_TOTP = "Nexora"
@@ -93,36 +96,69 @@ def hash_codigo(codigo: str) -> str:
 _PATRON_USUARIO = re.compile(r"[a-z0-9][a-z0-9._-]{1,79}")
 
 
-def validar_contrasena(contrasena: str, usuario: str = "") -> str:
+def validar_contrasena(contrasena: str, *iguales: str | None) -> str:
+    """Entre 8 y 128 caracteres y distinta del usuario y del correo (``iguales``)."""
     if not MIN_CONTRASENA <= len(contrasena) <= MAX_CONTRASENA:
         raise ValueError(f"La contraseña debe tener entre {MIN_CONTRASENA} y {MAX_CONTRASENA} caracteres.")
-    if usuario and contrasena.strip().lower() == usuario.strip().lower():
-        raise ValueError("La contraseña no puede ser igual al usuario.")
+    if any(igual and contrasena.strip().lower() == igual.strip().lower() for igual in iguales):
+        raise ValueError("La contraseña no puede ser igual a tu usuario ni a tu correo.")
     return contrasena
 
 
+def normalizar_correo(valor: str | None) -> str | None:
+    """Sin espacios y en minúsculas; vacío = None. Así se guarda y así se compara (único sin distinguir mayúsculas)."""
+    correo = (valor or "").strip().lower()
+    if not correo:
+        return None
+    if len(correo) > MAX_CORREO:
+        raise ValueError(f"El correo no puede pasar de {MAX_CORREO} caracteres.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+", correo):
+        raise ValueError("El correo no es válido.")
+    return correo
+
+
+def correo_obligatorio(valor: str | None) -> str:
+    correo = normalizar_correo(valor)
+    if correo is None:
+        raise ValueError("El correo es obligatorio: con él se inicia sesión.")
+    return correo
+
+
 class LoginRequest(BaseModel):
+    """Se entra con el correo. ``usuario`` es el campo de antes de P-0: solo sirve a quien aún no tiene correo."""
+
     model_config = ConfigDict(extra="ignore")
 
-    usuario: str = Field(min_length=1, max_length=80)
+    correo: str | None = Field(default=None, max_length=254)
+    usuario: str | None = Field(default=None, max_length=254)
     contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+
+    @property
+    def identificador(self) -> str:
+        return (self.correo or self.usuario or "").strip().lower()
 
 
 class UsuarioNuevoRequest(BaseModel):
+    """Alta (modal "Agregar usuario"): correo, nombre, rol, contraseña y estatus. El nombre de usuario (el de la
+    bitácora) se arma solo a partir del correo si no se manda."""
+
     model_config = ConfigDict(extra="ignore")
 
-    usuario: str = Field(min_length=2, max_length=80)
+    correo: str = Field(min_length=1, max_length=254)
     nombre: str = Field(min_length=1, max_length=150)
-    correo: str | None = Field(default=None, max_length=255)
     rol: Literal["admin", "operador"] = "operador"
     contrasena: str = Field(min_length=1, max_length=MAX_CONTRASENA, repr=False)
+    activo: bool = True
+    usuario: str | None = Field(default=None, max_length=80)
     # Solo operadores. Sin indicar: las predeterminadas (Correos, Extracción, Captura manual y Envíos).
     pestanas: list[str] | None = Field(default=None, max_length=50)
 
     @field_validator("usuario")
     @classmethod
-    def _usuario(cls, valor: str) -> str:
-        usuario = valor.strip().lower()
+    def _usuario(cls, valor: str | None) -> str | None:
+        usuario = (valor or "").strip().lower()
+        if not usuario:
+            return None
         if not _PATRON_USUARIO.fullmatch(usuario):
             raise ValueError("El usuario solo admite letras minúsculas, números, punto, guion y guion bajo (2 a 80).")
         if usuario == USUARIO_SISTEMA:
@@ -139,28 +175,20 @@ class UsuarioNuevoRequest(BaseModel):
 
     @field_validator("correo")
     @classmethod
-    def _correo(cls, valor: str | None) -> str | None:
-        return normalizar_correo(valor)
-
-
-def normalizar_correo(valor: str | None) -> str | None:
-    correo = (valor or "").strip().lower()
-    if not correo:
-        return None
-    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", correo):
-        raise ValueError("El correo no es válido.")
-    return correo
+    def _correo(cls, valor: str) -> str:
+        return correo_obligatorio(valor)
 
 
 class UsuarioEdicionRequest(BaseModel):
-    """Lo que el administrador cambia de un usuario (lo que no venga se queda igual)."""
+    """Lo que se cambia de un usuario (lo que no venga se queda igual). ``contrasena`` vacía = no cambia."""
 
     model_config = ConfigDict(extra="ignore")
 
     nombre: str | None = Field(default=None, min_length=1, max_length=150)
-    correo: str | None = Field(default=None, max_length=255)
+    correo: str | None = Field(default=None, max_length=254)
     rol: Literal["admin", "operador"] | None = None
     activo: bool | None = None
+    contrasena: str | None = Field(default=None, max_length=MAX_CONTRASENA, repr=False)
     # Pestañas que ve (solo operadores: un administrador ve todas).
     pestanas: list[str] | None = Field(default=None, max_length=50)
 
@@ -180,7 +208,7 @@ class PerfilRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     nombre: str = Field(min_length=1, max_length=150)
-    correo: str | None = Field(default=None, max_length=255)
+    correo: str = Field(min_length=1, max_length=254)
 
     @field_validator("nombre")
     @classmethod
@@ -192,8 +220,8 @@ class PerfilRequest(BaseModel):
 
     @field_validator("correo")
     @classmethod
-    def _correo(cls, valor: str | None) -> str | None:
-        return normalizar_correo(valor)
+    def _correo(cls, valor: str) -> str:
+        return correo_obligatorio(valor)
 
 
 class CambioContrasenaRequest(BaseModel):
@@ -298,7 +326,13 @@ def usuario_publico(usuario: dict[str, Any]) -> dict[str, Any]:
         "creado": usuario.get("creado"),
         "bloqueado_hasta": usuario.get("bloqueado_hasta") if bloqueado and bloqueado > _ahora() else None,
         "doble_factor": bool(usuario.get("totp_activo")),
+        "superadmin": bool(usuario.get("superadmin")),
     }
+
+
+def _orden_id(usuario: dict[str, Any]) -> tuple[int, str]:
+    valor = str(usuario.get("id") or "")
+    return (int(valor), "") if valor.isdigit() else (2**62, valor)
 
 
 RegistrarEvento = Callable[..., Any]
@@ -331,8 +365,54 @@ class ServicioAcceso:
 
     # --- Configuración -------------------------------------------------------------------------
 
+    def vigentes(self) -> list[dict[str, Any]]:
+        """Los usuarios que no se han eliminado (borrado lógico)."""
+        return [u for u in self.usuarios.listar() if not u.get("eliminado_en")]
+
     def hay_admin(self) -> bool:
-        return any(u.get("rol") == "admin" and u.get("activo") for u in self.usuarios.listar())
+        return any(u.get("rol") == "admin" and u.get("activo") for u in self.vigentes())
+
+    # --- SuperAdmin ----------------------------------------------------------------------------
+
+    def superadmin(self) -> dict[str, Any] | None:
+        """El primer administrador. Lo marca la migración 0007 (o el alta del primer administrador); si no hay ninguno
+        marcado (modo json o datos de antes de P-0), se marca aquí una vez el de id menor (activo si hay alguno)."""
+        vigentes = self.vigentes()
+        marcado = next((u for u in vigentes if u.get("superadmin")), None)
+        if marcado is not None:
+            return marcado
+        admins = sorted((u for u in vigentes if u.get("rol") == "admin"), key=lambda u: (not u.get("activo"), _orden_id(u)))
+        if not admins:
+            return None
+        return self.usuarios.actualizar(admins[0]["id"], {"superadmin": True}) or {**admins[0], "superadmin": True}
+
+    def es_superadmin(self, actor: dict[str, Any]) -> bool:
+        """Con el login apagado quien usa Nexora es ``sistema`` (sin contraseña de por medio): puede todo."""
+        if actor.get("sistema"):
+            return True
+        primero = self.superadmin()
+        return primero is not None and actor.get("id") is not None and str(primero["id"]) == str(actor["id"])
+
+    def _solo_superadmin(self, actor: dict[str, Any]) -> None:
+        if not self.es_superadmin(actor):
+            raise ErrorAcceso(MENSAJE_SOLO_SUPERADMIN, codigo="solo_superadmin", estado_http=403)
+
+    def _usuario_desde_correo(self, correo: str) -> str:
+        """Nombre de usuario (el de la bitácora) a partir del correo: ana.lopez@x.com → ana.lopez (ana.lopez2 si ya existe)."""
+        base = re.sub(r"[^a-z0-9._-]", "", correo.split("@", 1)[0].lower())
+        base = re.sub(r"^[^a-z0-9]+", "", base)[:70]
+        if len(base) < 2 or base == USUARIO_SISTEMA:
+            base = f"usuario{base}" if base != USUARIO_SISTEMA else "sistema-1"
+        candidato, numero = base, 1
+        while self.usuarios.por_usuario(candidato) is not None:
+            numero += 1
+            candidato = f"{base}{numero}"
+        return candidato
+
+    @staticmethod
+    def _error_duplicado(error: UsuarioDuplicado) -> ErrorAcceso:
+        codigo = "correo_duplicado" if error.campo == "correo" else "usuario_duplicado"
+        return ErrorAcceso(str(error), codigo=codigo, estado_http=409)
 
     def leer_config(self) -> dict[str, Any]:
         return {**self.config.leer(), "hay_admin": self.hay_admin()}
@@ -396,48 +476,84 @@ class ServicioAcceso:
     # --- Usuarios (alta) -------------------------------------------------------------------------
 
     def crear_usuario(self, solicitud: UsuarioNuevoRequest, actor: dict[str, Any]) -> dict[str, Any]:
-        validar_contrasena(solicitud.contrasena, solicitud.usuario)
+        # El primer administrador (el que se crea al habilitar el login) queda como SuperAdmin; después solo él crea
+        # administradores.
+        primero = solicitud.rol == "admin" and self.superadmin() is None
+        if solicitud.rol == "admin" and not primero:
+            self._solo_superadmin(actor)
+        validar_contrasena(solicitud.contrasena, solicitud.correo, solicitud.usuario)
         if solicitud.rol == "admin" and solicitud.pestanas is not None:
             raise ErrorAcceso("Un administrador ve todas las pestañas: no se le asignan.", codigo="pestana_invalida", estado_http=422)
         pestanas = self._validar_pestanas(solicitud.pestanas) if solicitud.pestanas is not None else list(catalogo_pestanas.PREDETERMINADAS)
+        if self.usuarios.por_correo(solicitud.correo) is not None:
+            raise self._error_duplicado(UsuarioDuplicado("correo"))
         self._migrar_pestanas()
         ahora = iso(self.reloj())
         try:
-            usuario = self.usuarios.crear({"usuario": solicitud.usuario, "nombre": solicitud.nombre, "correo": solicitud.correo, "rol": solicitud.rol,
-                                           "activo": True, "hash_contrasena": hash_contrasena(solicitud.contrasena), "creado": ahora, "actualizado": ahora})
+            usuario = self.usuarios.crear({"usuario": solicitud.usuario or self._usuario_desde_correo(solicitud.correo), "nombre": solicitud.nombre,
+                                           "correo": solicitud.correo, "rol": solicitud.rol, "activo": solicitud.activo or primero, "superadmin": primero,
+                                           "hash_contrasena": hash_contrasena(solicitud.contrasena), "creado": ahora, "actualizado": ahora})
         except UsuarioDuplicado as error:
-            raise ErrorAcceso(str(error), codigo="usuario_duplicado", estado_http=409) from error
+            raise self._error_duplicado(error) from error
         if usuario.get("rol") == "operador":
             self.pestanas.fijar(str(usuario["id"]), pestanas)
-        self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({usuario['rol']}).", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        tipo = "SuperAdmin" if primero else usuario["rol"]
+        self.evento("usuario_creado", f"Usuario {usuario['usuario']} creado ({tipo}).", usuario=actor.get("usuario"), afectado=usuario["usuario"], correo=usuario.get("correo"))
         return self.usuario_con_pestanas(usuario)
 
     def listar_usuarios(self) -> list[dict[str, Any]]:
-        return [self.usuario_con_pestanas(usuario) for usuario in self.usuarios.listar()]
+        """El tablero: sin los eliminados. El SuperAdmin se marca (se ve como "Administrador (SuperAdmin)")."""
+        primero = self.superadmin()
+        return [self.usuario_con_pestanas(usuario) | {"superadmin": primero is not None and str(primero["id"]) == str(usuario["id"])} for usuario in self.vigentes()]
 
     def _obtener(self, usuario_id: str) -> dict[str, Any]:
         usuario = self.usuarios.obtener(usuario_id)
-        if usuario is None:
+        if usuario is None or usuario.get("eliminado_en"):
             raise ErrorAcceso("No existe ese usuario.", codigo="no_existe", estado_http=404)
         return usuario
 
     def _otros_admins_activos(self, usuario_id: str) -> int:
-        return sum(1 for u in self.usuarios.listar() if u.get("rol") == "admin" and u.get("activo") and str(u.get("id")) != str(usuario_id))
+        return sum(1 for u in self.vigentes() if u.get("rol") == "admin" and u.get("activo") and str(u.get("id")) != str(usuario_id))
+
+    def _es_el_superadmin(self, usuario: dict[str, Any]) -> bool:
+        primero = self.superadmin()
+        return primero is not None and str(primero["id"]) == str(usuario.get("id"))
+
+    def _proteger_admins(self, usuario: dict[str, Any], actor: dict[str, Any], rol_nuevo: str | None = None) -> None:
+        """Tocar a un administrador (o volver administrador a alguien) es solo del SuperAdmin."""
+        if usuario.get("rol") == "admin" or rol_nuevo == "admin":
+            self._solo_superadmin(actor)
 
     def editar_usuario(self, usuario_id: str, solicitud: UsuarioEdicionRequest, actor: dict[str, Any]) -> dict[str, Any]:
         usuario = self._obtener(usuario_id)
+        self._proteger_admins(usuario, actor, solicitud.rol)
+        if self._es_el_superadmin(usuario):
+            if solicitud.rol is not None and solicitud.rol != "admin":
+                raise ErrorAcceso("Al SuperAdmin no se le puede cambiar el rol.", codigo="superadmin_protegido", estado_http=409)
+            if solicitud.activo is False:
+                raise ErrorAcceso("Al SuperAdmin no se le puede dar de baja.", codigo="superadmin_protegido", estado_http=409)
         cambios: dict[str, Any] = {}
         if solicitud.nombre is not None:
             cambios["nombre"] = solicitud.nombre
         if "correo" in solicitud.model_fields_set:
             try:
-                cambios["correo"] = normalizar_correo(solicitud.correo)
+                cambios["correo"] = correo_obligatorio(solicitud.correo)
             except ValueError as error:
                 raise ErrorAcceso(str(error), codigo="datos_invalidos", estado_http=422) from error
         if solicitud.rol is not None:
             cambios["rol"] = solicitud.rol
         if solicitud.activo is not None:
             cambios["activo"] = solicitud.activo
+        if solicitud.contrasena:
+            try:
+                validar_contrasena(solicitud.contrasena, cambios.get("correo", usuario.get("correo")), usuario.get("usuario"))
+            except ValueError as error:
+                raise ErrorAcceso(str(error), codigo="datos_invalidos", estado_http=422) from error
+            cambios.update({"hash_contrasena": hash_contrasena(solicitud.contrasena), "intentos_fallidos": 0, "bloqueado_hasta": None})
+        if cambios.get("correo") and cambios["correo"] != usuario.get("correo"):
+            otro = self.usuarios.por_correo(cambios["correo"])
+            if otro is not None and str(otro["id"]) != str(usuario_id):
+                raise self._error_duplicado(UsuarioDuplicado("correo"))
         quita_admin = usuario.get("rol") == "admin" and usuario.get("activo") and (cambios.get("rol", "admin") != "admin" or cambios.get("activo", True) is False)
         if quita_admin and self._otros_admins_activos(usuario_id) == 0:
             raise ErrorAcceso("No se puede quitar al último administrador activo: crea o activa otro primero.", codigo="ultimo_admin", estado_http=409)
@@ -459,7 +575,10 @@ class ServicioAcceso:
             return self.usuario_con_pestanas(usuario)
         actualizado = usuario
         if cambios:
-            actualizado = self.usuarios.actualizar(usuario_id, {**cambios, "actualizado": iso(self.reloj())}) or usuario
+            try:
+                actualizado = self.usuarios.actualizar(usuario_id, {**cambios, "actualizado": iso(self.reloj())}) or usuario
+            except UsuarioDuplicado as error:
+                raise self._error_duplicado(error) from error
         if pestanas is not None:
             self._migrar_pestanas()
             antes = self.pestanas_de(usuario) if usuario.get("rol") == "operador" else []
@@ -467,19 +586,48 @@ class ServicioAcceso:
             if solicitud.pestanas is not None and antes != pestanas:
                 self.evento("usuario_pestanas", f"Pestañas de {usuario['usuario']}: {', '.join(pestanas) or 'ninguna'}.", usuario=actor.get("usuario"),
                             afectado=usuario["usuario"])
+        propio = str(actor.get("id")) == str(usuario_id)
         if cambios.get("activo") is False and usuario.get("activo"):
+            # Baja: no puede entrar y se cierran sus sesiones (se puede reactivar).
             self.sesiones.borrar_de_usuario(usuario_id)
-            self.evento("usuario_desactivado", f"Usuario {usuario['usuario']} desactivado.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+            self.evento("usuario_desactivado", f"Usuario {usuario['usuario']} dado de baja.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        elif cambios.get("activo") is True and not usuario.get("activo"):
+            self.evento("usuario_reactivado", f"Usuario {usuario['usuario']} reactivado.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
+        if "hash_contrasena" in cambios:
+            # Contraseña nueva: se cierran sus sesiones (si se la cambia uno mismo, menos la de ahora).
+            self.sesiones.borrar_de_usuario(usuario_id, excepto=actor.get("token_hash") if propio else None)
+            self.evento("contrasena_restablecida", f"Contraseña de {usuario['usuario']} cambiada desde Usuarios.", usuario=actor.get("usuario"),
+                        afectado=usuario["usuario"])
         if cambios:
-            partes = [f"{clave}={valor}" for clave, valor in cambios.items() if clave in {"rol", "activo"}]
+            partes = [f"{clave}={valor}" for clave, valor in cambios.items() if clave in {"rol", "activo", "correo"}]
             sufijo = f" ({', '.join(partes)})" if partes else ""
             self.evento("usuario_editado", f"Usuario {usuario['usuario']} editado{sufijo}.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
-        return self.usuario_con_pestanas(actualizado)
+        return self.usuario_con_pestanas(actualizado) | {"superadmin": self._es_el_superadmin(actualizado)}
+
+    def eliminar_usuario(self, usuario_id: str, actor: dict[str, Any]) -> dict[str, Any]:
+        """Borrado lógico: desaparece del tablero y no puede entrar; el renglón se queda para la bitácora. Su correo
+        queda libre (se puede volver a usar) y se cierran sus sesiones."""
+        usuario = self._obtener(usuario_id)
+        if self._es_el_superadmin(usuario):
+            raise ErrorAcceso("El SuperAdmin no se puede eliminar.", codigo="superadmin_protegido", estado_http=409)
+        if str(actor.get("id")) == str(usuario_id):
+            raise ErrorAcceso("No puedes eliminarte a ti mismo.", codigo="propio_usuario", estado_http=409)
+        self._proteger_admins(usuario, actor)
+        if usuario.get("rol") == "admin" and usuario.get("activo") and self._otros_admins_activos(usuario_id) == 0:
+            raise ErrorAcceso("No se puede eliminar al último administrador activo.", codigo="ultimo_admin", estado_http=409)
+        ahora = iso(self.reloj())
+        eliminado = self.usuarios.actualizar(usuario_id, {"eliminado_en": ahora, "activo": False, "correo": None, "superadmin": False, "actualizado": ahora}) or usuario
+        self.sesiones.borrar_de_usuario(usuario_id)
+        self.evento("usuario_eliminado", f"Usuario {usuario['usuario']} eliminado.", usuario=actor.get("usuario"), afectado=usuario["usuario"],
+                    correo=usuario.get("correo"))
+        return usuario_publico(eliminado)
 
     def restablecer_contrasena(self, usuario_id: str, solicitud: ContrasenaRequest, actor: dict[str, Any]) -> dict[str, Any]:
         """El administrador pone una contraseña nueva: desbloquea al usuario y cierra sus sesiones abiertas."""
         usuario = self._obtener(usuario_id)
-        validar_contrasena(solicitud.contrasena, usuario["usuario"])
+        if str(actor.get("id")) != str(usuario_id):
+            self._proteger_admins(usuario, actor)
+        validar_contrasena(solicitud.contrasena, usuario["usuario"], usuario.get("correo"))
         actualizado = self.usuarios.actualizar(usuario_id, {"hash_contrasena": hash_contrasena(solicitud.contrasena), "intentos_fallidos": 0, "bloqueado_hasta": None,
                                                             "actualizado": iso(self.reloj())}) or usuario
         self.sesiones.borrar_de_usuario(usuario_id)
@@ -499,7 +647,13 @@ class ServicioAcceso:
 
     def editar_perfil(self, solicitud: PerfilRequest, actor: dict[str, Any]) -> dict[str, Any]:
         usuario = self._propio(actor)
-        actualizado = self.usuarios.actualizar(usuario["id"], {"nombre": solicitud.nombre, "correo": solicitud.correo, "actualizado": iso(self.reloj())}) or usuario
+        otro = self.usuarios.por_correo(solicitud.correo)
+        if otro is not None and str(otro["id"]) != str(usuario["id"]):
+            raise self._error_duplicado(UsuarioDuplicado("correo"))
+        try:
+            actualizado = self.usuarios.actualizar(usuario["id"], {"nombre": solicitud.nombre, "correo": solicitud.correo, "actualizado": iso(self.reloj())}) or usuario
+        except UsuarioDuplicado as error:
+            raise self._error_duplicado(error) from error
         self.evento("perfil_editado", "Perfil actualizado (nombre o correo).", usuario=usuario["usuario"])
         return usuario_publico(actualizado)
 
@@ -509,7 +663,7 @@ class ServicioAcceso:
         if not verificar_contrasena(usuario.get("hash_contrasena") or "", solicitud.actual):
             self.registrar_fallo(usuario, motivo="cambio_contrasena")
             raise ErrorAcceso("La contraseña actual no es correcta.", codigo="contrasena_actual", estado_http=422)
-        validar_contrasena(solicitud.nueva, usuario["usuario"])
+        validar_contrasena(solicitud.nueva, usuario["usuario"], usuario.get("correo"))
         if solicitud.nueva == solicitud.actual:
             raise ErrorAcceso("La contraseña nueva debe ser distinta de la actual.", codigo="misma_contrasena", estado_http=422)
         actualizado = self.usuarios.actualizar(usuario["id"], {"hash_contrasena": hash_contrasena(solicitud.nueva), "intentos_fallidos": 0,
@@ -582,7 +736,7 @@ class ServicioAcceso:
             raise ErrorAcceso("El doble factor ya está activo. Quítalo primero si cambiaste de teléfono.", codigo="ya_activo", estado_http=409)
         secreto = pyotp.random_base32()
         self.usuarios.actualizar(usuario["id"], {"totp_secreto": self._cifrador().cifrar(secreto), "totp_activo": False, "totp_ultimo_paso": None})
-        uri = pyotp.TOTP(secreto).provisioning_uri(name=usuario["usuario"], issuer_name=EMISOR_TOTP)
+        uri = pyotp.TOTP(secreto).provisioning_uri(name=usuario.get("correo") or usuario["usuario"], issuer_name=EMISOR_TOTP)
         return {"secreto": secreto, "uri": uri, "qr": segno.make(uri, error="m").svg_data_uri(scale=5, border=2)}
 
     def activar_doble_factor(self, actor: dict[str, Any], codigo: str) -> tuple[dict[str, Any], list[str]]:
@@ -638,6 +792,8 @@ class ServicioAcceso:
     def quitar_doble_factor_de(self, usuario_id: str, actor: dict[str, Any]) -> dict[str, Any]:
         """El administrador lo quita (teléfono perdido): se cierran sus sesiones; si es obligatorio, lo activará al entrar."""
         usuario = self._obtener(usuario_id)
+        if str(actor.get("id")) != str(usuario_id):
+            self._proteger_admins(usuario, actor)
         actualizado = self._limpiar_doble_factor(usuario_id) or usuario
         self.sesiones.borrar_de_usuario(usuario_id)
         self.evento("doble_factor_quitado", f"Doble factor de {usuario['usuario']} quitado por un administrador.", usuario=actor.get("usuario"), afectado=usuario["usuario"])
@@ -690,8 +846,8 @@ class ServicioAcceso:
     def iniciar_sesion(self, solicitud: LoginRequest, *, ip: str | None = None, agente: str | None = None) -> tuple[str, dict[str, Any], str]:
         """(token, usuario, estado de la sesión). El mensaje de error nunca dice si el usuario existe."""
         ahora = self.reloj()
-        clave = solicitud.usuario.strip().lower()
-        usuario = self.usuarios.por_usuario(clave) if clave and clave != USUARIO_SISTEMA else None
+        clave = solicitud.identificador
+        usuario = self._para_login(clave)
         if usuario is None:
             if self._desconocido_bloqueado(clave, ahora):
                 self._verificar_falso(solicitud.contrasena)
@@ -721,6 +877,19 @@ class ServicioAcceso:
         if estado == "activa":
             self.evento("login_ok", "Inicio de sesión.", usuario=usuario["usuario"], ip=ip)
         return token, usuario, estado
+
+    def _para_login(self, clave: str) -> dict[str, Any] | None:
+        """Se entra con el correo. Transición (usuarios de antes de P-0): quien aún no tiene correo puede seguir
+        entrando con su nombre de usuario hasta que el administrador se lo capture; con correo, ya solo con el correo."""
+        if not clave or clave == USUARIO_SISTEMA:
+            return None
+        if "@" in clave:
+            usuario = self.usuarios.por_correo(clave)
+        else:
+            usuario = self.usuarios.por_usuario(clave)
+            if usuario is not None and usuario.get("correo"):
+                usuario = None
+        return None if usuario is None or usuario.get("eliminado_en") else usuario
 
     def estado_inicial(self, usuario: dict[str, Any]) -> str:
         """Tras la contraseña: falta el código si tiene doble factor; falta activarlo si el admin lo exige; si no, activa."""
@@ -760,7 +929,7 @@ class ServicioAcceso:
             self.sesiones.borrar(token_hash)
             return None, "vencida"
         usuario = self.usuarios.obtener(str(sesion.get("usuario_id")))
-        if usuario is None or not usuario.get("activo") or self.esta_bloqueado(usuario):
+        if usuario is None or not usuario.get("activo") or usuario.get("eliminado_en") or self.esta_bloqueado(usuario):
             self.sesiones.borrar(token_hash)
             return None, None
         cambios: dict[str, Any] = {}

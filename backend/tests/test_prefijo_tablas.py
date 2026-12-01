@@ -207,8 +207,10 @@ class SqlMysql(unittest.TestCase):
         # El índice implícito de la llave (si MySQL lo creó) se quita y se crea con el nombre nuevo solo si existe.
         self.assertIn("AND table_name = 'nexora_envios' AND index_name = 'fk_envios_usuario'", sql)
         self.assertIn("DROP INDEX `fk_envios_usuario`, ADD INDEX `nexora_fk_envios_usuario` (`usuario_id`)", sql)
-        # Solo las tablas que renombra la 0004 (las de migraciones posteriores nacen ya con el prefijo).
-        modelos = {r.name for nombre_tabla, t in Base.metadata.tables.items() if nombre_tabla in RENOMBRADAS for r in (*t.indexes, *t.constraints) if r.name}
+        # Solo las tablas que renombra la 0004 y lo que ya existía entonces: lo de migraciones posteriores (tablas o
+        # índices nuevos, como el del correo de la 0007) nace ya con el prefijo.
+        posteriores = {tabla("ix_usuarios_correo")}
+        modelos = {r.name for nombre_tabla, t in Base.metadata.tables.items() if nombre_tabla in RENOMBRADAS for r in (*t.indexes, *t.constraints) if r.name} - posteriores
         for nombre in modelos:
             with self.subTest(nombre=nombre):
                 self.assertIn(f"`{nombre}`", sql)

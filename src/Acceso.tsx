@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { KeyRound, Loader2, LogIn, LogOut, ShieldCheck, UserPlus, Zap } from 'lucide-react'
-import { accesoApi, ESTADO_SIN_LOGIN, type ConfigAcceso, type EstadoAcceso, type InicioDobleFactor, type UsuarioAcceso } from './services/accesoApi'
+import { accesoApi, correoValido, ESTADO_SIN_LOGIN, etiquetaRol, normalizarCorreo, type ConfigAcceso, type EstadoAcceso, type InicioDobleFactor, type UsuarioAcceso } from './services/accesoApi'
 import { EVENTO_GUARDAR_BORRADORES, EVENTO_SESION } from './services/sesionFetch'
 import { AvisoInactividad } from './Inactividad'
 
@@ -79,17 +79,17 @@ function Marca() {
 
 /** Pantalla de inicio de sesión (mismo diseño de Nexora). El mensaje de error nunca dice si el usuario existe. */
 export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: EstadoAcceso) => void; aviso?: string | null }) {
-  const [usuario, setUsuario] = useState('')
+  const [correo, setCorreo] = useState('')
   const [contrasena, setContrasena] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [enviando, setEnviando] = useState(false)
   const entrar = async (evento: FormEvent) => {
     evento.preventDefault()
-    if (!usuario.trim() || !contrasena) { setError('Escribe tu usuario y tu contraseña.'); return }
+    if (!correo.trim() || !contrasena) { setError('Escribe tu correo y tu contraseña.'); return }
     setEnviando(true)
     setError(null)
     try {
-      const estado = await accesoApi.entrar(usuario.trim(), contrasena)
+      const estado = await accesoApi.entrar(normalizarCorreo(correo), contrasena)
       setContrasena('')
       onEntrar(estado)
     } catch (motivo) {
@@ -101,14 +101,16 @@ export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: E
       <form onSubmit={(evento) => void entrar(evento)} aria-label="Iniciar sesión">
         <div className="eyebrow mb-2">Acceso</div>
         <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Iniciar sesión</h1>
-        <p className="mt-1.5 text-sm text-slate-500">Escribe el usuario y la contraseña que te dio el administrador.</p>
+        <p className="mt-1.5 text-sm text-slate-500">Escribe tu correo y la contraseña que te dio el administrador.</p>
         {aviso && <div role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{aviso}</div>}
         <div className="mt-7 space-y-4">
-          <label className="block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Usuario</span><input aria-label="Usuario" autoComplete="username" autoFocus value={usuario} onChange={(e) => setUsuario(e.target.value)} className="input" /></label>
+          {/* type="text": quien aún no tiene correo registrado (usuarios de antes) entra con su usuario de siempre. */}
+          <label className="block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Correo</span><input aria-label="Correo" type="text" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} autoFocus value={correo} onChange={(e) => setCorreo(e.target.value)} placeholder="nombre@empresa.com" className="input" /></label>
           <label className="block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Contraseña</span><input aria-label="Contraseña" type="password" autoComplete="current-password" value={contrasena} onChange={(e) => setContrasena(e.target.value)} className="input" /></label>
         </div>
         {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         <button type="submit" disabled={enviando} className="btn-primary mt-6 w-full">{enviando ? <Loader2 size={15} className="animate-spin" /> : <LogIn size={15} />}Entrar</button>
+        <p className="mt-4 text-[11px] leading-4 text-slate-400">¿Aún no tienes correo registrado en Nexora? Escribe tu usuario de siempre y pide al administrador que capture tu correo.</p>
       </form>
   </MarcoAcceso>
 }
@@ -253,14 +255,14 @@ export function SeccionDobleFactor() {
 export function UsuarioEnSesion({ onClose }: { onClose?: () => void }) {
   const { estado, salir } = useAcceso()
   if (!estado.habilitado || !estado.usuario) return null
-  const { nombre, rol } = estado.usuario
+  const { nombre } = estado.usuario
   return <div className="mb-3 flex items-center gap-2 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-2">
-    <Link to="/perfil" onClick={onClose} title="Mi perfil" className="min-w-0 flex-1 rounded-md hover:bg-white/[.05]"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="text-[10px] text-slate-500">{rol === 'admin' ? 'Administrador' : 'Operador'} · Mi perfil</div></Link>
+    <Link to="/perfil" onClick={onClose} title="Mi perfil" className="min-w-0 flex-1 rounded-md hover:bg-white/[.05]"><div className="truncate text-xs font-semibold text-white">{nombre}</div><div className="text-[10px] text-slate-500">{etiquetaRol(estado.usuario)} · Mi perfil</div></Link>
     <button type="button" onClick={() => { onClose?.(); void salir() }} className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white"><LogOut size={14} />Cerrar sesión</button>
   </div>
 }
 
-const vacio = { usuario: '', nombre: '', contrasena: '', confirmar: '' }
+const vacio = { correo: '', nombre: '', contrasena: '', confirmar: '' }
 
 /** Configuración → Acceso: interruptor "Habilitar login", primer administrador, inactividad y duración máxima. */
 export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string) => void; onError: (texto: string) => void }) {
@@ -287,19 +289,20 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
     if (!config) return
     if (config.habilitado) { setConfirmarApagar(true); return }
     if (!config.hay_admin) { setCrearAdmin(true); return }
-    void guardar({ habilitado: true }, 'Login habilitado: desde ahora Nexora pide usuario y contraseña.')
+    void guardar({ habilitado: true }, 'Login habilitado: desde ahora Nexora pide correo y contraseña.')
   }
   const crearYEncender = async (evento: FormEvent) => {
     evento.preventDefault()
+    if (!correoValido(forma.correo)) { setErrorForma('Escribe un correo válido: con él iniciará sesión.'); return }
     if (forma.contrasena !== forma.confirmar) { setErrorForma('Las contraseñas no coinciden.'); return }
     setOcupado(true)
     setErrorForma(null)
     try {
-      await accesoApi.crearUsuario({ usuario: forma.usuario.trim(), nombre: forma.nombre.trim(), rol: 'admin', contrasena: forma.contrasena })
+      await accesoApi.crearUsuario({ correo: normalizarCorreo(forma.correo), nombre: forma.nombre.trim(), rol: 'admin', contrasena: forma.contrasena })
       setForma(vacio)
       setCrearAdmin(false)
       setConfig(await accesoApi.guardarConfig({ habilitado: true }))
-      onNotice('Administrador creado y login habilitado. Inicia sesión con ese usuario.')
+      onNotice('SuperAdmin creado y login habilitado. Inicia sesión con ese correo.')
       await recargar()
     } catch (error) { setErrorForma(mensaje(error, 'No se pudo crear el administrador.')) } finally { setOcupado(false) }
   }
@@ -321,15 +324,15 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
       </div>}
       {crearAdmin && <form onSubmit={(evento) => void crearYEncender(evento)} aria-label="Crear administrador" className="mt-5 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
         <div className="mb-1 flex items-center gap-2 text-sm font-bold text-ink"><UserPlus size={16} />Primero, el administrador</div>
-        <p className="mb-4 text-[11px] text-slate-500">Para no dejar a nadie fuera, el login solo se enciende si existe un administrador. Guarda esta contraseña: la necesitarás para entrar.</p>
+        <p className="mb-4 text-[11px] text-slate-500">Para no dejar a nadie fuera, el login solo se enciende si existe un administrador. Será el SuperAdmin: no se puede eliminar ni dar de baja, y solo él administra a los demás administradores. Guarda esta contraseña: la necesitarás para entrar.</p>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="text-[11px] font-bold text-slate-500">Usuario<input aria-label="Usuario del administrador" autoComplete="username" value={forma.usuario} onChange={(e) => setForma({ ...forma, usuario: e.target.value })} placeholder="admin" className="input mt-1 py-1.5 text-xs" /></label>
+          <label className="text-[11px] font-bold text-slate-500">Correo (para iniciar sesión)<input aria-label="Correo del administrador" type="email" autoComplete="username" value={forma.correo} onChange={(e) => setForma({ ...forma, correo: e.target.value })} placeholder="nombre@empresa.com" className="input mt-1 py-1.5 text-xs" /></label>
           <label className="text-[11px] font-bold text-slate-500">Nombre<input aria-label="Nombre del administrador" value={forma.nombre} onChange={(e) => setForma({ ...forma, nombre: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
           <label className="text-[11px] font-bold text-slate-500">Contraseña (mínimo 8)<input aria-label="Contraseña del administrador" type="password" autoComplete="new-password" value={forma.contrasena} onChange={(e) => setForma({ ...forma, contrasena: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
           <label className="text-[11px] font-bold text-slate-500">Repite la contraseña<input aria-label="Repite la contraseña" type="password" autoComplete="new-password" value={forma.confirmar} onChange={(e) => setForma({ ...forma, confirmar: e.target.value })} className="input mt-1 py-1.5 text-xs" /></label>
         </div>
         {errorForma && <div role="alert" className="mt-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{errorForma}</div>}
-        <div className="mt-4 flex gap-2"><button type="submit" disabled={ocupado || !forma.usuario.trim() || !forma.nombre.trim() || forma.contrasena.length < 8} className="btn-primary py-2 text-xs">Crear administrador y encender</button><button type="button" className="btn-soft py-2 text-xs" onClick={() => { setCrearAdmin(false); setForma(vacio); setErrorForma(null) }}>Cancelar</button></div>
+        <div className="mt-4 flex gap-2"><button type="submit" disabled={ocupado || !forma.correo.trim() || !forma.nombre.trim() || forma.contrasena.length < 8} className="btn-primary py-2 text-xs">Crear administrador y encender</button><button type="button" className="btn-soft py-2 text-xs" onClick={() => { setCrearAdmin(false); setForma(vacio); setErrorForma(null) }}>Cancelar</button></div>
       </form>}
     </section>
     <section className="panel p-5 sm:p-6" aria-labelledby="titulo-doble-factor">

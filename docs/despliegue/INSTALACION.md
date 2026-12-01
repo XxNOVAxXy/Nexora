@@ -86,7 +86,7 @@ ejemplo). Si se pierde, las contraseñas IMAP, los tokens y los secretos de dobl
   ```powershell
   .\.venv\Scripts\alembic -c backend\alembic.ini current        # versión instalada
   .\.venv\Scripts\alembic -c backend\alembic.ini upgrade head   # aplica lo pendiente
-  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0006_indices_mysql56)
+  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0007_usuarios_correo)
   ```
 
 Si antes usabas `NEXORA_ALMACEN=json` y quieres llevar los datos a la base: `scripts/importar_json_a_db.py`.
@@ -150,8 +150,9 @@ Comprueba: `curl http://127.0.0.1:8000/api/health` → `{"status":"ok","service"
 ## 9. Primer arranque
 
 1. Entra a Nexora y conecta Gmail en Configuración (o da de alta las cuentas IMAP).
-2. Enciende el login en Configuración → Acceso y crea los usuarios. Si alguien queda fuera:
-   `.\.venv\Scripts\python.exe scripts\acceso_emergencia.py apagar` (o `restablecer <usuario>`).
+2. Enciende el login en Configuración → Acceso: pide crear el primer administrador (el **SuperAdmin**, con su correo).
+   Después, en Usuarios, agrega a los demás (se entra con el correo). Si alguien queda fuera:
+   `.\.venv\Scripts\python.exe scripts\acceso_emergencia.py apagar` (o `restablecer <correo>`; si todavía no hay SuperAdmin, `superadmin <correo> --nombre "..."` lo crea).
 3. Revisa el log del backend: no debe haber avisos `Configuración de producción: ...`.
 
 ## 10. Actualizar a una versión nueva

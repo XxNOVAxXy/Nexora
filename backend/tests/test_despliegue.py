@@ -22,13 +22,13 @@ CONTRASENA = "clave-de-prueba-123"
 
 
 def _login(cliente: TestClient, cabeceras: dict[str, str] | None = None):
-    return cliente.post("/api/acceso/login", json={"usuario": "admin", "contrasena": CONTRASENA}, headers=cabeceras or {})
+    return cliente.post("/api/acceso/login", json={"correo": "admin@empresa.test", "contrasena": CONTRASENA}, headers=cabeceras or {})
 
 
 @pytest.fixture
 def con_login() -> None:
     cliente = TestClient(main.app)
-    respuesta = cliente.post("/api/usuarios", json={"usuario": "admin", "nombre": "Administración", "rol": "admin", "contrasena": CONTRASENA})
+    respuesta = cliente.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "Administración", "rol": "admin", "contrasena": CONTRASENA})
     assert respuesta.status_code == 200, respuesta.text
     assert cliente.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
 

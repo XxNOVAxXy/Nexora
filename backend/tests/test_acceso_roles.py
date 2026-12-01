@@ -19,7 +19,7 @@ IMAP = "polizas@empresa.com"
 
 
 def entrar(cliente: TestClient, usuario: str, contrasena: str = CONTRASENA) -> TestClient:
-    respuesta = cliente.post("/api/acceso/login", json={"usuario": usuario, "contrasena": contrasena})
+    respuesta = cliente.post("/api/acceso/login", json={"correo": f"{usuario}@empresa.test", "contrasena": contrasena})
     assert respuesta.status_code == 200, respuesta.text
     return cliente
 
@@ -28,8 +28,8 @@ def entrar(cliente: TestClient, usuario: str, contrasena: str = CONTRASENA) -> T
 def ids() -> dict[str, str]:
     """Login encendido con un admin y una operadora (ana)."""
     sistema = TestClient(main.app)
-    admin = sistema.post("/api/usuarios", json={"usuario": "admin", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
-    ana = sistema.post("/api/usuarios", json={"usuario": "ana", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).json()["usuario"]
+    admin = sistema.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
+    ana = sistema.post("/api/usuarios", json={"usuario": "ana", "correo": "ana@empresa.test", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).json()["usuario"]
     assert sistema.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
     return {"admin": admin["id"], "ana": ana["id"]}
 
@@ -88,10 +88,10 @@ def test_operador_lee_la_configuracion_pero_no_la_cambia(ana: TestClient, admin:
 # --- Usuarios ----------------------------------------------------------------------------------------
 
 def test_admin_crea_edita_cambia_rol_y_desactiva(admin: TestClient, ids: dict[str, str]) -> None:
-    nuevo = admin.post("/api/usuarios", json={"usuario": "luis", "nombre": "Luis", "correo": "LUIS@Empresa.com", "rol": "operador", "contrasena": CONTRASENA})
+    nuevo = admin.post("/api/usuarios", json={"usuario": "luis", "nombre": "Luis", "correo": " LUIS@Empresa.TEST ", "rol": "operador", "contrasena": CONTRASENA})
     assert nuevo.status_code == 200
     luis = nuevo.json()["usuario"]
-    assert luis["correo"] == "luis@empresa.com" and "hash_contrasena" not in luis
+    assert luis["correo"] == "luis@empresa.test" and "hash_contrasena" not in luis
     sesion_luis = entrar(TestClient(main.app), "luis")
     assert sesion_luis.get("/api/perfil").json()["usuario"]["rol"] == "operador"
     editado = admin.put(f"/api/usuarios/{luis['id']}", json={"nombre": "Luis Pérez", "rol": "admin"}).json()["usuario"]
@@ -101,37 +101,38 @@ def test_admin_crea_edita_cambia_rol_y_desactiva(admin: TestClient, ids: dict[st
     assert admin.put(f"/api/usuarios/{luis['id']}", json={"activo": False}).json()["usuario"]["activo"] is False
     # Desactivado: su sesión se cierra y ya no entra.
     assert sesion_luis.get("/api/perfil").status_code == 401
-    assert TestClient(main.app).post("/api/acceso/login", json={"usuario": "luis", "contrasena": CONTRASENA}).status_code == 401
+    assert TestClient(main.app).post("/api/acceso/login", json={"correo": "luis@empresa.test", "contrasena": CONTRASENA}).status_code == 401
     listado = {u["usuario"]: u for u in admin.get("/api/usuarios").json()["usuarios"]}
     assert set(listado) == {"admin", "ana", "luis"} and listado["luis"]["activo"] is False
     codigos = {e["codigo"] for e in main.recepcion.eventos.listar(None, etapa="login", limite=500)}
     assert {"usuario_creado", "usuario_editado", "usuario_desactivado"} <= codigos
 
 
-def test_no_se_puede_quitar_al_ultimo_admin(admin: TestClient, ids: dict[str, str]) -> None:
+def test_al_superadmin_no_se_le_cambia_el_rol_ni_se_da_de_baja_ni_se_elimina(admin: TestClient, ids: dict[str, str]) -> None:
+    # El primer administrador es el SuperAdmin (ni él mismo puede quitarse el rol, darse de baja ni eliminarse).
+    assert next(u for u in admin.get("/api/usuarios").json()["usuarios"] if u["id"] == ids["admin"])["superadmin"] is True
     for cambio in ({"rol": "operador"}, {"activo": False}):
         respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json=cambio)
-        assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "ultimo_admin"
-    otro = admin.post("/api/usuarios", json={"usuario": "otro", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
-    # Aun con otro admin activo, nadie se quita a sí mismo el rol ni se desactiva (perdería el acceso a Usuarios).
-    for cambio in ({"rol": "operador"}, {"activo": False}):
-        respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json=cambio)
-        assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "propio_admin"
+        assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "superadmin_protegido"
+    respuesta = admin.delete(f"/api/usuarios/{ids['admin']}")
+    assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "superadmin_protegido"
+    # Sí puede cambiar sus propios datos.
+    assert admin.put(f"/api/usuarios/{ids['admin']}", json={"nombre": "Dirección"}).json()["usuario"]["nombre"] == "Dirección"
+    otro = admin.post("/api/usuarios", json={"usuario": "otro", "correo": "otro@empresa.test", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
+    assert otro["superadmin"] is False
     # A otro administrador sí se le puede quitar el rol: queda como operador con las pestañas predeterminadas.
     degradado = admin.put(f"/api/usuarios/{otro['id']}", json={"rol": "operador"})
     assert degradado.status_code == 200
     assert degradado.json()["usuario"]["pestanas"] == ["correos", "extraccion", "captura", "envios"]
-    # Ya es el último admin activo otra vez.
-    assert admin.put(f"/api/usuarios/{ids['admin']}", json={"activo": False}).json()["detail"]["code"] == "ultimo_admin"
 
 
 def test_restablecer_contrasena_desbloquea_y_cierra_sesiones(admin: TestClient, ana: TestClient, ids: dict[str, str]) -> None:
     for _ in range(MAX_INTENTOS):
-        TestClient(main.app).post("/api/acceso/login", json={"usuario": "ana", "contrasena": "mal-mal-mal"})
+        TestClient(main.app).post("/api/acceso/login", json={"correo": "ana@empresa.test", "contrasena": "mal-mal-mal"})
     assert ana.get("/api/perfil").status_code == 401  # el bloqueo cierra sus sesiones
     assert admin.post(f"/api/usuarios/{ids['ana']}/contrasena", json={"contrasena": "corta"}).status_code == 422
     assert admin.post(f"/api/usuarios/{ids['ana']}/contrasena", json={"contrasena": "nueva-clave-789"}).status_code == 200
-    assert TestClient(main.app).post("/api/acceso/login", json={"usuario": "ana", "contrasena": CONTRASENA}).status_code == 401
+    assert TestClient(main.app).post("/api/acceso/login", json={"correo": "ana@empresa.test", "contrasena": CONTRASENA}).status_code == 401
     entrar(TestClient(main.app), "ana", "nueva-clave-789")
     assert admin.put("/api/usuarios/999", json={"nombre": "x"}).status_code == 404
 
@@ -139,7 +140,7 @@ def test_restablecer_contrasena_desbloquea_y_cierra_sesiones(admin: TestClient, 
 # --- Mi perfil -----------------------------------------------------------------------------------
 
 def test_mi_perfil_cambia_nombre_correo_y_contrasena(ana: TestClient) -> None:
-    assert ana.put("/api/perfil", json={"nombre": " Ana  López ", "correo": "ana@empresa.com"}).json()["usuario"]["nombre"] == "Ana López"
+    assert ana.put("/api/perfil", json={"nombre": " Ana  López ", "correo": " ANA@Empresa.test "}).json()["usuario"]["nombre"] == "Ana López"
     assert ana.put("/api/perfil", json={"nombre": "Ana", "correo": "no-es-correo"}).status_code == 422
     otra_sesion = entrar(TestClient(main.app), "ana")
     malo = ana.post("/api/perfil/contrasena", json={"actual": "equivocada", "nueva": "nueva-clave-789"})

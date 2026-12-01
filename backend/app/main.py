@@ -266,11 +266,11 @@ gestor_imap = GestorImap()
 
 @app.exception_handler(RequestValidationError)
 async def _validacion_sin_secretos(request: Request, error: RequestValidationError) -> JSONResponse:
-    """Errores 422 de siempre, pero en /api/imap sin repetir lo enviado (podría ser la contraseña)."""
+    """Errores 422 de siempre, pero sin repetir lo enviado donde podría ir una contraseña (IMAP, login, usuarios, perfil)."""
     from fastapi.encoders import jsonable_encoder
 
     errores = error.errors()
-    if request.url.path.startswith("/api/imap"):
+    if request.url.path.startswith(("/api/imap", "/api/acceso", "/api/usuarios", "/api/perfil")):
         errores = [{clave: valor for clave, valor in item.items() if clave not in {"input", "ctx", "url"}} for item in errores]
     return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errores)})
 

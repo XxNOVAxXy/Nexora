@@ -45,7 +45,7 @@ def cliente() -> TestClient:
 
 
 def crear_admin(cliente: TestClient, usuario: str = "admin", contrasena: str = CONTRASENA) -> dict:
-    respuesta = cliente.post("/api/usuarios", json={"usuario": usuario, "nombre": "Administración", "rol": "admin", "contrasena": contrasena})
+    respuesta = cliente.post("/api/usuarios", json={"usuario": usuario, "correo": f"{usuario}@empresa.test", "nombre": "Administración", "rol": "admin", "contrasena": contrasena})
     assert respuesta.status_code == 200, respuesta.text
     return respuesta.json()["usuario"]
 
@@ -56,7 +56,7 @@ def encender(cliente: TestClient) -> None:
 
 
 def entrar(cliente: TestClient, usuario: str = "admin", contrasena: str = CONTRASENA):
-    return cliente.post("/api/acceso/login", json={"usuario": usuario, "contrasena": contrasena})
+    return cliente.post("/api/acceso/login", json={"correo": f"{usuario}@empresa.test", "contrasena": contrasena})
 
 
 def eventos_acceso() -> list[dict]:
@@ -87,7 +87,7 @@ def test_para_encender_hace_falta_un_admin(cliente: TestClient) -> None:
     assert respuesta.json()["detail"]["code"] == "falta_admin"
     assert cliente.get("/api/acceso/config").json()["habilitado"] is False
     # Un operador no basta.
-    assert cliente.post("/api/usuarios", json={"usuario": "ana", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).status_code == 200
+    assert cliente.post("/api/usuarios", json={"usuario": "ana", "correo": "ana@empresa.test", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).status_code == 200
     assert cliente.put("/api/acceso/config", json={"habilitado": True}).status_code == 409
     crear_admin(cliente)
     encender(cliente)
@@ -95,11 +95,11 @@ def test_para_encender_hace_falta_un_admin(cliente: TestClient) -> None:
 
 
 def test_contrasena_corta_o_igual_al_usuario_se_rechaza(cliente: TestClient) -> None:
-    assert cliente.post("/api/usuarios", json={"usuario": "admin", "nombre": "A", "rol": "admin", "contrasena": "corta"}).status_code == 422
-    assert cliente.post("/api/usuarios", json={"usuario": "administrador", "nombre": "A", "rol": "admin", "contrasena": "administrador"}).status_code == 422
-    assert cliente.post("/api/usuarios", json={"usuario": "sistema", "nombre": "A", "rol": "admin", "contrasena": CONTRASENA}).status_code == 422
+    assert cliente.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "A", "rol": "admin", "contrasena": "corta"}).status_code == 422
+    assert cliente.post("/api/usuarios", json={"usuario": "administrador", "correo": "administrador@empresa.test", "nombre": "A", "rol": "admin", "contrasena": "administrador"}).status_code == 422
+    assert cliente.post("/api/usuarios", json={"usuario": "sistema", "correo": "sistema@empresa.test", "nombre": "A", "rol": "admin", "contrasena": CONTRASENA}).status_code == 422
     crear_admin(cliente)
-    assert cliente.post("/api/usuarios", json={"usuario": "ADMIN", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).status_code == 409
+    assert cliente.post("/api/usuarios", json={"usuario": "ADMIN", "correo": "ADMIN@empresa.test", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).status_code == 409
 
 
 # --- Encendido -------------------------------------------------------------------------------------
@@ -112,7 +112,7 @@ def test_encendido_sin_sesion_responde_401_salvo_salud_y_login(cliente: TestClie
     assert respuesta.headers[CABECERA_SESION] == "requerida"
     assert respuesta.json()["detail"]["code"] == "sesion_requerida"
     assert cliente.put("/api/acceso/config", json={"habilitado": False}).status_code == 401
-    assert cliente.post("/api/usuarios", json={"usuario": "intruso", "nombre": "X", "rol": "admin", "contrasena": CONTRASENA}).status_code == 401
+    assert cliente.post("/api/usuarios", json={"usuario": "intruso", "correo": "intruso@empresa.test", "nombre": "X", "rol": "admin", "contrasena": CONTRASENA}).status_code == 401
     # Rutas que no existen tampoco revelan nada sin sesión.
     assert cliente.get("/api/no-existe").status_code == 401
     assert cliente.get("/api/health").status_code == 200
@@ -235,7 +235,7 @@ def test_la_sesion_vence_por_inactividad(cliente: TestClient, reloj: Reloj) -> N
 
 def test_solo_un_admin_lo_apaga_y_queda_en_la_bitacora(cliente: TestClient) -> None:
     crear_admin(cliente)
-    assert cliente.post("/api/usuarios", json={"usuario": "ana", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).status_code == 200
+    assert cliente.post("/api/usuarios", json={"usuario": "ana", "correo": "ana@empresa.test", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).status_code == 200
     encender(cliente)
     assert entrar(cliente, "ana").status_code == 200
     assert cliente.put("/api/acceso/config", json={"habilitado": False}).status_code == 403

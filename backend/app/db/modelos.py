@@ -57,12 +57,16 @@ class Base(DeclarativeBase):
 
 class Usuario(Base):
     __tablename__ = tabla("usuarios")
-    __table_args__ = (UniqueConstraint("usuario", name=nombre("uq_usuarios_usuario")),)
+    __table_args__ = (
+        UniqueConstraint("usuario", name=nombre("uq_usuarios_usuario")),
+        # Alembic 0007: se entra con el correo (único; varios NULL sí: usuarios antiguos sin correo o eliminados).
+        Index(nombre("ix_usuarios_correo"), "correo", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True)
     usuario: Mapped[str] = mapped_column(String(80), nullable=False)
     nombre: Mapped[str] = mapped_column(String(150), nullable=False)
-    correo: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    correo: Mapped[str | None] = mapped_column(String(191), nullable=True)  # Alembic 0007: sin espacios, en minúsculas
     hash_contrasena: Mapped[str] = mapped_column(String(255), nullable=False)
     rol: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'operador'"))
     activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true())
@@ -78,6 +82,9 @@ class Usuario(Base):
     totp_activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
     totp_ultimo_paso: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     codigos_respaldo: Mapped[Any] = mapped_column(JSONNexora(), nullable=True)
+    # Alembic 0007 (P-0): el primer administrador (no se elimina, no se da de baja, no cambia de rol) y borrado lógico.
+    superadmin: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false())
+    eliminado_en: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class CuentaCorreo(Base):

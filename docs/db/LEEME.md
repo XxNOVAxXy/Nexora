@@ -9,7 +9,7 @@ El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defec
 | Archivo | Para qué |
 |---|---|
 | `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
-| `actualizaciones/0001_baseline.sql` … `0006_indices_mysql56.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+| `actualizaciones/0001_baseline.sql` … `0007_usuarios_correo.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
 
 > **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
 > 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
@@ -101,7 +101,7 @@ Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los
 ## C. Verificar la versión instalada
 
 ```sql
-SELECT version_num FROM nexora_alembic_version;           -- hoy: 0006_indices_mysql56
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0007_usuarios_correo
 SHOW TABLES LIKE 'nexora\_%';                             -- las 7 tablas + nexora_alembic_version
 ```
 

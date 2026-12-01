@@ -35,7 +35,7 @@ CREATE TABLE usuarios (
     id BIGINT NOT NULL AUTO_INCREMENT, 
     usuario VARCHAR(80) NOT NULL, 
     nombre VARCHAR(150) NOT NULL, 
-    correo VARCHAR(255), 
+    correo VARCHAR(191), 
     hash_contrasena VARCHAR(255) NOT NULL, 
     rol VARCHAR(20) NOT NULL DEFAULT 'operador', 
     activo BOOL NOT NULL DEFAULT true, 

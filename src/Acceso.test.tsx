@@ -34,19 +34,19 @@ describe('ProveedorAcceso', () => {
 
   it('encendido y sin sesión: solo el login; el error es genérico y al entrar aparece Nexora', async () => {
     api.estado.mockResolvedValue(sinSesion)
-    api.entrar.mockRejectedValueOnce(new ErrorApi('Usuario o contraseña incorrectos.', 401, 'credenciales_invalidas', null)).mockResolvedValueOnce(conSesion)
+    api.entrar.mockRejectedValueOnce(new ErrorApi('Correo o contraseña incorrectos.', 401, 'credenciales_invalidas', null)).mockResolvedValueOnce(conSesion)
     render(<ProveedorAcceso><div>Pantalla de Nexora</div></ProveedorAcceso>)
     await screen.findByRole('form', { name: 'Iniciar sesión' })
     expect(screen.queryByText('Pantalla de Nexora')).toBeNull()
-    fireEvent.change(screen.getByLabelText('Usuario'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('Correo'), { target: { value: ' Admin@Empresa.com ' } })
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'equivocada' } })
     fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
-    expect((await screen.findByRole('alert')).textContent).toBe('Usuario o contraseña incorrectos.')
+    expect((await screen.findByRole('alert')).textContent).toBe('Correo o contraseña incorrectos.')
     expect((screen.getByLabelText('Contraseña') as HTMLInputElement).value).toBe('')
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'la-buena-123' } })
     fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
     expect(await screen.findByText('Pantalla de Nexora')).toBeTruthy()
-    expect(api.entrar).toHaveBeenLastCalledWith('admin', 'la-buena-123')
+    expect(api.entrar).toHaveBeenLastCalledWith('admin@empresa.com', 'la-buena-123')
   })
 
   it('si la sesión vence (401 de sesión), vuelve al login', async () => {
@@ -112,7 +112,7 @@ describe('Configuración → Acceso', () => {
     expect(interruptor.getAttribute('aria-checked')).toBe('false')
     fireEvent.click(interruptor)
     expect(api.guardarConfig).not.toHaveBeenCalled()
-    fireEvent.change(screen.getByLabelText('Usuario del administrador'), { target: { value: 'admin' } })
+    fireEvent.change(screen.getByLabelText('Correo del administrador'), { target: { value: 'Admin@Empresa.com' } })
     fireEvent.change(screen.getByLabelText('Nombre del administrador'), { target: { value: 'Administración' } })
     fireEvent.change(screen.getByLabelText('Contraseña del administrador'), { target: { value: 'clave-segura-1' } })
     fireEvent.change(screen.getByLabelText('Repite la contraseña'), { target: { value: 'otra-cosa-123' } })
@@ -121,7 +121,7 @@ describe('Configuración → Acceso', () => {
     fireEvent.change(screen.getByLabelText('Repite la contraseña'), { target: { value: 'clave-segura-1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Crear administrador y encender' }))
     await waitFor(() => expect(api.guardarConfig).toHaveBeenCalledWith({ habilitado: true }))
-    expect(api.crearUsuario).toHaveBeenCalledWith({ usuario: 'admin', nombre: 'Administración', rol: 'admin', contrasena: 'clave-segura-1' })
+    expect(api.crearUsuario).toHaveBeenCalledWith({ correo: 'admin@empresa.com', nombre: 'Administración', rol: 'admin', contrasena: 'clave-segura-1' })
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Habilitar login' }).getAttribute('aria-checked')).toBe('true'))
   })
 

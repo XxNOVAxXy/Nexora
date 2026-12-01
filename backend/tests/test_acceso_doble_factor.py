@@ -34,14 +34,14 @@ def reloj(_acceso_temporal: ServicioAcceso) -> Reloj:
     _acceso_temporal.cifrador = lambda: Cifrador(llave)
     sistema = TestClient(main.app)
     for usuario, rol in (("admin", "admin"), ("ana", "operador")):
-        assert sistema.post("/api/usuarios", json={"usuario": usuario, "nombre": usuario.title(), "rol": rol, "contrasena": CONTRASENA}).status_code == 200
+        assert sistema.post("/api/usuarios", json={"usuario": usuario, "correo": f"{usuario}@empresa.test", "nombre": usuario.title(), "rol": rol, "contrasena": CONTRASENA}).status_code == 200
     assert sistema.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
     return reloj
 
 
 def login(usuario: str = "ana", contrasena: str = CONTRASENA) -> tuple[TestClient, dict]:
     cliente = TestClient(main.app)
-    respuesta = cliente.post("/api/acceso/login", json={"usuario": usuario, "contrasena": contrasena})
+    respuesta = cliente.post("/api/acceso/login", json={"correo": f"{usuario}@empresa.test", "contrasena": contrasena})
     assert respuesta.status_code == 200, respuesta.text
     return cliente, respuesta.json()
 
@@ -56,7 +56,7 @@ def activar(cliente: TestClient, reloj: Reloj) -> tuple[str, list[str]]:
 def test_activar_con_qr_y_el_secreto_se_guarda_cifrado(reloj: Reloj) -> None:
     ana, _ = login()
     datos = ana.post("/api/perfil/doble-factor/iniciar").json()
-    assert datos["qr"].startswith("data:image/svg+xml") and datos["uri"].startswith("otpauth://totp/Nexora:ana?")
+    assert datos["qr"].startswith("data:image/svg+xml") and datos["uri"].startswith("otpauth://totp/Nexora:ana%40empresa.test?")  # la app autenticadora muestra el correo
     guardado = (main.servicio_acceso.usuarios.ruta).read_text(encoding="utf-8")
     assert datos["secreto"] not in guardado  # cifrado con NEXORA_LLAVE_CIFRADO
     assert ana.post("/api/perfil/doble-factor/activar", json={"codigo": "000000"}).status_code == 422
@@ -121,7 +121,7 @@ def test_cinco_codigos_malos_bloquean(reloj: Reloj) -> None:
     for _ in range(MAX_INTENTOS - 1):
         assert pendiente.post("/api/acceso/login/codigo", json={"codigo": "000000"}).status_code == 401
     assert pendiente.post("/api/acceso/login/codigo", json={"codigo": "000000"}).status_code == 429
-    assert TestClient(main.app).post("/api/acceso/login", json={"usuario": "ana", "contrasena": CONTRASENA}).status_code == 429
+    assert TestClient(main.app).post("/api/acceso/login", json={"correo": "ana@empresa.test", "contrasena": CONTRASENA}).status_code == 429
     assert ana.get("/api/perfil").status_code == 401  # el bloqueo cierra todas sus sesiones
 
 

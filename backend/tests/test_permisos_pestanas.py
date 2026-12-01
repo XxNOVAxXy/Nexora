@@ -78,15 +78,15 @@ def test_normalizar_rechaza_desconocidas_y_solo_admin() -> None:
 
 def _entrar(usuario: str) -> TestClient:
     cliente = TestClient(main.app)
-    assert cliente.post("/api/acceso/login", json={"usuario": usuario, "contrasena": CONTRASENA}).status_code == 200
+    assert cliente.post("/api/acceso/login", json={"correo": f"{usuario}@empresa.test", "contrasena": CONTRASENA}).status_code == 200
     return cliente
 
 
 @pytest.fixture
 def ids() -> dict[str, str]:
     sistema = TestClient(main.app)
-    admin = sistema.post("/api/usuarios", json={"usuario": "admin", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
-    ana = sistema.post("/api/usuarios", json={"usuario": "ana", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).json()["usuario"]
+    admin = sistema.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
+    ana = sistema.post("/api/usuarios", json={"usuario": "ana", "correo": "ana@empresa.test", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).json()["usuario"]
     assert sistema.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
     return {"admin": admin["id"], "ana": ana["id"]}
 
@@ -104,7 +104,7 @@ def test_un_operador_nuevo_recibe_las_predeterminadas_y_el_estado_las_dice(admin
     assert usuarios["ana"]["pestanas"] == list(catalogo.PREDETERMINADAS)
     assert usuarios["admin"]["pestanas"] == list(catalogo.IDS)
     # Con pestañas indicadas al crearlo.
-    luis = admin.post("/api/usuarios", json={"usuario": "luis", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "imap"]})
+    luis = admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "imap"]})
     assert luis.status_code == 200 and luis.json()["usuario"]["pestanas"] == ["envios", "imap"]
 
 
@@ -140,16 +140,16 @@ def test_usuarios_y_acceso_no_se_asignan_a_operadores(admin: TestClient, ids: di
     for pestanas in (["usuarios"], ["config.acceso"], ["correos", "no-existe"]):
         respuesta = admin.put(f"/api/usuarios/{ids['ana']}", json={"pestanas": pestanas})
         assert respuesta.status_code == 422 and respuesta.json()["detail"]["code"] == "pestana_invalida", pestanas
-    assert admin.post("/api/usuarios", json={"usuario": "luis", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA,
+    assert admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA,
                                              "pestanas": ["usuarios"]}).status_code == 422
 
 
 def test_al_admin_no_se_le_asignan_pestanas_ni_se_quita_usuarios(admin: TestClient, ids: dict[str, str]) -> None:
     respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json={"pestanas": ["correos"]})
     assert respuesta.status_code == 422 and respuesta.json()["detail"]["code"] == "pestana_invalida"
-    otro = admin.post("/api/usuarios", json={"usuario": "otro", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
+    otro = admin.post("/api/usuarios", json={"usuario": "otro", "correo": "otro@empresa.test", "nombre": "Otro", "rol": "admin", "contrasena": CONTRASENA}).json()["usuario"]
     respuesta = admin.put(f"/api/usuarios/{ids['admin']}", json={"rol": "operador"})
-    assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "propio_admin"
+    assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "superadmin_protegido"  # el primer admin es el SuperAdmin
     assert admin.get("/api/usuarios").status_code == 200
     assert otro["pestanas"] == list(catalogo.IDS)
 

@@ -19,6 +19,8 @@ export type UsuarioAcceso = {
   bloqueado_hasta?: string | null
   /** Pestañas que ve (todas para un administrador). */
   pestanas?: string[]
+  /** El primer administrador: no se elimina, no se da de baja ni cambia de rol, y solo él administra a los administradores. */
+  superadmin?: boolean
 }
 export type EstadoAcceso = {
   habilitado: boolean
@@ -40,8 +42,10 @@ export type ConfigAcceso = {
   actualizado: string | null
   actualizado_por: string | null
 }
-export type UsuarioNuevo = { usuario: string; nombre: string; correo?: string | null; rol: Rol; contrasena: string; pestanas?: string[] }
-export type EdicionUsuario = Partial<{ nombre: string; correo: string | null; rol: Rol; activo: boolean; pestanas: string[] }>
+/** Alta (modal «Agregar usuario»). El nombre de usuario de la bitácora lo arma el backend a partir del correo. */
+export type UsuarioNuevo = { correo: string; nombre: string; rol: Rol; contrasena: string; activo?: boolean; pestanas?: string[] }
+/** Lo que no venga se queda igual; ``contrasena`` vacía tampoco la cambia. */
+export type EdicionUsuario = Partial<{ nombre: string; correo: string; rol: Rol; activo: boolean; contrasena: string; pestanas: string[] }>
 export type CuentaCorreo = { correo: string; proveedor: 'gmail' | 'imap'; usuario_id: string | null }
 /** Paso 1 del doble factor: el QR (imagen SVG) y el secreto para escribirlo a mano en la app autenticadora. */
 export type InicioDobleFactor = { secreto: string; uri: string; qr: string }
@@ -49,8 +53,20 @@ export type InicioDobleFactor = { secreto: string; uri: string; qr: string }
 /** Lo que el usuario sin sesión ve si no hay backend o el login está apagado: el usuario "sistema" con todos los permisos. */
 export const ESTADO_SIN_LOGIN: EstadoAcceso = {
   habilitado: false, autenticado: true, estado_sesion: 'activa', exigir_doble_factor: false, pestanas: IDS_PESTANAS,
-  usuario: { id: null, usuario: 'sistema', nombre: 'Sistema', correo: null, rol: 'admin', sistema: true, doble_factor: false },
+  usuario: { id: null, usuario: 'sistema', nombre: 'Sistema', correo: null, rol: 'admin', sistema: true, doble_factor: false, superadmin: true },
 }
+
+/** Mismo criterio que el backend: sin espacios, en minúsculas, con @ y dominio con punto; 191 caracteres como máximo. */
+export const MAX_CORREO = 191
+export const normalizarCorreo = (texto: string) => texto.trim().toLowerCase()
+export const correoValido = (texto: string) => {
+  const correo = normalizarCorreo(texto)
+  return correo.length <= MAX_CORREO && /^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$/.test(correo)
+}
+
+/** «Administrador (SuperAdmin)», «Administrador» u «Operador». */
+export const etiquetaRol = (usuario: Pick<UsuarioAcceso, 'rol' | 'superadmin'>) =>
+  usuario.rol === 'admin' ? (usuario.superadmin ? 'Administrador (SuperAdmin)' : 'Administrador') : 'Operador'
 
 const json = (valor: unknown) => JSON.stringify(valor)
 
@@ -59,7 +75,8 @@ export const accesoApi = {
   estado: () => request<EstadoAcceso>('/acceso/estado', automatica()),
   /** "Seguir conectado" y la actividad local (teclado, clics, scroll): renueva la sesión. */
   seguir: () => request<{ vence_en: number | null }>('/acceso/seguir', { method: 'POST' }),
-  entrar: (usuario: string, contrasena: string) => request<EstadoAcceso>('/acceso/login', { method: 'POST', body: json({ usuario, contrasena }) }),
+  /** Se entra con el correo (un usuario de antes de P-0 que aún no tiene correo escribe aquí su nombre de usuario). */
+  entrar: (correo: string, contrasena: string) => request<EstadoAcceso>('/acceso/login', { method: 'POST', body: json({ correo, contrasena }) }),
   salir: () => request<{ ok: boolean }>('/acceso/logout', { method: 'POST' }),
   config: () => request<ConfigAcceso>('/acceso/config'),
   guardarConfig: (cambios: Partial<Pick<ConfigAcceso, 'habilitado' | 'minutos_inactividad' | 'horas_maximas' | 'exigir_doble_factor'>>) =>
@@ -67,11 +84,13 @@ export const accesoApi = {
   crearUsuario: (usuario: UsuarioNuevo) => request<{ usuario: UsuarioAcceso }>('/usuarios', { method: 'POST', body: json(usuario) }),
   usuarios: () => request<{ usuarios: UsuarioAcceso[] }>('/usuarios'),
   editarUsuario: (id: string, cambios: EdicionUsuario) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}`, { method: 'PUT', body: json(cambios) }),
+  /** Borrado lógico: desaparece del tablero y no puede entrar; la bitácora conserva lo que hizo. */
+  eliminarUsuario: (id: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   restablecerContrasena: (id: string, contrasena: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}/contrasena`, { method: 'POST', body: json({ contrasena }) }),
   cuentas: () => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas'),
   asignarCuenta: (correo: string, usuarioId: string | null) => request<{ cuentas: CuentaCorreo[] }>('/usuarios/cuentas', { method: 'PUT', body: json({ correo, usuario_id: usuarioId }) }),
   perfil: () => request<{ usuario: UsuarioAcceso }>('/perfil'),
-  editarPerfil: (nombre: string, correo: string | null) => request<{ usuario: UsuarioAcceso }>('/perfil', { method: 'PUT', body: json({ nombre, correo }) }),
+  editarPerfil: (nombre: string, correo: string) => request<{ usuario: UsuarioAcceso }>('/perfil', { method: 'PUT', body: json({ nombre, correo }) }),
   cambiarContrasena: (actual: string, nueva: string) => request<{ usuario: UsuarioAcceso }>('/perfil/contrasena', { method: 'POST', body: json({ actual, nueva }) }),
   // Doble factor (TOTP)
   verificarCodigo: (codigo: string) => request<EstadoAcceso>('/acceso/login/codigo', { method: 'POST', body: json({ codigo }) }),

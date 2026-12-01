@@ -36,7 +36,7 @@ from ..db import CuentaCorreo, Documento, Envio, Evento, Sesion, Usuario, Usuari
 from ..seguridad import Cifrador, hash_contrasena
 from .documentos import estado_y_motivo
 from .eventos import CUENTA_ACCESO, ETAPAS, MAX_LISTADO, MAX_MENSAJE
-from .usuarios import CAMPOS_SESION, UsuarioDuplicado, usuario_vacio
+from .usuarios import CAMPOS_SESION, UsuarioDuplicado, clave_correo, usuario_vacio
 
 logger = logging.getLogger("nexora.repos.db")
 
@@ -381,9 +381,9 @@ def _id_usuario_actual(sesion: Session) -> int:
 
 # --- Usuarios y sesiones del login ---------------------------------------------------------------
 
-_FECHAS_USUARIO = ("ultimo_acceso", "creado", "actualizado", "bloqueado_hasta")
+_FECHAS_USUARIO = ("ultimo_acceso", "creado", "actualizado", "bloqueado_hasta", "eliminado_en")
 _COLUMNAS_USUARIO = {"usuario", "nombre", "correo", "rol", "activo", "hash_contrasena", "intentos_fallidos", "totp_secreto", "totp_activo", "totp_ultimo_paso",
-                     "codigos_respaldo", *_FECHAS_USUARIO}
+                     "codigos_respaldo", "superadmin", *_FECHAS_USUARIO}
 
 
 def _usuario_desde_fila(fila: Usuario) -> dict[str, Any]:
@@ -391,11 +391,14 @@ def _usuario_desde_fila(fila: Usuario) -> dict[str, Any]:
             "hash_contrasena": fila.hash_contrasena, "ultimo_acceso": a_iso(fila.ultimo_acceso), "creado": a_iso(fila.creado), "actualizado": a_iso(fila.actualizado),
             "intentos_fallidos": int(fila.intentos_fallidos or 0), "bloqueado_hasta": a_iso(fila.bloqueado_hasta), "totp_secreto": fila.totp_secreto,
             "totp_activo": bool(fila.totp_activo), "totp_ultimo_paso": fila.totp_ultimo_paso,
-            "codigos_respaldo": list(fila.codigos_respaldo) if isinstance(fila.codigos_respaldo, list) else None}
+            "codigos_respaldo": list(fila.codigos_respaldo) if isinstance(fila.codigos_respaldo, list) else None,
+            "superadmin": bool(fila.superadmin), "eliminado_en": a_iso(fila.eliminado_en)}
 
 
 def _columnas_usuario(datos: dict[str, Any]) -> dict[str, Any]:
     columnas = {clave: valor for clave, valor in datos.items() if clave in _COLUMNAS_USUARIO}
+    if "correo" in columnas:
+        columnas["correo"] = clave_correo(columnas["correo"]) or None
     for clave in _FECHAS_USUARIO:
         if clave in columnas:
             columnas[clave] = a_utc(columnas[clave])
@@ -432,18 +435,43 @@ class UsuariosDb:
             fila = sesion.scalars(select(Usuario).where(func.lower(Usuario.usuario) == buscado)).first()
             return _usuario_desde_fila(fila) if fila else None
 
+    def por_correo(self, correo: str) -> dict[str, Any] | None:
+        buscado = clave_correo(correo)
+        if not buscado:
+            return None
+        with self.sesiones.begin() as sesion:
+            fila = sesion.scalars(select(Usuario).where(Usuario.correo == buscado, Usuario.eliminado_en.is_(None), Usuario.usuario != USUARIO_SISTEMA)).first()
+            return _usuario_desde_fila(fila) if fila else None
+
+    @staticmethod
+    def _correo_ocupado(sesion: Session, correo: Any, excepto: int | None = None) -> bool:
+        buscado = clave_correo(correo)
+        if not buscado:
+            return False
+        consulta = select(Usuario.id).where(Usuario.correo == buscado)
+        if excepto is not None:
+            consulta = consulta.where(Usuario.id != excepto)
+        return sesion.scalars(consulta).first() is not None
+
+    @staticmethod
+    def _duplicado(error: IntegrityError) -> UsuarioDuplicado:
+        # Dos altas al mismo tiempo: el índice único decide. Por el nombre del índice se sabe cuál fue.
+        return UsuarioDuplicado("correo" if "correo" in str(error.orig).lower() else "usuario")
+
     def crear(self, datos: dict[str, Any]) -> dict[str, Any]:
         ahora = ahora_utc()
         try:
             with self.sesiones.begin() as sesion:
                 if sesion.scalars(select(Usuario.id).where(func.lower(Usuario.usuario) == str(datos["usuario"]).lower())).first() is not None:
-                    raise UsuarioDuplicado("Ya existe un usuario con ese nombre.")
+                    raise UsuarioDuplicado("usuario")
+                if self._correo_ocupado(sesion, datos.get("correo")):
+                    raise UsuarioDuplicado("correo")
                 fila = Usuario(**{"creado": ahora, "actualizado": ahora, **_columnas_usuario({**usuario_vacio(), **datos})})
                 sesion.add(fila)
                 sesion.flush()
                 return _usuario_desde_fila(fila)
         except IntegrityError as error:
-            raise UsuarioDuplicado("Ya existe un usuario con ese nombre.") from error
+            raise self._duplicado(error) from error
 
     def actualizar(self, usuario_id: str, cambios: dict[str, Any]) -> dict[str, Any] | None:
         try:
@@ -451,13 +479,15 @@ class UsuariosDb:
                 fila = self._fila(sesion, usuario_id)
                 if fila is None:
                     return None
+                if "correo" in cambios and self._correo_ocupado(sesion, cambios["correo"], excepto=fila.id):
+                    raise UsuarioDuplicado("correo")
                 for columna, valor in _columnas_usuario(cambios).items():
                     setattr(fila, columna, valor)
                 fila.actualizado = a_utc(cambios.get("actualizado")) or ahora_utc()
                 sesion.flush()
                 return _usuario_desde_fila(fila)
         except IntegrityError as error:
-            raise UsuarioDuplicado("Ya existe un usuario con ese nombre.") from error
+            raise self._duplicado(error) from error
 
 
 class PropietariosDb:

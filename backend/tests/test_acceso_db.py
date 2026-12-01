@@ -45,11 +45,11 @@ class AccesoEnBase(unittest.TestCase):
         self.temporal.cleanup()
 
     def crear(self, usuario: str = "admin", rol: str = "admin") -> dict:
-        return self.servicio.crear_usuario(UsuarioNuevoRequest(usuario=usuario, nombre=usuario.title(), rol=rol, contrasena=CONTRASENA), contexto_usuario.SISTEMA)
+        return self.servicio.crear_usuario(UsuarioNuevoRequest(usuario=usuario, correo=f"{usuario}@empresa.test", nombre=usuario.title(), rol=rol, contrasena=CONTRASENA), contexto_usuario.SISTEMA)
 
     def test_crear_y_entrar_guarda_hash_argon2_y_sesion_con_sha256(self) -> None:
         usuario = self.crear()
-        token, entrado, estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ADMIN", contrasena=CONTRASENA), ip="127.0.0.1", agente="pytest")
+        token, entrado, estado = self.servicio.iniciar_sesion(LoginRequest(correo="ADMIN@empresa.test", contrasena=CONTRASENA), ip="127.0.0.1", agente="pytest")
         self.assertEqual((entrado["id"], estado), (usuario["id"], "activa"))
         with self.sesiones_db.begin() as sesion:
             fila = sesion.scalars(sa.select(Usuario).where(Usuario.usuario == "admin")).one()
@@ -84,7 +84,7 @@ class AccesoEnBase(unittest.TestCase):
         finally:
             contexto_usuario.restaurar(token)
         self.eventos.registrar("cuenta@example.com", etapa="lectura", codigo="ok", mensaje="automático")
-        self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena=CONTRASENA))
+        self.servicio.iniciar_sesion(LoginRequest(correo="admin@empresa.test", contrasena=CONTRASENA))
         with self.sesiones_db.begin() as sesion:
             filas = {fila.mensaje: (fila.cuenta_id, fila.usuario_id, fila.etapa) for fila in sesion.scalars(sa.select(Evento))}
             id_sistema = sesion.scalars(sa.select(Usuario.id).where(Usuario.usuario == USUARIO_SISTEMA)).one()
@@ -100,9 +100,9 @@ class AccesoEnBase(unittest.TestCase):
         self.crear()
         for _ in range(4):
             with self.assertRaises(CredencialesInvalidas):
-                self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena="mal-mal-mal"))
+                self.servicio.iniciar_sesion(LoginRequest(correo="admin@empresa.test", contrasena="mal-mal-mal"))
         with self.assertRaises(Exception) as contexto:
-            self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena="mal-mal-mal"))
+            self.servicio.iniciar_sesion(LoginRequest(correo="admin@empresa.test", contrasena="mal-mal-mal"))
         self.assertEqual(getattr(contexto.exception, "codigo", None), "bloqueado")
         with self.sesiones_db.begin() as sesion:
             fila = sesion.scalars(sa.select(Usuario).where(Usuario.usuario == "admin")).one()
@@ -111,7 +111,7 @@ class AccesoEnBase(unittest.TestCase):
 
     def test_borrar_inactivas(self) -> None:
         self.crear()
-        token, _usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(usuario="admin", contrasena=CONTRASENA))
+        token, _usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(correo="admin@empresa.test", contrasena=CONTRASENA))
         self.assertEqual(self.servicio.sesiones.borrar_inactivas("2000-01-01T00:00:00+00:00"), 0)
         self.assertEqual(self.servicio.sesiones.borrar_inactivas("2999-01-01T00:00:00+00:00"), 1)
         self.assertIsNone(self.servicio.validar(token))
@@ -138,7 +138,7 @@ class AccesoEnBase(unittest.TestCase):
         llave = Fernet.generate_key().decode()
         self.servicio.cifrador = lambda: Cifrador(llave)
         self.crear("ana", "operador")
-        token, usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        token, usuario, _estado = self.servicio.iniciar_sesion(LoginRequest(correo="ana@empresa.test", contrasena=CONTRASENA))
         actor = {**usuario, "sistema": False, "sesion_estado": "activa", "token_hash": hash_token(token)}
         datos = self.servicio.iniciar_doble_factor(actor)
         _publico, codigos = self.servicio.activar_doble_factor(actor, pyotp.TOTP(datos["secreto"]).now())
@@ -149,7 +149,7 @@ class AccesoEnBase(unittest.TestCase):
             self.assertEqual(Cifrador(llave).descifrar(fila.totp_secreto), datos["secreto"])
             self.assertEqual(len(fila.codigos_respaldo), len(codigos))
             self.assertIsNotNone(fila.totp_ultimo_paso)
-        _token, _usuario, estado = self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        _token, _usuario, estado = self.servicio.iniciar_sesion(LoginRequest(correo="ana@empresa.test", contrasena=CONTRASENA))
         self.assertEqual(estado, "falta_codigo")
 
 
@@ -163,14 +163,14 @@ class AccesoEnBase(unittest.TestCase):
         script = importlib.util.module_from_spec(especificacion)
         especificacion.loader.exec_module(script)
         usuario = self.crear("ana", "operador")
-        self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+        self.servicio.iniciar_sesion(LoginRequest(correo="ana@empresa.test", contrasena=CONTRASENA))
         repos = SimpleNamespace(usuarios=self.servicio.usuarios, sesiones=self.servicio.sesiones, eventos=self.eventos)
         respuestas = iter(["otra-clave-789", "otra-clave-789"])
         self.assertEqual(script.main(["restablecer", "ana"], leer_contrasena=lambda _p: next(respuestas), repositorios=repos, config=self.servicio.config), 0)
         with self.motor.connect() as conexion:
             self.assertEqual(conexion.execute(sa.text("SELECT COUNT(*) FROM nexora_sesiones WHERE usuario_id = :id"), {"id": usuario["id"]}).scalar(), 0)
             self.assertEqual(conexion.execute(sa.text("SELECT codigo FROM nexora_eventos ORDER BY id DESC LIMIT 1")).scalar(), "contrasena_restablecida")
-        self.servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena="otra-clave-789"))
+        self.servicio.iniciar_sesion(LoginRequest(correo="ana@empresa.test", contrasena="otra-clave-789"))
 
 
 class Migracion0003(unittest.TestCase):
@@ -191,7 +191,8 @@ class Migracion0003(unittest.TestCase):
             command.upgrade(configuracion_alembic(conexion), "head")
         with self.motor.connect() as conexion:
             columnas = [c["name"] for c in sa.inspect(conexion).get_columns("nexora_usuarios")]
-            self.assertEqual(columnas[-6:], ["intentos_fallidos", "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo"])
+            self.assertEqual(columnas[-8:], ["intentos_fallidos", "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo",
+                                             "superadmin", "eliminado_en"])  # las dos últimas: 0007
             self.assertIn("nexora_sesiones", sa.inspect(conexion).get_table_names())
             fila = conexion.execute(sa.text("SELECT usuario, activo, intentos_fallidos, totp_activo FROM nexora_usuarios WHERE id = 1")).one()
             self.assertEqual(tuple(fila), ("sistema", 0, 0, 0))

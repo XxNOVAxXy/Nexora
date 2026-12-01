@@ -2,9 +2,10 @@
 
 Usuario (mismo formato en las dos implementaciones; fechas ISO UTC)::
 
-    id, usuario (minúsculas), nombre, correo, rol (admin | operador), activo, hash_contrasena (argon2),
-    ultimo_acceso, creado, actualizado, intentos_fallidos, bloqueado_hasta,
-    totp_secreto (cifrado), totp_activo, totp_ultimo_paso, codigos_respaldo (sha256 de cada código)
+    id, usuario (minúsculas), nombre, correo (con él se inicia sesión: único, sin espacios, en minúsculas),
+    rol (admin | operador), activo, hash_contrasena (argon2), ultimo_acceso, creado, actualizado, intentos_fallidos,
+    bloqueado_hasta, totp_secreto (cifrado), totp_activo, totp_ultimo_paso, codigos_respaldo (sha256 de cada código),
+    superadmin (el primer administrador), eliminado_en (borrado lógico: el renglón se queda para la bitácora)
 
 Sesión::
 
@@ -27,18 +28,31 @@ from ..extracciones import escribir_atomico
 logger = logging.getLogger("nexora.repos.usuarios")
 
 CAMPOS_USUARIO = ("id", "usuario", "nombre", "correo", "rol", "activo", "hash_contrasena", "ultimo_acceso", "creado", "actualizado", "intentos_fallidos",
-                  "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo")
+                  "bloqueado_hasta", "totp_secreto", "totp_activo", "totp_ultimo_paso", "codigos_respaldo", "superadmin", "eliminado_en")
 CAMPOS_SESION = ("token_hash", "usuario_id", "estado", "creada", "ultima_actividad", "ip", "agente")
 
 
 class UsuarioDuplicado(ValueError):
-    """Ya existe un usuario con ese nombre de usuario."""
+    """Ya existe un usuario con ese correo (``campo="correo"``) o con ese nombre de usuario (``campo="usuario"``)."""
+
+    def __init__(self, campo: str = "usuario") -> None:
+        self.campo = campo
+        super().__init__("Ya existe un usuario con ese correo." if campo == "correo" else "Ya existe un usuario con ese nombre.")
+
+
+def clave_correo(correo: Any) -> str:
+    """El correo como se compara: sin espacios y en minúsculas ("" si no hay)."""
+    return str(correo or "").strip().lower()
 
 
 class RepoUsuarios(Protocol):
+    """``listar``, ``obtener`` y ``por_usuario`` incluyen a los eliminados (el servicio decide qué hacer con ellos);
+    ``por_correo`` no (su correo ya quedó libre)."""
+
     def listar(self) -> list[dict[str, Any]]: ...
     def obtener(self, usuario_id: str) -> dict[str, Any] | None: ...
     def por_usuario(self, usuario: str) -> dict[str, Any] | None: ...
+    def por_correo(self, correo: str) -> dict[str, Any] | None: ...
     def crear(self, datos: dict[str, Any]) -> dict[str, Any]: ...
     def actualizar(self, usuario_id: str, cambios: dict[str, Any]) -> dict[str, Any] | None: ...
 
@@ -54,7 +68,7 @@ class RepoSesiones(Protocol):
 
 def usuario_vacio() -> dict[str, Any]:
     return {"correo": None, "rol": "operador", "activo": True, "ultimo_acceso": None, "intentos_fallidos": 0, "bloqueado_hasta": None, "totp_secreto": None,
-            "totp_activo": False, "totp_ultimo_paso": None, "codigos_respaldo": None}
+            "totp_activo": False, "totp_ultimo_paso": None, "codigos_respaldo": None, "superadmin": False, "eliminado_en": None}
 
 
 class _ArchivoJson:
@@ -93,11 +107,24 @@ class UsuariosJson(_ArchivoJson):
         buscado = usuario.strip().lower()
         return next((item for item in self.listar() if str(item.get("usuario") or "").lower() == buscado), None)
 
+    def por_correo(self, correo: str) -> dict[str, Any] | None:
+        buscado = clave_correo(correo)
+        if not buscado:
+            return None
+        return next((item for item in self.listar() if clave_correo(item.get("correo")) == buscado and not item.get("eliminado_en")), None)
+
+    @staticmethod
+    def _correo_ocupado(usuarios: list[dict[str, Any]], correo: Any, excepto: dict[str, Any] | None = None) -> bool:
+        buscado = clave_correo(correo)
+        return bool(buscado) and any(clave_correo(item.get("correo")) == buscado and item is not excepto for item in usuarios)
+
     def crear(self, datos: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             usuarios = self._leer()
             if any(str(item.get("usuario") or "").lower() == str(datos["usuario"]).lower() for item in usuarios):
-                raise UsuarioDuplicado("Ya existe un usuario con ese nombre.")
+                raise UsuarioDuplicado("usuario")
+            if self._correo_ocupado(usuarios, datos.get("correo")):
+                raise UsuarioDuplicado("correo")
             nuevo = {**usuario_vacio(), **{k: v for k, v in datos.items() if k in CAMPOS_USUARIO}}
             nuevo["id"] = str(max([int(item.get("id") or 0) for item in usuarios if str(item.get("id") or "").isdigit()] + [0]) + 1)
             usuarios.append(nuevo)
@@ -111,7 +138,9 @@ class UsuariosJson(_ArchivoJson):
             if encontrado is None:
                 return None
             if "usuario" in cambios and any(str(item.get("usuario") or "").lower() == str(cambios["usuario"]).lower() and item is not encontrado for item in usuarios):
-                raise UsuarioDuplicado("Ya existe un usuario con ese nombre.")
+                raise UsuarioDuplicado("usuario")
+            if "correo" in cambios and self._correo_ocupado(usuarios, cambios["correo"], excepto=encontrado):
+                raise UsuarioDuplicado("correo")
             encontrado.update({k: v for k, v in cambios.items() if k in CAMPOS_USUARIO and k != "id"})
             self._escribir(usuarios)
             return dict(encontrado)

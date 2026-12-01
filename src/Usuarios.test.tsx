@@ -10,6 +10,7 @@ const { api } = vi.hoisted(() => ({
   api: {
     estado: vi.fn(), entrar: vi.fn(), salir: vi.fn(), config: vi.fn(), guardarConfig: vi.fn(), crearUsuario: vi.fn(), usuarios: vi.fn(), editarUsuario: vi.fn(),
     restablecerContrasena: vi.fn(), cuentas: vi.fn(), asignarCuenta: vi.fn(), perfil: vi.fn(), editarPerfil: vi.fn(), cambiarContrasena: vi.fn(),
+    eliminarUsuario: vi.fn(), quitarDobleFactorDe: vi.fn(),
   },
 }))
 vi.mock('./services/accesoApi', async (importOriginal) => {
@@ -31,9 +32,9 @@ const { default: App } = await import('./App')
 
 const usuario = (cambios: Partial<UsuarioAcceso>): UsuarioAcceso => ({ id: '1', usuario: 'admin', nombre: 'Admin', correo: null, rol: 'admin', sistema: false, doble_factor: false, activo: true,
   ultimo_acceso: null, creado: null, bloqueado_hasta: null, ...cambios })
-const estadoDe = (rol: 'admin' | 'operador', pestanas: string[] = rol === 'admin' ? IDS_PESTANAS : PESTANAS_PREDETERMINADAS): EstadoAcceso => ({ habilitado: true, autenticado: true,
+const estadoDe = (rol: 'admin' | 'operador', pestanas: string[] = rol === 'admin' ? IDS_PESTANAS : PESTANAS_PREDETERMINADAS, superadmin = rol === 'admin'): EstadoAcceso => ({ habilitado: true, autenticado: true,
   estado_sesion: 'activa', exigir_doble_factor: false, pestanas,
-  usuario: usuario({ id: rol === 'admin' ? '1' : '2', usuario: rol === 'admin' ? 'admin' : 'ana', nombre: rol === 'admin' ? 'Admin' : 'Ana', rol }) })
+  usuario: usuario({ id: rol === 'admin' ? '1' : '2', usuario: rol === 'admin' ? 'admin' : 'ana', nombre: rol === 'admin' ? 'Admin' : 'Ana', rol, superadmin }) })
 
 function Ruta() {
   return <div data-testid="ruta">{useLocation().pathname}</div>
@@ -76,49 +77,152 @@ describe('Menú y pantallas según el rol', () => {
   })
 })
 
-describe('Usuarios', () => {
+describe('Usuarios (P-0)', () => {
   const cuentas: CuentaCorreo[] = [{ correo: 'cuenta@example.com', proveedor: 'gmail', usuario_id: null }]
-  const lista = [usuario({}), usuario({ id: '2', usuario: 'ana', nombre: 'Ana', rol: 'operador' })]
+  const dueno = usuario({ correo: 'dueno@empresa.com', nombre: 'Dueño', superadmin: true })
+  const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', correo: 'ana@empresa.com', rol: 'operador', pestanas: ['correos', 'extraccion'] })
+  const jefa = usuario({ id: '3', usuario: 'jefa', nombre: 'Jefa', correo: 'jefa@empresa.com', rol: 'admin' })
+  const pedro = usuario({ id: '4', usuario: 'pedro', nombre: 'Pedro', correo: null, rol: 'operador', activo: false })
+  const pintar = (estado = estadoDe('admin')) => render(<MemoryRouter><ProveedorAccesoFijo estado={estado}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
+  const fila = (nombre: string) => screen.findByRole('row', { name: `Usuario ${nombre}` })
+  const dialogo = () => screen.getByRole('dialog', { name: /usuario/ })
 
-  it('crea, cambia rol, desactiva, restablece la contraseña y asigna cuentas', async () => {
-    api.usuarios.mockResolvedValue({ usuarios: lista })
+  beforeEach(() => {
+    api.usuarios.mockResolvedValue({ usuarios: [dueno, ana, jefa, pedro] })
     api.cuentas.mockResolvedValue({ cuentas })
-    api.crearUsuario.mockResolvedValue({ usuario: usuario({ id: '3', usuario: 'luis' }) })
-    api.editarUsuario.mockResolvedValue({ usuario: lista[1] })
-    api.restablecerContrasena.mockResolvedValue({ usuario: lista[1] })
-    api.asignarCuenta.mockResolvedValue({ cuentas })
-    render(<MemoryRouter><ProveedorAccesoFijo estado={estadoDe('admin')}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
-    const ana = await screen.findByRole('listitem', { name: 'Usuario ana' })
-
-    fireEvent.change(screen.getByLabelText('Usuario nuevo'), { target: { value: 'luis' } })
-    fireEvent.change(screen.getByLabelText('Nombre nuevo'), { target: { value: 'Luis' } })
-    fireEvent.change(screen.getByLabelText('Contraseña nueva'), { target: { value: 'clave-segura-1' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Crear usuario' }))
-    await waitFor(() => expect(api.crearUsuario).toHaveBeenCalledWith({ usuario: 'luis', nombre: 'Luis', correo: null, rol: 'operador', contrasena: 'clave-segura-1' }))
-    expect((await screen.findByRole('status')).textContent).toContain('luis')
-    expect((screen.getByLabelText('Contraseña nueva') as HTMLInputElement).value).toBe('')
-
-    fireEvent.change(within(ana).getByLabelText('Rol de ana'), { target: { value: 'admin' } })
-    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { rol: 'admin' }))
-    fireEvent.click(within(ana).getByRole('button', { name: 'Desactivar' }))
-    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { activo: false }))
-
-    fireEvent.click(within(ana).getByRole('button', { name: /Restablecer contraseña/ }))
-    fireEvent.change(within(ana).getByLabelText('Contraseña nueva de ana'), { target: { value: 'otra-clave-22' } })
-    fireEvent.click(within(ana).getByRole('button', { name: 'Guardar contraseña' }))
-    await waitFor(() => expect(api.restablecerContrasena).toHaveBeenCalledWith('2', 'otra-clave-22'))
-
-    fireEvent.change(screen.getByLabelText('Usuario de cuenta@example.com'), { target: { value: '2' } })
-    await waitFor(() => expect(api.asignarCuenta).toHaveBeenCalledWith('cuenta@example.com', '2'))
   })
 
-  it('muestra el error del backend (último administrador)', async () => {
-    api.usuarios.mockResolvedValue({ usuarios: [usuario({})] })
-    api.cuentas.mockResolvedValue({ cuentas: [] })
-    api.editarUsuario.mockRejectedValue(new ErrorApi('No se puede quitar al último administrador activo: crea o activa otro primero.', 409, 'ultimo_admin', null))
-    render(<MemoryRouter><ProveedorAccesoFijo estado={estadoDe('admin')}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
-    fireEvent.click(await screen.findByRole('button', { name: 'Desactivar' }))
-    expect((await screen.findByRole('alert')).textContent).toContain('último administrador')
+  it('tablero: Correo, Nombre, Rol, Estatus y Acciones; SuperAdmin, falta de correo y búsqueda', async () => {
+    pintar()
+    const tabla = await screen.findByRole('table')
+    expect(within(tabla).getAllByRole('columnheader').map((c) => c.textContent)).toEqual(['Correo', 'Nombre', 'Rol', 'Estatus', 'Acciones'])
+    expect((await fila('dueno@empresa.com')).textContent).toContain('Administrador (SuperAdmin)')
+    expect((await fila('jefa@empresa.com')).textContent).toContain('Administrador')
+    const sinCorreo = await fila('pedro')
+    expect(sinCorreo.textContent).toContain('Falta correo')
+    expect(sinCorreo.textContent).toContain('Inactivo')
+    expect(within(sinCorreo).getByRole('button', { name: 'Reactivar a Pedro' })).toBeTruthy()
+    expect(screen.getByText(/no tiene correo/)).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'ANA@' } })
+    expect(within(tabla).getAllByRole('row')).toHaveLength(2) // encabezado + Ana
+    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'jef' } })
+    expect(screen.getByRole('row', { name: 'Usuario jefa@empresa.com' })).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Buscar por nombre o correo'), { target: { value: 'nadie' } })
+    expect(screen.getByText('Ningún usuario coincide con la búsqueda.')).toBeTruthy()
+  })
+
+  it('Agregar usuario: el modal valida en pantalla, guarda, confirma y actualiza el tablero', async () => {
+    api.crearUsuario.mockResolvedValue({ usuario: usuario({ id: '5', usuario: 'luis', correo: 'luis@empresa.com', rol: 'operador' }) })
+    pintar()
+    await fila('ana@empresa.com')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }))
+    const modal = dialogo()
+    expect(within(modal).getByRole('heading').textContent).toBe('Agregar usuario')
+    expect(within(modal).getAllByRole('option').map((o) => o.textContent)).toEqual(['Operador', 'Administrador', 'Activo', 'Inactivo'])
+    fireEvent.click(within(modal).getByRole('button', { name: 'Agregar usuario' }))
+    for (const texto of ['El correo es obligatorio.', 'El nombre es obligatorio.', 'La contraseña es obligatoria.']) expect(within(modal).getByText(texto)).toBeTruthy()
+    fireEvent.change(within(modal).getByLabelText('Correo (para iniciar sesión)'), { target: { value: 'luis@empresa' } })
+    fireEvent.change(within(modal).getByLabelText('Nombre'), { target: { value: ' Luis ' } })
+    fireEvent.change(within(modal).getByLabelText('Contraseña'), { target: { value: 'corta' } })
+    expect(within(modal).getByText('Escribe un correo válido (nombre@empresa.com).')).toBeTruthy()
+    expect(within(modal).getByText('La contraseña debe tener al menos 8 caracteres.')).toBeTruthy()
+    fireEvent.click(within(modal).getByRole('button', { name: 'Agregar usuario' }))
+    expect(api.crearUsuario).not.toHaveBeenCalled()
+    fireEvent.change(within(modal).getByLabelText('Correo (para iniciar sesión)'), { target: { value: ' Luis@Empresa.com ' } })
+    fireEvent.change(within(modal).getByLabelText('Contraseña'), { target: { value: 'clave-segura-1' } })
+    fireEvent.click(within(modal).getByRole('button', { name: 'Agregar usuario' }))
+    await waitFor(() => expect(api.crearUsuario).toHaveBeenCalledWith({ correo: 'luis@empresa.com', nombre: 'Luis', rol: 'operador', contrasena: 'clave-segura-1', activo: true,
+      pestanas: PESTANAS_PREDETERMINADAS }))
+    expect((await screen.findByRole('status')).textContent).toBe('Usuario creado.')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(api.usuarios).toHaveBeenCalledTimes(2))
+  })
+
+  it('flujo alterno: correo repetido o error al guardar se muestra en el modal, que sigue abierto', async () => {
+    api.crearUsuario.mockRejectedValue(new ErrorApi('Ya existe un usuario con ese correo.', 409, 'correo_duplicado', null))
+    pintar()
+    await fila('ana@empresa.com')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }))
+    const modal = dialogo()
+    fireEvent.change(within(modal).getByLabelText('Correo (para iniciar sesión)'), { target: { value: 'ANA@empresa.com' } })
+    fireEvent.change(within(modal).getByLabelText('Nombre'), { target: { value: 'Otra Ana' } })
+    fireEvent.change(within(modal).getByLabelText('Contraseña'), { target: { value: 'clave-segura-1' } })
+    fireEvent.click(within(modal).getByRole('button', { name: 'Agregar usuario' }))
+    expect((await within(modal).findByRole('alert')).textContent).toBe('Ya existe un usuario con ese correo.')
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect((within(modal).getByLabelText('Correo (para iniciar sesión)') as HTMLInputElement).value).toBe('ANA@empresa.com')
+    expect((within(modal).getByLabelText('Contraseña') as HTMLInputElement).value).toBe('')
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('Editar (contraseña opcional), dar de baja, reactivar y eliminar con confirmación', async () => {
+    api.editarUsuario.mockResolvedValue({ usuario: ana })
+    api.eliminarUsuario.mockResolvedValue({ usuario: ana })
+    pintar()
+    const renglon = await fila('ana@empresa.com')
+    fireEvent.click(within(renglon).getByRole('button', { name: 'Editar Ana' }))
+    const modal = dialogo()
+    expect((within(modal).getByLabelText('Correo (para iniciar sesión)') as HTMLInputElement).value).toBe('ana@empresa.com')
+    expect(within(modal).getByText('Déjala vacía para no cambiarla. Si la cambias, se cierran sus sesiones.')).toBeTruthy()
+    fireEvent.change(within(modal).getByLabelText('Nombre'), { target: { value: 'Ana María' } })
+    fireEvent.click(within(modal).getByRole('checkbox', { name: 'Extracción' }))
+    fireEvent.click(within(modal).getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { correo: 'ana@empresa.com', nombre: 'Ana María', rol: 'operador', activo: true, pestanas: ['correos'] }))
+    expect((await screen.findByRole('status')).textContent).toBe('Usuario actualizado.')
+
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Dar de baja a Ana' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenLastCalledWith('2', { activo: false }))
+    expect((await screen.findByRole('status')).textContent).toContain('dado de baja')
+    fireEvent.click(within(await fila('pedro')).getByRole('button', { name: 'Reactivar a Pedro' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenLastCalledWith('4', { activo: true }))
+
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Eliminar a Ana' }))
+    const confirmar = screen.getByRole('alertdialog', { name: '¿Eliminar a Ana?' })
+    fireEvent.click(within(confirmar).getByRole('button', { name: 'Cancelar' }))
+    expect(api.eliminarUsuario).not.toHaveBeenCalled()
+    fireEvent.click(within(await fila('ana@empresa.com')).getByRole('button', { name: 'Eliminar a Ana' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Sí, eliminar' }))
+    await waitFor(() => expect(api.eliminarUsuario).toHaveBeenCalledWith('2'))
+    expect((await screen.findByRole('status')).textContent).toBe('Usuario eliminado.')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('al editar con contraseña, se manda; el SuperAdmin no puede cambiar su rol ni su estatus', async () => {
+    api.editarUsuario.mockResolvedValue({ usuario: dueno })
+    pintar()
+    const renglon = await fila('dueno@empresa.com')
+    expect((within(renglon).getByRole('button', { name: 'Dar de baja a Dueño' }) as HTMLButtonElement).disabled).toBe(true)
+    expect((within(renglon).getByRole('button', { name: 'Eliminar a Dueño' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(within(renglon).getByRole('button', { name: 'Editar Dueño' }))
+    const modal = dialogo()
+    expect((within(modal).getByLabelText('Rol') as HTMLSelectElement).disabled).toBe(true)
+    expect((within(modal).getByLabelText('Estatus') as HTMLSelectElement).disabled).toBe(true)
+    fireEvent.change(within(modal).getByLabelText('Contraseña nueva (opcional)'), { target: { value: 'nueva-clave-99' } })
+    fireEvent.click(within(modal).getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('1', { correo: 'dueno@empresa.com', nombre: 'Dueño', contrasena: 'nueva-clave-99' }))
+  })
+
+  it('un administrador que no es el SuperAdmin solo administra operadores', async () => {
+    pintar(estadoDe('admin', IDS_PESTANAS, false))
+    for (const [correo, nombre] of [['dueno@empresa.com', 'Dueño'], ['jefa@empresa.com', 'Jefa']]) {
+      const renglon = await fila(correo)
+      for (const accion of [`Editar ${nombre}`, `Dar de baja a ${nombre}`, `Eliminar a ${nombre}`]) {
+        expect((within(renglon).getByRole('button', { name: accion }) as HTMLButtonElement).disabled).toBe(true)
+      }
+    }
+    const renglon = await fila('ana@empresa.com')
+    expect((within(renglon).getByRole('button', { name: 'Editar Ana' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }))
+    expect((within(dialogo()).getByRole('option', { name: 'Administrador' }) as HTMLOptionElement).disabled).toBe(true)
+    expect(within(dialogo()).getByText('Solo el SuperAdmin crea administradores.')).toBeTruthy()
+  })
+
+  it('asigna cuentas de correo a un usuario', async () => {
+    api.asignarCuenta.mockResolvedValue({ cuentas })
+    pintar()
+    await fila('ana@empresa.com')
+    fireEvent.change(screen.getByLabelText('Usuario de cuenta@example.com'), { target: { value: '2' } })
+    await waitFor(() => expect(api.asignarCuenta).toHaveBeenCalledWith('cuenta@example.com', '2'))
   })
 })
 
@@ -192,27 +296,25 @@ describe('Permisos por pestaña', () => {
     expect(screen.getByTestId('ruta').textContent).toBe('/imap')
   })
 
-  it('en Usuarios el admin marca las pestañas de un operador; Usuarios y Acceso no se pueden marcar', async () => {
-    const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', rol: 'operador', pestanas: ['correos', 'extraccion'] })
-    api.usuarios.mockResolvedValue({ usuarios: [usuario({ pestanas: IDS_PESTANAS }), ana] })
+  it('en el modal de Usuarios el admin marca las pestañas de un operador; Usuarios y Acceso no se pueden marcar', async () => {
+    const ana = usuario({ id: '2', usuario: 'ana', nombre: 'Ana', correo: 'ana@empresa.com', rol: 'operador', pestanas: ['correos', 'extraccion'] })
+    api.usuarios.mockResolvedValue({ usuarios: [usuario({ correo: 'admin@empresa.com', pestanas: IDS_PESTANAS, superadmin: true }), ana] })
     api.cuentas.mockResolvedValue({ cuentas: [] })
     api.editarUsuario.mockResolvedValue({ usuario: ana })
     render(<MemoryRouter><ProveedorAccesoFijo estado={estadoDe('admin')}><UsuariosPage /></ProveedorAccesoFijo></MemoryRouter>)
-    const fila = await screen.findByRole('listitem', { name: 'Usuario ana' })
-    expect(fila.textContent).toContain('Pestañas: Correos, Extracción')
-    fireEvent.click(within(fila).getByRole('button', { name: 'Pestañas' }))
-    const grupo = within(fila).getByRole('group', { name: 'Pestañas de ana' })
+    const fila = await screen.findByRole('row', { name: 'Usuario ana@empresa.com' })
+    fireEvent.click(within(fila).getByRole('button', { name: 'Editar Ana' }))
+    const grupo = within(screen.getByRole('dialog')).getByRole('group', { name: 'Pestañas que ve' })
     expect((within(grupo).getByRole('checkbox', { name: 'Correos' }) as HTMLInputElement).checked).toBe(true)
     expect((within(grupo).getByRole('checkbox', { name: 'Usuarios (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     expect((within(grupo).getByRole('checkbox', { name: 'Acceso (login) (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Extracción' }))
     fireEvent.click(within(grupo).getByRole('checkbox', { name: 'SaveData' }))
-    fireEvent.click(within(grupo).getByRole('button', { name: 'Guardar pestañas' }))
-    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', { pestanas: ['correos', 'config.savedata'] }))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Guardar cambios' }))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', expect.objectContaining({ pestanas: ['correos', 'config.savedata'] })))
     // Para un administrador no hay casillas: ve todo.
-    const admin = screen.getByRole('listitem', { name: 'Usuario admin' })
-    fireEvent.click(within(admin).getByRole('button', { name: 'Pestañas' }))
-    expect(within(admin).queryAllByRole('checkbox')).toHaveLength(0)
-    expect(admin.textContent).toContain('ve todas las pestañas')
+    fireEvent.click(within(await screen.findByRole('row', { name: 'Usuario admin@empresa.com' })).getByRole('button', { name: 'Editar Admin' }))
+    expect(within(screen.getByRole('dialog')).queryAllByRole('checkbox')).toHaveLength(0)
+    expect(screen.getByRole('dialog').textContent).toContain('ve todas las pestañas')
   })
 })

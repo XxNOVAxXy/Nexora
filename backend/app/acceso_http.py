@@ -78,6 +78,7 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/usuarios"): USUARIOS,
     ("POST", "/api/usuarios"): USUARIOS,
     ("PUT", "/api/usuarios/{usuario_id}"): USUARIOS,
+    ("DELETE", "/api/usuarios/{usuario_id}"): USUARIOS,
     ("POST", "/api/usuarios/{usuario_id}/contrasena"): USUARIOS,
     ("GET", "/api/usuarios/cuentas"): USUARIOS,
     ("PUT", "/api/usuarios/cuentas"): USUARIOS,
@@ -323,7 +324,8 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
     def estado_para(usuario: dict[str, Any], estado_sesion: str) -> dict[str, Any]:
         config = servicio().config.leer()
         return {"habilitado": config["habilitado"], "autenticado": estado_sesion == "activa", "estado_sesion": estado_sesion,
-                "usuario": usuario_publico(usuario) | {"sistema": False}, "exigir_doble_factor": config["exigir_doble_factor"],
+                "usuario": usuario_publico(usuario) | {"sistema": False, "superadmin": servicio().es_superadmin({"id": usuario.get("id")})},
+                "exigir_doble_factor": config["exigir_doble_factor"],
                 "pestanas": servicio().pestanas_de(usuario) if estado_sesion == "activa" else []}
 
     @rutas.get("/api/acceso/estado")
@@ -332,7 +334,9 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
         config = servicio().config.leer()
         actor = contexto_usuario.usuario_actual()
         if not config["habilitado"]:
-            return {"habilitado": False, "autenticado": True, "estado_sesion": "activa", "usuario": {k: actor.get(k) for k in ("id", "usuario", "nombre", "correo", "rol")} | {"sistema": True, "doble_factor": False},
+            # Con el login apagado, "sistema" puede todo (también lo del SuperAdmin).
+            return {"habilitado": False, "autenticado": True, "estado_sesion": "activa",
+                    "usuario": {k: actor.get(k) for k in ("id", "usuario", "nombre", "correo", "rol")} | {"sistema": True, "doble_factor": False, "superadmin": True},
                     "exigir_doble_factor": config["exigir_doble_factor"], "pestanas": list(catalogo_pestanas.IDS)}
         if actor.get("usuario") == "anonimo" or actor.get("id") is None:
             return {"habilitado": True, "autenticado": False, "estado_sesion": None, "usuario": None, "exigir_doble_factor": config["exigir_doble_factor"], "pestanas": []}
@@ -413,7 +417,7 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
         destino = None
         if payload.usuario_id:
             destino = servicio().usuarios.obtener(payload.usuario_id)
-            if destino is None:
+            if destino is None or destino.get("eliminado_en"):
                 raise HTTPException(status_code=404, detail={"code": "no_existe", "message": "No existe ese usuario."})
         propietarios().asignar(correo, payload.usuario_id)
         servicio().evento("cuenta_asignada", f"Cuenta {correo} asignada a {destino['usuario'] if destino else 'nadie (solo administradores)'}.",
@@ -424,8 +428,25 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
     def editar_usuario(usuario_id: str, payload: UsuarioEdicionRequest) -> dict[str, Any]:
         try:
             return {"usuario": servicio().editar_usuario(usuario_id, payload, contexto_usuario.usuario_actual())}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail={"code": "datos_invalidos", "message": str(error)}) from error
         except ErrorAcceso as error:
             raise _error(error) from error
+
+    @rutas.delete("/api/usuarios/{usuario_id}")
+    def eliminar_usuario(usuario_id: str) -> dict[str, Any]:
+        """Borrado lógico (ver ``ServicioAcceso.eliminar_usuario``). Sus cuentas de correo quedan sin asignar (las ven
+        los administradores) para que nadie las pierda de vista."""
+        actor = contexto_usuario.usuario_actual()
+        try:
+            eliminado = servicio().eliminar_usuario(usuario_id, actor)
+        except ErrorAcceso as error:
+            raise _error(error) from error
+        for correo, dueno in propietarios().todos().items():
+            if str(dueno) == str(usuario_id):
+                propietarios().asignar(correo, None)
+                servicio().evento("cuenta_asignada", f"Cuenta {correo} sin asignar: su usuario se eliminó.", usuario=actor.get("usuario"), cuenta=correo)
+        return {"usuario": eliminado}
 
     @rutas.post("/api/usuarios/{usuario_id}/contrasena")
     def restablecer_contrasena(usuario_id: str, payload: ContrasenaRequest) -> dict[str, Any]:

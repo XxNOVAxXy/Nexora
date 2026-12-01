@@ -1,7 +1,7 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0006_indices_mysql56
+-- Versión de la estructura: 0007_usuarios_correo
 --
 -- Crea las 7 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
@@ -23,7 +23,7 @@ CREATE TABLE `nexora_usuarios` (
   `id`                BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del usuario',
   `usuario`           VARCHAR(80)  NOT NULL COMMENT 'Nombre para iniciar sesión (único, en minúsculas)',
   `nombre`            VARCHAR(150) NOT NULL COMMENT 'Nombre completo que se muestra en pantalla',
-  `correo`            VARCHAR(255) NULL COMMENT 'Correo de contacto del usuario (opcional)',
+  `correo`            VARCHAR(191) NULL COMMENT 'Correo para iniciar sesión (único, sin espacios y en minúsculas); NULL en usuarios antiguos sin correo o eliminados',
   `hash_contrasena`   VARCHAR(255) NOT NULL COMMENT 'Contraseña cifrada con argon2 (nunca en texto plano)',
   `rol`               VARCHAR(20)  NOT NULL DEFAULT 'operador' COMMENT 'Rol: admin u operador',
   `activo`            BOOLEAN      NOT NULL DEFAULT TRUE COMMENT 'Si puede iniciar sesión (1) o está dado de baja (0)',
@@ -36,8 +36,11 @@ CREATE TABLE `nexora_usuarios` (
   `totp_activo`       BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'Si el usuario tiene activado el doble factor',
   `totp_ultimo_paso`  BIGINT       NULL COMMENT 'Último código de doble factor usado: no se acepta dos veces',
   `codigos_respaldo`  LONGTEXT     NULL COMMENT 'JSON (texto): sha256 de los códigos de respaldo sin usar (cada uno sirve una vez)',
+  `superadmin`        BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'El primer administrador: no se puede eliminar, dar de baja ni cambiarle el rol',
+  `eliminado_en`      DATETIME     NULL COMMENT 'Borrado lógico: cuándo se eliminó (UTC). NULL = no eliminado',
   CONSTRAINT `nexora_uq_usuarios_usuario` UNIQUE (`usuario`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: usuarios del login. Cada usuario tiene sus propias cuentas de correo';
+CREATE UNIQUE INDEX `nexora_ix_usuarios_correo` ON `nexora_usuarios` (`correo`);
 
 -- 2. CUENTAS_CORREO ---------------------------------------------------------------------------------------------------
 CREATE TABLE `nexora_cuentas_correo` (
@@ -159,4 +162,4 @@ CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0006_indices_mysql56');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0007_usuarios_correo');

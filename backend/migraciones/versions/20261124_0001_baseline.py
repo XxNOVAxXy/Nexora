@@ -50,7 +50,7 @@ def upgrade() -> None:
         sa.Column("id", id_grande, primary_key=True, autoincrement=True),
         sa.Column("usuario", sa.String(80), nullable=False),
         sa.Column("nombre", sa.String(150), nullable=False),
-        sa.Column("correo", sa.String(255), nullable=True),
+        sa.Column("correo", sa.String(191), nullable=True),  # 191: índice único del login con correo (ver 0007)
         sa.Column("hash_contrasena", sa.String(255), nullable=False),
         sa.Column("rol", sa.String(20), nullable=False, server_default=sa.text("'operador'")),
         sa.Column("activo", sa.Boolean(), nullable=False, server_default=sa.true()),

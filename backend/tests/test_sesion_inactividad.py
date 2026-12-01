@@ -48,12 +48,12 @@ def reloj() -> Reloj:
 def servicio(tmp_path: Path, reloj: Reloj) -> ServicioAcceso:
     servicio = ServicioAcceso(UsuariosJson(tmp_path / "usuarios.json"), SesionesJson(tmp_path / "sesiones.json"), ConfigAcceso(tmp_path / "config.json"),
                               registrar_evento=lambda *args, **kwargs: None, reloj=reloj)
-    servicio.crear_usuario(UsuarioNuevoRequest(usuario="ana", nombre="Ana", rol="operador", contrasena=CONTRASENA), ADMIN)
+    servicio.crear_usuario(UsuarioNuevoRequest(usuario="ana", correo="ana@empresa.test", nombre="Ana", rol="operador", contrasena=CONTRASENA), ADMIN)
     return servicio
 
 
 def _entrar(servicio: ServicioAcceso) -> str:
-    token, _usuario, estado = servicio.iniciar_sesion(LoginRequest(usuario="ana", contrasena=CONTRASENA))
+    token, _usuario, estado = servicio.iniciar_sesion(LoginRequest(correo="ana@empresa.test", contrasena=CONTRASENA))
     assert estado == "activa"
     return token
 
@@ -153,9 +153,9 @@ def reloj_http(_acceso_temporal: ServicioAcceso) -> Reloj:
 @pytest.fixture
 def cliente(reloj_http: Reloj) -> TestClient:
     cliente = TestClient(main.app)
-    assert cliente.post("/api/usuarios", json={"usuario": "admin", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).status_code == 200
+    assert cliente.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "Admin", "rol": "admin", "contrasena": CONTRASENA}).status_code == 200
     assert cliente.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
-    assert cliente.post("/api/acceso/login", json={"usuario": "admin", "contrasena": CONTRASENA}).status_code == 200
+    assert cliente.post("/api/acceso/login", json={"correo": "admin@empresa.test", "contrasena": CONTRASENA}).status_code == 200
     assert cliente.cookies.get(COOKIE)
     return cliente
 

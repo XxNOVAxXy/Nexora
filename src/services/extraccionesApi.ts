@@ -119,7 +119,8 @@ type DetalleError = string | { code?: string; message?: string } | { msg?: strin
 
 function mensajeDeDetalle(detalle: DetalleError, status: number): string {
   if (typeof detalle === 'string') return detalle
-  if (Array.isArray(detalle)) return `Datos inválidos: ${detalle.map((item) => item.msg ?? 'valor inválido').join('; ')}`
+  // Pydantic antepone "Value error, " a los mensajes de nuestros validadores: se quita para que se lean bien.
+  if (Array.isArray(detalle)) return `Datos inválidos: ${detalle.map((item) => (item.msg ?? 'valor inválido').replace(/^Value error, /, '')).join('; ')}`
   return detalle?.message ?? `La API respondió con ${status}.`
 }
 

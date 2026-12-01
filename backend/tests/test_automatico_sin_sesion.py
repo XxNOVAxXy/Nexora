@@ -71,9 +71,9 @@ def test_con_login_y_sin_sesion_el_ciclo_programado_extrae_y_envia(entorno: dict
     gmail, savedata, extractor, ciclos = entorno["gmail"], entorno["savedata"], entorno["extractor"], entorno["ciclos"]
     admin = TestClient(main.app)
     # Login encendido, con un administrador que configura la automatización y luego cierra su sesión.
-    assert admin.post("/api/usuarios", json={"usuario": "admin", "nombre": "Administración", "rol": "admin", "contrasena": CONTRASENA}).status_code == 200
+    assert admin.post("/api/usuarios", json={"usuario": "admin", "correo": "admin@empresa.test", "nombre": "Administración", "rol": "admin", "contrasena": CONTRASENA}).status_code == 200
     assert admin.put("/api/acceso/config", json={"habilitado": True}).status_code == 200
-    assert admin.post("/api/acceso/login", json={"usuario": "admin", "contrasena": CONTRASENA}).status_code == 200
+    assert admin.post("/api/acceso/login", json={"correo": "admin@empresa.test", "contrasena": CONTRASENA}).status_code == 200
     extractor.iniciar()
     assert admin.put("/api/automatico", json={"activo": True}).status_code == 200
     r = admin.put("/api/automatico/envio", json={"envio_activo": True, "solo_si_cuadra": True})
