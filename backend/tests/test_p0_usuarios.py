@@ -237,6 +237,37 @@ def test_operador_no_administra_usuarios(super_admin: TestClient) -> None:
     assert eva.post("/api/usuarios", json={"correo": "z@empresa.test", "nombre": "Z", "rol": "operador", "contrasena": CONTRASENA}).status_code == 403
 
 
+# --- Bitácora --------------------------------------------------------------------------------------
+
+def test_bitacora_de_usuarios_dice_quien_y_nunca_guarda_contrasenas(super_admin: TestClient, _acceso_temporal: ServicioAcceso) -> None:
+    claves = [CONTRASENA, "clave-editada-456", "clave-perfil-789"]
+    luis = alta(super_admin, "luis@empresa.test", nombre="Luis")
+    super_admin.put(f"/api/usuarios/{luis['id']}", json={"nombre": "Luis P", "contrasena": claves[1]})
+    super_admin.put(f"/api/usuarios/{luis['id']}", json={"activo": False})
+    super_admin.put(f"/api/usuarios/{luis['id']}", json={"activo": True})
+    super_admin.post("/api/perfil/contrasena", json={"actual": CONTRASENA, "nueva": claves[2]})
+    hashes = [u["hash_contrasena"] for u in _acceso_temporal.usuarios.listar()]
+    super_admin.delete(f"/api/usuarios/{luis['id']}")
+    registrados = main.recepcion.eventos.listar(None, etapa="login", limite=500)
+    for codigo in ("usuario_creado", "usuario_editado", "usuario_desactivado", "usuario_reactivado", "usuario_eliminado", "contrasena_restablecida"):
+        hechos = [e for e in registrados if e["codigo"] == codigo and (e.get("detalle") or {}).get("afectado") == "luis"]
+        assert hechos and all(e["detalle"]["usuario"] == "dueno" for e in hechos), codigo
+    # Ni en claro ni su hash, en ningún evento ni en los archivos de la bitácora.
+    texto = repr(registrados) + "".join(p.read_text(encoding="utf-8") for p in main.recepcion.eventos.raiz.rglob("*") if p.is_file())
+    for secreto in [*claves, *hashes]:
+        assert secreto not in texto
+    assert "contrasena" not in {clave for e in registrados for clave in (e.get("detalle") or {})}
+
+
+def test_comentario_de_pestana_igual_en_modelo_0005_e_instalacion() -> None:
+    # Una base nueva (instalacion_completa.sql) y una migrada (0005) deben quedar iguales al modelo (alembic check limpio).
+    esperado = "Id de la pestaña del catálogo (src/compartido/pestanas.json): correos, extraccion, captura, envios, config.*, imap"
+    assert Base.metadata.tables[tabla("usuario_pestanas")].columns["pestana"].comment == esperado
+    for ruta in (RAIZ / "backend" / "migraciones" / "versions" / "20261127_0005_usuario_pestanas.py", RAIZ / "docs" / "db" / "instalacion_completa.sql",
+                 RAIZ / "docs" / "db" / "actualizaciones" / "0005_usuario_pestanas.sql"):
+        assert esperado in ruta.read_text(encoding="utf-8"), ruta.name
+
+
 # --- Mi perfil -------------------------------------------------------------------------------------
 
 def test_mi_perfil_exige_correo_unico(super_admin: TestClient) -> None:
