@@ -7,22 +7,23 @@ import { gmailApi } from './services/gmailApi'
 import type { ResultadoIntento } from './services/extraccionesApi'
 import type { EstadoEnvioAutomatico } from './services/automaticoApi'
 import { formatoMexico } from './services/fechas'
+import { claseEstado } from './services/colorEstado'
 
 const etiquetaResultado: Record<ResultadoIntento, { texto: string; clase: string }> = {
-  exito: { texto: 'Éxito', clase: 'bg-emerald-50 text-emerald-700' },
-  error: { texto: 'Error', clase: 'bg-red-50 text-red-700' },
-  incierto: { texto: 'Resultado incierto', clase: 'bg-amber-100 text-amber-800' },
-  en_curso: { texto: 'Interrumpido / desconocido', clase: 'bg-amber-100 text-amber-800' },
-  no_existe: { texto: 'Borrado en SaveData', clase: 'bg-red-50 text-red-700' },
+  exito: { texto: 'Éxito', clase: claseEstado('exito') },
+  error: { texto: 'Error', clase: claseEstado('error') },
+  incierto: { texto: 'Resultado incierto', clase: claseEstado('incierto') },
+  en_curso: { texto: 'Interrumpido / desconocido', clase: claseEstado('interrumpido') },
+  no_existe: { texto: 'Borrado en SaveData', clase: claseEstado('no_existe') },
 }
 
 /** Estados del envío automático que se distinguen en el historial (el resto no lleva etiqueta propia). */
 export const etiquetaEnvioAutomatico: Partial<Record<EstadoEnvioAutomatico, { texto: string; clase: string }>> = {
-  enviado: { texto: 'Enviado automáticamente', clase: 'bg-violet-50 text-violet-700' },
-  requiere_revision: { texto: 'Requiere revisión', clase: 'bg-amber-100 text-amber-800' },
-  error: { texto: 'Error al enviar', clase: 'bg-red-50 text-red-700' },
-  incierto: { texto: 'Incierto, verificar', clase: 'bg-amber-100 text-amber-800' },
-  sin_savedata: { texto: 'Sin SaveData configurado', clase: 'bg-slate-200 text-slate-700' },
+  enviado: { texto: 'Enviado automáticamente', clase: claseEstado('enviado_auto') },
+  requiere_revision: { texto: 'Requiere revisión', clase: claseEstado('requiere_revision') },
+  error: { texto: 'Error al enviar', clase: claseEstado('error_envio') },
+  incierto: { texto: 'Incierto, verificar', clase: claseEstado('incierto') },
+  sin_savedata: { texto: 'Sin SaveData configurado', clase: claseEstado('sin_savedata') },
 }
 
 const fechaHora = (valor: string | null) => (valor ? formatoMexico({ dateStyle: 'medium', timeStyle: 'short' }).format(new Date(valor)) : '—')

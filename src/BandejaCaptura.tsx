@@ -5,14 +5,15 @@ import { bandejaApi, type CodigoBandeja, type DocumentoBandeja, type EstadoBande
 import { gmailApi } from './services/gmailApi'
 import { urlAbrirEnvio } from './HistorialEnvios'
 import { formatoMexico } from './services/fechas'
+import { claseEstado } from './services/colorEstado'
 
 export const MOTIVO_BANDEJA: Record<CodigoBandeja, { texto: string; ayuda: string; clase: string }> = {
-  pdf_protegido: { texto: 'PDF con contraseña', ayuda: 'Pide el documento sin contraseña o captúralo a mano.', clase: 'bg-red-50 text-red-700' },
-  pdf_danado: { texto: 'PDF dañado', ayuda: 'El archivo está incompleto o corrupto. Pide que lo reenvíen o captúralo a mano.', clase: 'bg-red-50 text-red-700' },
-  pdf_escaneado: { texto: 'PDF escaneado', ayuda: 'No tiene texto. «Reprocesar» lo lee con la IA como imagen.', clase: 'bg-amber-100 text-amber-800' },
-  formato_no_soportado: { texto: 'Formato no soportado', ayuda: 'No es PDF ni imagen. Revisa el archivo y captúralo a mano si hace falta.', clase: 'bg-slate-200 text-slate-700' },
-  error_extraccion: { texto: 'No se pudo extraer', ayuda: 'La extracción automática agotó sus intentos. «Reprocesar» lo intenta de nuevo.', clase: 'bg-red-50 text-red-700' },
-  ia_no_disponible: { texto: 'IA no disponible', ayuda: 'La IA no respondió en 3 intentos. «Reprocesar» lo intenta de nuevo o captúralo a mano.', clase: 'bg-red-50 text-red-700' },
+  pdf_protegido: { texto: 'PDF con contraseña', ayuda: 'Pide el documento sin contraseña o captúralo a mano.', clase: claseEstado('pdf_protegido') },
+  pdf_danado: { texto: 'PDF dañado', ayuda: 'El archivo está incompleto o corrupto. Pide que lo reenvíen o captúralo a mano.', clase: claseEstado('pdf_danado') },
+  pdf_escaneado: { texto: 'PDF escaneado', ayuda: 'No tiene texto. «Reprocesar» lo lee con la IA como imagen.', clase: claseEstado('pdf_escaneado') },
+  formato_no_soportado: { texto: 'Formato no soportado', ayuda: 'No es PDF ni imagen. Revisa el archivo y captúralo a mano si hace falta.', clase: claseEstado('formato_no_soportado') },
+  error_extraccion: { texto: 'No se pudo extraer', ayuda: 'La extracción automática agotó sus intentos. «Reprocesar» lo intenta de nuevo.', clase: claseEstado('error_extraccion') },
+  ia_no_disponible: { texto: 'IA no disponible', ayuda: 'La IA no respondió en 3 intentos. «Reprocesar» lo intenta de nuevo o captúralo a mano.', clase: claseEstado('ia_no_disponible') },
 }
 
 /** «Intento 1/3 · siguiente intento automático: 24 nov 2026, 12:40» (hora de México). */
@@ -147,7 +148,7 @@ export function BandejaCapturaPage() {
         <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center">
           <button type="button" aria-label={expandido ? 'Ocultar historial' : 'Ver historial'} aria-expanded={expandido} onClick={() => verEventos(documento)} className="self-start rounded-md p-1 text-slate-400 hover:bg-slate-100 lg:self-auto">{expandido ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</button>
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2"><FileText size={16} className="shrink-0 text-slate-400" /><span className="truncate font-semibold text-ink">{documento.nombre || 'Documento'}</span>{motivo && <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${motivo.clase}`}>{motivo.texto}</span>}{enError && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[11px] font-bold text-red-700">{textoMotivoError(documento)}</span>}</div>
+            <div className="flex flex-wrap items-center gap-2"><FileText size={16} className="shrink-0 text-slate-400" /><span className="truncate font-semibold text-ink">{documento.nombre || 'Documento'}</span>{motivo && <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${motivo.clase}`}>{motivo.texto}</span>}{enError && <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${claseEstado('error')}`}>{textoMotivoError(documento)}</span>}</div>
             <div className="mt-1 text-xs text-slate-500">{documento.asunto || 'Sin asunto'}{documento.remitente ? ` · ${documento.remitente}` : ''} · Recibido {fechaHora(documento.recibido_en)} · En la bandeja desde {fechaHora(bandeja?.entrada_en)}</div>
             {enError && <div className="mt-1.5 flex items-start gap-1.5 text-xs text-red-700"><AlertTriangle size={13} className="mt-0.5 shrink-0" /><span>{documento.proceso?.mensaje ?? 'El documento se recibió pero no terminó de procesarse.'} «Reintentar» lo vuelve a extraer ahora.</span></div>}
             {enError && textoReintento(documento) && <div data-testid="reintento" className="mt-1 text-xs font-semibold text-slate-600">{textoReintento(documento)}</div>}

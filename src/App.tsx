@@ -82,6 +82,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { formatoMexico } from './services/fechas'
+import { claseEstado } from './services/colorEstado'
 
 type Icon = typeof Inbox
 type ExtractionMode = 'manual' | 'gemini'
@@ -431,16 +432,16 @@ function EmailMessageList({ messages, selected, loading, nombreCarpeta, estadoCo
 
 type ResumenEstados = { estado: EstadoDocumento; revisados: number; total: number }
 const estiloEstadoDocumento: Record<EstadoDocumento, { etiqueta: string; clase: string }> = {
-  sin_extraer: { etiqueta: 'Sin extraer', clase: 'bg-slate-100 text-slate-500' },
-  borrador: { etiqueta: 'Borrador', clase: 'bg-blue-50 text-blue-700' },
-  revisado: { etiqueta: 'Revisado', clase: 'bg-emerald-50 text-emerald-700' },
-  enviado: { etiqueta: 'Enviado', clase: 'bg-violet-50 text-violet-700' },
-  automatico: { etiqueta: 'Extraído automáticamente', clase: 'bg-blue-50 text-blue-700' },
-  error_auto: { etiqueta: 'Error al extraer', clase: 'bg-red-50 text-red-700' },
-  enviado_auto: { etiqueta: 'Enviado automáticamente', clase: 'bg-violet-50 text-violet-700' },
-  requiere_revision: { etiqueta: 'Requiere revisión', clase: 'bg-amber-100 text-amber-800' },
-  error_envio: { etiqueta: 'Error al enviar', clase: 'bg-red-50 text-red-700' },
-  incierto_envio: { etiqueta: 'Incierto, verificar', clase: 'bg-amber-100 text-amber-800' },
+  sin_extraer: { etiqueta: 'Sin extraer', clase: claseEstado('sin_extraer') },
+  borrador: { etiqueta: 'Borrador', clase: claseEstado('borrador') },
+  revisado: { etiqueta: 'Revisado', clase: claseEstado('revisado') },
+  enviado: { etiqueta: 'Enviado', clase: claseEstado('enviado') },
+  automatico: { etiqueta: 'Extraído automáticamente', clase: claseEstado('automatico') },
+  error_auto: { etiqueta: 'Error al extraer', clase: claseEstado('error_auto') },
+  enviado_auto: { etiqueta: 'Enviado automáticamente', clase: claseEstado('enviado_auto') },
+  requiere_revision: { etiqueta: 'Requiere revisión', clase: claseEstado('requiere_revision') },
+  error_envio: { etiqueta: 'Error al enviar', clase: claseEstado('error_envio') },
+  incierto_envio: { etiqueta: 'Incierto, verificar', clase: claseEstado('incierto_envio') },
 }
 const esAdjuntoDocumental = (attachment: GmailAttachment) => esCuerpoCorreo(attachment) || attachmentMime(attachment) === 'application/pdf' || attachmentMime(attachment).startsWith('image/')
 
@@ -555,15 +556,15 @@ type ResultadoCola = { id: number; datos: GeminiExtractionResponse }
 let idResultadoCola = 0
 
 const estiloPestana: Record<EstadoPestana, { etiqueta: string; clase: string }> = {
-  en_cola: { etiqueta: 'En cola', clase: 'bg-slate-100 text-slate-600' },
-  extrayendo: { etiqueta: 'Extrayendo', clase: 'bg-violet-50 text-violet-700' },
-  extraido: { etiqueta: 'Extraído', clase: 'bg-sky-50 text-sky-700' },
-  error: { etiqueta: 'Error', clase: 'bg-red-50 text-red-700' },
-  borrador: { etiqueta: 'Borrador', clase: 'bg-blue-50 text-blue-700' },
-  revisado: { etiqueta: 'Revisado', clase: 'bg-emerald-50 text-emerald-700' },
-  enviado: { etiqueta: 'Enviado', clase: 'bg-violet-50 text-violet-700' },
-  borrador_local: { etiqueta: 'Borrador local', clase: 'bg-amber-50 text-amber-800' },
-  sin_extraer: { etiqueta: 'Sin extraer', clase: 'bg-slate-100 text-slate-500' },
+  en_cola: { etiqueta: 'En cola', clase: claseEstado('en_cola') },
+  extrayendo: { etiqueta: 'Extrayendo', clase: claseEstado('extrayendo') },
+  extraido: { etiqueta: 'Extraído', clase: claseEstado('extraido') },
+  error: { etiqueta: 'Error', clase: claseEstado('error') },
+  borrador: { etiqueta: 'Borrador', clase: claseEstado('borrador') },
+  revisado: { etiqueta: 'Revisado', clase: claseEstado('revisado') },
+  enviado: { etiqueta: 'Enviado', clase: claseEstado('enviado') },
+  borrador_local: { etiqueta: 'Borrador local', clase: claseEstado('borrador_local') },
+  sin_extraer: { etiqueta: 'Sin extraer', clase: claseEstado('sin_extraer') },
 }
 
 /**
@@ -1317,7 +1318,7 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-coral/10 text-coral"><FileText size={18} /></div>
           <div className="min-w-0"><div className="eyebrow">Revisión de {contable ? 'estado de cuenta' : (tipoActual?.nombre ?? 'documento').toLowerCase()} · {fileType}</div><div className="truncate text-sm font-bold text-ink sm:text-base">{filename}</div></div>
           <SelectorTipo tipos={tipos} detectado={documento.tipo_documento} actual={tipoActual} habilitado={cargaLista} onCambiar={cambiarTipo} />
-          <span className={`hidden shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold sm:inline-flex ${versionGuardada?.estado === 'revisado' ? 'bg-emerald-50 text-emerald-700' : versionGuardada ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-600'}`}>{estadoVisible}{versionGuardada && ` · v${versionGuardada.version}`}</span>
+          <span className={`hidden shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold sm:inline-flex ${claseEstado(versionGuardada?.estado ?? 'sin_extraer')}`}>{estadoVisible}{versionGuardada && ` · v${versionGuardada.version}`}</span>
           {sinGuardar && <span role="status" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" />Cambios sin guardar</span>}{modificadoTrasEnvio && <span className="inline-flex shrink-0 rounded-full bg-orange-100 px-2.5 py-1 text-[10px] font-bold text-orange-800">Modificado después del último envío</span>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -1442,11 +1443,11 @@ function ResumenEditable({ filename, modelo, resumen, movimientos, warnings, hab
 }
 
 const etiquetaResultadoEnvio: Record<IntentoEnvio['resultado'], { texto: string; clase: string }> = {
-  exito: { texto: 'Éxito', clase: 'bg-emerald-50 text-emerald-700' },
-  error: { texto: 'Error', clase: 'bg-red-50 text-red-700' },
-  incierto: { texto: 'Resultado incierto', clase: 'bg-amber-100 text-amber-800' },
-  en_curso: { texto: 'Interrumpido / desconocido', clase: 'bg-amber-100 text-amber-800' },
-  no_existe: { texto: 'Borrado en SaveData', clase: 'bg-red-50 text-red-700' },
+  exito: { texto: 'Éxito', clase: claseEstado('exito') },
+  error: { texto: 'Error', clase: claseEstado('error') },
+  incierto: { texto: 'Resultado incierto', clase: claseEstado('incierto') },
+  en_curso: { texto: 'Interrumpido / desconocido', clase: claseEstado('interrumpido') },
+  no_existe: { texto: 'Borrado en SaveData', clase: claseEstado('no_existe') },
 }
 const fechaHora = (valor: string | null) => (valor ? formatoMexico({ dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(valor)) : '—')
 

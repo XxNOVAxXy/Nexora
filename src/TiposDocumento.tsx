@@ -22,6 +22,7 @@ import {
 } from './services/tiposDocumentoApi'
 import { formatoMexico } from './services/fechas'
 import { EditorCuerpo } from './EditorCuerpo'
+import { claseEstado } from './services/colorEstado'
 
 type Avisos = { onNotice: (texto: string) => void; onError: (texto: string) => void }
 type Pestana = 'documentos' | 'tipos'
@@ -92,7 +93,7 @@ const FILTROS_ENVIO: { valor: FiltroEnvio; texto: string }[] = [
   { valor: 'todos', texto: 'Todos' }, { valor: 'enviados', texto: 'Enviados' }, { valor: 'pendientes', texto: 'Pendientes' }, { valor: 'no_enviados', texto: 'No enviados' }, { valor: 'con_error', texto: 'Con error' },
 ]
 const TONO_ENVIO: Record<EstadoEnvio['estado'], string> = {
-  enviado: 'bg-emerald-50 text-emerald-700', pendiente: 'bg-blue-50 text-blue-700', en_curso: 'bg-blue-50 text-blue-700', no_enviado: 'bg-slate-100 text-slate-700', error: 'bg-red-50 text-red-700', incierto: 'bg-amber-100 text-amber-800',
+  enviado: claseEstado('enviado'), pendiente: claseEstado('pendiente'), en_curso: claseEstado('en_curso'), no_enviado: claseEstado('no_enviado'), error: claseEstado('error'), incierto: claseEstado('incierto'),
 }
 
 function DocumentosRecibidos({ documentos, onConfigurar, filtro, onFiltro, tipo, onQuitarTipo }: { documentos: DocumentoRecibido[] | null; onConfigurar: (documento: DocumentoRecibido) => void; filtro: FiltroEnvio; onFiltro: (filtro: FiltroEnvio) => void; tipo: TipoDocumento | null; onQuitarTipo: () => void }) {
