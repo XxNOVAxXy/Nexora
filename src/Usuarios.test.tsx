@@ -81,6 +81,14 @@ describe('Menú y pantallas según el rol', () => {
     expect(screen.getByRole('link', { name: 'Mi perfil (Ana)' }).getAttribute('href')).toBe('/perfil')
   })
 
+  it('el contenido usa el ancho completo (sin el tope de 1440 px)', async () => {
+    pintarApp('operador', '/perfil')
+    await screen.findByRole('navigation')
+    const principal = screen.getByTestId('contenido-principal')
+    expect(principal.className).toContain('w-full')
+    expect(principal.className).not.toMatch(/max-w-\[/)
+  })
+
   it('iniciales: dos palabras, una palabra, acentos y sin nombre', () => {
     expect(iniciales('Rolando Euan')).toBe('RE')
     expect(iniciales('  ángel   de la Cruz ')).toBe('ÁD')

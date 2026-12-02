@@ -157,7 +157,8 @@ function App() {
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
       <div className="lg:pl-[250px]">
         <Topbar onMenu={() => setSidebarOpen(true)} />
-        <main className="mx-auto max-w-[1440px] px-5 pb-10 pt-6 sm:px-8 lg:px-10">
+        {/* Ancho completo: en 1920 px el contenido ocupa todo lo que deja la barra lateral (antes se cortaba en 1440 px). */}
+        <main data-testid="contenido-principal" className="w-full max-w-none px-5 pb-10 pt-6 sm:px-8 lg:px-10 2xl:px-12">
           <AvisoSinPermiso />
           <Routes>
             <Route path="/" element={<Inicio />} />
