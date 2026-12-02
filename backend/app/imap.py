@@ -299,8 +299,32 @@ def _encabezados_de(datos: Any) -> dict[str, dict[str, Any]]:
     for valor in salida.values():
         flags = re.search(rb"FLAGS \(([^)]*)\)", valor["flags"])
         valor["leido"] = bool(flags and b"\\seen" in flags.group(1).lower())
+        valor["borrador"] = bool(flags and b"\\draft" in flags.group(1).lower())
+        # Gmail (X-GM-EXT-1): etiquetas del mensaje; en «Todos» un enviado lleva \Sent y un borrador \Draft.
+        etiquetas = re.search(rb"X-GM-LABELS \(([^)]*)\)", valor["flags"])
+        # Gmail las manda como ("\\Inbox" "\\Sent" Importante): entre comillas, la barra va escapada.
+        valor["etiquetas"] = ({_etiqueta(e) for e in re.findall(rb'"(?:[^"\\]|\\.)*"|\S+', etiquetas.group(1))} if etiquetas else set())
         del valor["flags"]
     return salida
+
+
+def _etiqueta(crudo: bytes) -> str:
+    if len(crudo) >= 2 and crudo.startswith(b'"') and crudo.endswith(b'"'):
+        # En una cadena entre comillas de IMAP solo se escapan \\ y \" (RFC 3501).
+        crudo = re.sub(rb'\\([\\"])', rb"\1", crudo[1:-1])
+    return crudo.decode("utf-8", "replace").lower()
+
+
+def es_enviado_o_borrador(info: dict[str, Any], cuenta: str) -> bool:
+    """En «Todos» (\\All) también están los enviados y los borradores: se reconocen por la marca \\Draft, por las
+    etiquetas de Gmail (\\Sent, \\Draft) o, si el servidor no las da, porque el remitente es la propia cuenta (una
+    copia enviada a uno mismo también llega a la Bandeja de entrada, que se lee primero)."""
+    if info.get("borrador"):
+        return True
+    if (info.get("etiquetas") or set()) & {"\\sent", "\\draft", "\\drafts"}:
+        return True
+    remitente = email.utils.parseaddr(str(info.get("remitente") or ""))[1].strip().lower()
+    return bool(remitente) and remitente == (cuenta or "").strip().lower()
 
 
 def normalizar_message_id(valor: Any) -> str | None:
@@ -485,6 +509,9 @@ class ClienteImap:
             conexion = self._entrar()
             try:
                 self._carpetas = self._listar_carpetas(conexion)
+                todos = {item["id"] for item in self._carpetas if item.get("especial") == "all"}
+                gmail = any(str(c).upper() == "X-GM-EXT-1" for c in getattr(conexion, "capabilities", ()) or ())
+                partes = f"(UID FLAGS{' X-GM-LABELS' if gmail else ''} BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE FROM)])"
                 for carpeta in carpetas_de_lectura(self._carpetas):
                     try:
                         validez = self._seleccionar(conexion, carpeta)
@@ -501,10 +528,13 @@ class ClienteImap:
                     uids = [uid.decode("ascii", "ignore") for uid in (datos or [b""])[0].split()][-max_results:]
                     for inicio in range(0, len(uids), LOTE_ENCABEZADOS):
                         lote = uids[inicio:inicio + LOTE_ENCABEZADOS]
-                        estado, datos = conexion.uid("fetch", ",".join(lote), "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE)])")
+                        estado, datos = conexion.uid("fetch", ",".join(lote), partes)
                         encabezados = _encabezados_de(datos) if estado == "OK" else {}
                         for uid in lote:
                             info = encabezados.get(uid) or {}
+                            # Borradores en cualquier carpeta; enviados solo se cuelan por «Todos».
+                            if info.get("borrador") or (carpeta in todos and es_enviado_o_borrador(info, self.cuenta.correo)):
+                                continue
                             rfc = info.get("message_id")
                             if rfc is not None:
                                 if rfc in vistos:

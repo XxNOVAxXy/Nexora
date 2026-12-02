@@ -100,6 +100,33 @@ class BuscarIds(unittest.TestCase):
         # Solo se buscó en Bandeja de entrada, Todos y Spam (la etiqueta propia ya está dentro de Todos).
         self.assertEqual(len(self.servidor.busquedas), 3)
 
+    def test_gmail_todos_no_trae_enviados_ni_borradores_por_etiquetas(self) -> None:
+        """Con X-GM-EXT-1 se piden las etiquetas: en «Todos» un enviado (\\Sent) o borrador (\\Draft) no se extrae."""
+        self.servidor.capabilities = ("IMAP4REV1", "X-GM-EXT-1")
+        agregar_carpeta(self.servidor, TODOS, "\\HasNoChildren \\All", 604)
+        todos = self.servidor.carpetas[TODOS]
+        todos["mensajes"].update({
+            20: correo("Poliza recibida y archivada", INICIO + timedelta(hours=1), "recibida@ficticio.test"),
+            21: correo("Poliza que yo envie", INICIO + timedelta(hours=2), "enviada@ficticio.test"),
+            22: correo("Poliza en borrador", INICIO + timedelta(hours=3), "borrador@ficticio.test"),
+        })
+        todos["etiquetas"] = {20: '"\\\\Important"', 21: '"\\\\Sent"', 22: '"\\\\Draft"'}
+        ids = self.ids()
+        self.assertEqual([self.cliente.get_message(i)["subject"] for i in ids], ["Poliza recibida y archivada"])
+
+    def test_todos_sin_etiquetas_excluye_marca_draft_y_lo_enviado_por_la_cuenta(self) -> None:
+        """Sin X-GM-EXT-1: el borrador se reconoce por \\Draft y el enviado porque el remitente es la propia cuenta."""
+        agregar_carpeta(self.servidor, TODOS, "\\HasNoChildren \\All", 604)
+        todos = self.servidor.carpetas[TODOS]
+        todos["mensajes"].update({
+            30: correo("Poliza recibida", INICIO + timedelta(hours=1), "r@ficticio.test"),
+            31: con_message_id(correo_ficticio("Poliza enviada", INICIO + timedelta(hours=2), pdf_auto(), remitente=CORREO), "e@ficticio.test"),
+            32: correo("Poliza borrador", INICIO + timedelta(hours=3), "b@ficticio.test"),
+        })
+        todos["borradores"] = {32}
+        ids = self.ids()
+        self.assertEqual([self.cliente.get_message(i)["subject"] for i in ids], ["Poliza recibida"])
+
     def test_correo_sin_message_id_no_se_pierde(self) -> None:
         self.servidor.mensajes[1] = correo_ficticio("Sin id", INICIO + timedelta(hours=1), pdf_auto())
         self.servidor.carpetas[SPAM]["mensajes"][2] = correo_ficticio("Sin id spam", INICIO + timedelta(hours=2), pdf_auto())

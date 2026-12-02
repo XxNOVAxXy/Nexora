@@ -146,8 +146,9 @@ class ServidorImapFalso:
                 if crudo is None:
                     continue
                 encabezados = re.split(rb"\r?\n\r?\n", crudo, maxsplit=1)[0] + b"\r\n\r\n"
-                banderas = "\\Seen" if int(uid) in carpeta["leidos"] else ""
-                respuesta.append((f"{numero} (UID {uid} FLAGS ({banderas}) BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {{{len(encabezados)}}}".encode(), encabezados))
+                banderas = " ".join(([r"\Seen"] if int(uid) in carpeta["leidos"] else []) + ([r"\Draft"] if int(uid) in carpeta.get("borradores", set()) else []))
+                etiquetas = f"X-GM-LABELS ({carpeta['etiquetas'][int(uid)]}) " if "X-GM-LABELS" in partes and int(uid) in carpeta.get("etiquetas", {}) else ""
+                respuesta.append((f"{numero} ({etiquetas}UID {uid} FLAGS ({banderas}) BODY[HEADER.FIELDS (FROM SUBJECT DATE)] {{{len(encabezados)}}}".encode(), encabezados))
                 respuesta.append(b")")
             return "OK", respuesta
         raise AssertionError(comando)
