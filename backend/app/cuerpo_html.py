@@ -67,6 +67,10 @@ BLOQUES = {"p", "div", "br", "tr", "table", "li", "ul", "ol", "h1", "h2", "h3", 
            "center", "thead", "tbody", "tfoot"}
 
 OMITIDAS = {"head", "title", "style", "script"}
+# Etiquetas que se quitan CON su contenido antes de sacar el texto: el <head> y su <title>, el CSS, los scripts y el
+# <xml> de Outlook (o:OfficeDocumentSettings…). nh3 por omisión solo quita el contenido de script y style: el título y
+# el XML se colaban al texto en los reenvíos «RV».
+SIN_CONTENIDO = {"head", "title", "style", "script", "xml"}
 
 FORMATOS_IMAGEN = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif", "BMP": "image/bmp"}
 # Lo que acepta Gemini sin convertir.
@@ -101,7 +105,7 @@ def cids_referenciados(html: str) -> set[str]:
 
 
 def _limpiar(html: str, esquemas: set[str]) -> str:
-    return nh3.clean(html, tags=ETIQUETAS, attributes=ATRIBUTOS, url_schemes=esquemas, strip_comments=True, link_rel=None)
+    return nh3.clean(html, tags=ETIQUETAS, attributes=ATRIBUTOS, url_schemes=esquemas, strip_comments=True, link_rel=None, clean_content_tags=SIN_CONTENIDO)
 
 
 def decodificar_data_uri(uri: str) -> tuple[bytes, str] | None:
@@ -144,11 +148,15 @@ class _Lector(HTMLParser):
         self.imagenes: list[str] = []
         # Dentro de <head>, <title>, <style> o <script> el texto no es contenido del correo.
         self._omitir = 0
+        # Dentro de <pre> los saltos de línea sí cuentan.
+        self._pre = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag in OMITIDAS:
             self._omitir += 1
             return
+        if tag == "pre":
+            self._pre += 1
         if tag == "table":
             self._pila_tablas.append([])
         elif tag == "tr":
@@ -166,6 +174,8 @@ class _Lector(HTMLParser):
         if tag in OMITIDAS:
             self._omitir = max(0, self._omitir - 1)
             return
+        if tag == "pre":
+            self._pre = max(0, self._pre - 1)
         if tag in {"td", "th"} and self._celda is not None:
             texto = re.sub(r"\s+", " ", "".join(self._celda)).strip()
             if self._fila is not None:
@@ -186,6 +196,10 @@ class _Lector(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._omitir:
             return
+        if not self._pre:
+            # En HTML un salto de línea del código fuente es un espacio (Outlook y el quoted-printable cortan las líneas a
+            # media frase: «Lugar\ndel Siniestro»). Los renglones los marcan las etiquetas de bloque, no el código.
+            data = re.sub(r"\s+", " ", data)
         self.partes.append(data)
         if self._celda is not None:
             self._celda.append(data)

@@ -188,11 +188,23 @@ def _bytes_de(datos: Any) -> bytes:
     return b""
 
 
+# Tipos viejos o no estándar que mandan algunos clientes de correo (Outlook: image/x-png) → el tipo estándar.
+ALIAS_TIPOS = {"image/x-png": "image/png", "image/pjpeg": "image/jpeg", "image/jpg": "image/jpeg", "application/x-pdf": "application/pdf"}
+# Firma S/MIME (smime.p7s): no es un documento; ni siquiera se lista.
+TIPOS_FIRMA = {"application/pkcs7-signature", "application/x-pkcs7-signature"}
+
+
 def tipo_de(nombre: str, declarado: str) -> str:
-    """Tipo del adjunto: el declarado o, si es genérico (``application/octet-stream``), el de la extensión."""
+    """Tipo del adjunto: el declarado (con su alias estándar) o, si es genérico (``application/octet-stream``), el de
+    la extensión (un PDF que llega como octet-stream se reconoce por ``.pdf``)."""
+    declarado = (declarado or "").lower()
     if declarado and declarado != "application/octet-stream":
-        return declarado
+        return ALIAS_TIPOS.get(declarado, declarado)
     return mimetypes.guess_type(nombre)[0] or declarado or "application/octet-stream"
+
+
+def es_firma(parte: Message, nombre: str = "") -> bool:
+    return parte.get_content_type().lower() in TIPOS_FIRMA or nombre.lower().endswith(".p7s")
 
 
 def _nombre_y_tipo(parte: Message) -> tuple[str, str]:
@@ -229,7 +241,8 @@ def _cuerpo_html(mensaje: Message) -> tuple[str | None, dict[str, Message]]:
     inline: dict[str, Message] = {}
     for _parte_id, parte in _partes(mensaje):
         cid = cuerpo_html.normalizar_cid(str(parte.get("Content-ID") or ""))
-        if cid and cid in referenciados and parte.get_content_disposition() != "attachment" and parte.get_content_maintype() == "image":
+        # Si el HTML la usa con cid: es parte del cuerpo aunque el cliente la marque como "attachment" (Outlook lo hace).
+        if cid and cid in referenciados and parte.get_content_maintype() == "image":
             inline[cid] = parte
     return html_texto, inline
 
@@ -249,7 +262,9 @@ def _texto_plano(mensaje: Message) -> str:
             contenido = parte.get_payload(decode=True)
             texto = contenido.decode("utf-8", errors="replace") if isinstance(contenido, bytes) else ""
         if preferencia == "html":
-            texto = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", texto))))
+            # Sin <head>/<title>/<style>/<script>/<xml> ni comentarios (el XML de Outlook va en comentarios condicionales).
+            sin_bloques = re.sub(r"(?is)<(head|title|script|style|xml)\b[^>]*>.*?</\1\s*>", " ", re.sub(r"(?s)<!--.*?-->", " ", texto))
+            texto = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", sin_bloques)))
         return texto.strip()[:MAX_CUERPO_TEXTO]
     return ""
 
@@ -656,6 +671,8 @@ class ClienteImap:
             if id(parte) in del_cuerpo:
                 continue
             nombre_adjunto, tipo = _nombre_y_tipo(parte)
+            if es_firma(parte, nombre_adjunto):
+                continue
             contenido = parte.get_payload(decode=True)
             adjuntos.append({"id": parte_id, "filename": nombre_adjunto, "mimeType": tipo,
                              "size": len(contenido) if isinstance(contenido, bytes) else 0, "partId": str(indice)})

@@ -13,3 +13,6 @@ Nexora/
 
 # Respaldos de la base (pueden contener datos reales)
 respaldo_*.sql
+
+# Correos de ejemplo: traen datos reales (nombres, pólizas). Nunca al repo.
+*.eml
