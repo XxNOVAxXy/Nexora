@@ -1227,8 +1227,36 @@ def probar_conector_endpoint(payload: PruebaRequest) -> dict[str, Any]:
 
 
 TEXTO_IA_NO_DISPONIBLE = "La IA no está disponible. Puedes armar la estructura manualmente."
-# Errores de Gemini que significan "la IA no se puede usar ahora" (sin configurar, sin red, caída, cuota, clave…).
-CODIGOS_IA_NO_DISPONIBLE = {"sdk_missing", "unavailable", "sin_red", "authentication", "model_unavailable", "quota", "timeout"}
+# «Cargar imagen»: cada falla de Gemini con su propio código y motivo (nunca todo como «IA no disponible»).
+# código de gemini → (código para la pantalla, estado HTTP, motivo corto, qué hacer)
+ERRORES_ESTRUCTURA_IA = {
+    "sdk_missing": ("ia_no_configurada", 503, "IA no instalada", "Falta google-genai en el backend."),
+    "authentication": ("clave_invalida", 502, "clave no válida", "Revisa la API key en Configuración de IA."),
+    "quota": ("cuota_agotada", 429, "cuota agotada", "Espera unos minutos o revisa el plan de Gemini."),
+    "model_unavailable": ("modelo_no_disponible", 502, "modelo no disponible", "Elige otro modelo en Configuración de IA."),
+    "unavailable": ("ia_saturada", 503, "Gemini saturado o caído", "Intenta de nuevo en unos minutos."),
+    "timeout": ("tiempo_agotado", 504, "tiempo agotado", "Intenta de nuevo o con una imagen más pequeña."),
+    "sin_red": ("sin_red", 503, "sin conexión", "Revisa la conexión a internet del servidor."),
+    "parametros_no_soportados": ("parametros_no_soportados", 502, "parámetros no soportados", "Actualiza google-genai o elige otro modelo."),
+    "estructura_invalida": ("respuesta_no_valida", 422, "respuesta no válida", ""),
+    "invalid_response": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta de nuevo."),
+    "respuesta_truncada": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta con una imagen más pequeña."),
+    "respuesta_incompleta": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta de nuevo."),
+}
+# Los errores de la imagen misma (vacía, grande, otro formato, sin cuerpo reconocible) conservan su código.
+CODIGOS_IMAGEN = {"imagen_vacia", "imagen_grande", "imagen_no_soportada", "estructura_vacia"}
+
+
+def _error_estructura_ia(error: GeminiRequestError) -> HTTPException:
+    if error.code in CODIGOS_IMAGEN:
+        return HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable})
+    codigo, estado, motivo, accion = ERRORES_ESTRUCTURA_IA.get(error.code, ("error_ia", 502, "error de la IA", "Intenta de nuevo."))
+    texto = str(error).rstrip(".")
+    mensaje = f"No se pudo generar la estructura ({motivo}): {texto}." + (f" {accion}" if accion else "") + ("" if "manualmente" in texto else " También puedes armarla manualmente.")
+    logger.warning("Cargar imagen: fallo de Gemini codigo=%s detalle=%s", error.code, texto[:300])
+    return HTTPException(status_code=estado, detail={"code": codigo, "message": mensaje, "motivo": motivo, "retryable": error.retryable, "armar_manual": True})
+
+
 # Holgura para los encabezados del multipart sobre los 5 MB de la imagen.
 HOLGURA_MULTIPART = 64 * 1024
 
@@ -1255,15 +1283,16 @@ async def estructura_desde_imagen(request: Request) -> dict[str, Any]:
     try:
         return await run_in_threadpool(gemini.estructura_desde_imagen, data, media_type)
     except GeminiUnavailableError as error:
-        raise HTTPException(status_code=503, detail={"code": "ia_no_disponible", "message": TEXTO_IA_NO_DISPONIBLE}) from error
+        # De verdad no hay IA: sin API key o deshabilitada en Configuración de IA.
+        raise HTTPException(status_code=503, detail={"code": "ia_no_disponible", "message": TEXTO_IA_NO_DISPONIBLE, "motivo": "IA no configurada",
+                                                     "armar_manual": True}) from error
     except GeminiRequestError as error:
-        if error.code in CODIGOS_IA_NO_DISPONIBLE:
-            raise HTTPException(status_code=503, detail={"code": "ia_no_disponible", "message": TEXTO_IA_NO_DISPONIBLE, "motivo": str(error)}) from error
-        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+        raise _error_estructura_ia(error) from error
     except Exception as error:
-        # Solo el tipo de error: nunca el contenido de la imagen.
+        # Solo el tipo de error: su mensaje podría traer bytes de la imagen.
         logger.error("No se pudo generar la estructura desde la imagen: %s", type(error).__name__)
-        raise HTTPException(status_code=502, detail={"code": "error_ia", "message": "No se pudo generar la estructura. Intenta de nuevo o ármala manualmente."}) from error
+        raise HTTPException(status_code=502, detail={"code": "error_ia", "message": f"No se pudo generar la estructura (error inesperado: {type(error).__name__}). Intenta de nuevo o ármala manualmente.",
+                                                     "motivo": "error inesperado", "armar_manual": True}) from error
 
 
 class EliminarRequest(BaseModel):

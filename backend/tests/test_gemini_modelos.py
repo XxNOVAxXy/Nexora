@@ -3,6 +3,7 @@ real de modelos en Configuración de IA. Gemini SIMULADO (nunca se llama a la AP
 from __future__ import annotations
 
 import os
+import unittest
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -143,3 +144,45 @@ class ListaDeModelos(_Base):
     def tearDown(self) -> None:
         rehabilitar_modelo()
         super().tearDown()
+
+
+class CausaRealTests(unittest.TestCase):
+    """La causa real de cada falla del SDK queda en el log y con su propio código (sin la API key)."""
+
+    def traducir(self, error: Exception):
+        from backend.app.gemini import _traducir_error_sdk
+        with self.assertLogs("nexora.gemini", level="WARNING") as registros:
+            traducido = _traducir_error_sdk(error, "modelo-x")
+        return traducido, "\n".join(registros.output)
+
+    def test_parametros_no_soportados_por_la_version_de_google_genai(self) -> None:
+        for error in (TypeError("GenerateContentConfig.__init__() got an unexpected keyword argument 'response_mime_type'"),
+                      ValueError("400 INVALID_ARGUMENT. Invalid JSON payload received. Unknown name \"responseSchema\"")):
+            with self.subTest(error=str(error)):
+                traducido, log = self.traducir(error)
+                self.assertEqual(traducido.code, "parametros_no_soportados")
+                self.assertIn("parametros_no_soportados", log)
+
+    def test_cada_causa_con_su_codigo_y_la_clave_nunca_en_el_log(self) -> None:
+        casos = {
+            "429 RESOURCE_EXHAUSTED. quota exceeded": "quota",
+            "503 UNAVAILABLE. This model is currently experiencing high demand.": "unavailable",
+            "404 NOT_FOUND. This model models/gemini-2.5-flash-lite is no longer available to new users.": "model_unavailable",
+            "400 INVALID_ARGUMENT. API key not valid: AIzaSyFALSA1234567890abcdef": "authentication",
+            "The read operation timed out": "timeout",
+        }
+        for mensaje, codigo in casos.items():
+            with self.subTest(codigo=codigo):
+                traducido, log = self.traducir(RuntimeError(mensaje))
+                self.assertEqual(traducido.code, codigo)
+                self.assertIn(f"codigo={codigo}", log)
+                self.assertNotIn("AIzaSyFALSA", log)
+
+    def test_alternativas_por_omision_ya_no_son_los_modelos_retirados(self) -> None:
+        from backend.app.gemini import _model_candidates
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GEMINI_FALLBACK_MODELS", None)
+            candidatos = _model_candidates("gemini-3.1-flash-lite")
+        self.assertEqual(candidatos[0], "gemini-3.1-flash-lite")
+        self.assertNotIn("gemini-2.5-flash", candidatos)
+        self.assertNotIn("gemini-2.5-flash-lite", candidatos)

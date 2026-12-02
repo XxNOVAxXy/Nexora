@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ImagePlus, Loader2, PencilRuler, Sparkles, X } from 'lucide-react'
 import { EditorCuerpo } from './EditorCuerpo'
 import { ErrorApi } from './services/extraccionesApi'
-import { conectoresApi, MAX_IMAGEN_ESTRUCTURA, MIMES_IMAGEN_ESTRUCTURA, TEXTO_IA_NO_DISPONIBLE, type Conector } from './services/conectoresApi'
+import { conectoresApi, LIMITE_ESTRUCTURA_MS, MAX_IMAGEN_ESTRUCTURA, MIMES_IMAGEN_ESTRUCTURA, type Conector } from './services/conectoresApi'
 import { desdeJsonEjemplo, ESTRUCTURA_VACIA, type Estructura } from './services/cuerpoEstructura'
 import { tiposDocumentoApi } from './services/tiposDocumentoApi'
 
@@ -37,6 +37,9 @@ export function EstructuraDesdeImagen({ conectores }: { conectores: Conector[] |
   const [tipoId, setTipoId] = useState('')
   const [conectorId, setConectorId] = useState('')
   const entrada = useRef<HTMLInputElement>(null)
+  // La generación en curso: «Cancelar» o los 45 s la abortan.
+  const enCurso = useRef<{ controller: AbortController; motivo: 'cancelado' | 'tiempo' | null } | null>(null)
+  useEffect(() => () => enCurso.current?.controller.abort(), [])
 
   useEffect(() => {
     let vigente = true
@@ -64,17 +67,30 @@ export function EstructuraDesdeImagen({ conectores }: { conectores: Conector[] |
 
   const generar = async () => {
     if (!archivo) return
+    const turno = { controller: new AbortController(), motivo: null as 'cancelado' | 'tiempo' | null }
+    enCurso.current = turno
+    const reloj = setTimeout(() => { turno.motivo = 'tiempo'; turno.controller.abort() }, LIMITE_ESTRUCTURA_MS)
     setGenerando(true)
     setAviso(null)
     try {
-      const { ejemplo } = await conectoresApi.estructuraDesdeImagen(archivo)
+      const { ejemplo } = await conectoresApi.estructuraDesdeImagen(archivo, turno.controller.signal)
+      if (turno.motivo) return
       abrirEditor(desdeJsonEjemplo(JSON.stringify(ejemplo)))
       setAviso({ ok: true, texto: 'Estructura generada. Revísala y corrígela antes de usarla: todavía no se guardó.' })
     } catch (error) {
-      if (error instanceof ErrorApi && error.code === 'ia_no_disponible') setAviso({ ok: false, texto: TEXTO_IA_NO_DISPONIBLE, iaNoDisponible: true })
-      else setAviso({ ok: false, texto: mensaje(error, 'No se pudo generar la estructura.') })
-    } finally { setGenerando(false) }
+      if (turno.motivo === 'cancelado') setAviso({ ok: false, texto: 'Generación cancelada. Puedes intentarlo de nuevo o armar la estructura manualmente.', iaNoDisponible: true })
+      else if (turno.motivo === 'tiempo') setAviso({ ok: false, texto: `La IA no respondió en ${LIMITE_ESTRUCTURA_MS / 1000} s (tiempo agotado). Intenta de nuevo o arma la estructura manualmente.`, iaNoDisponible: true })
+      else {
+        // El backend manda el motivo real («cuota agotada», «modelo no disponible», «respuesta no válida»…).
+        const detalle = error instanceof ErrorApi && error.detalle && typeof error.detalle === 'object' ? error.detalle as { armar_manual?: boolean } : null
+        setAviso({ ok: false, texto: mensaje(error, 'No se pudo generar la estructura.'), iaNoDisponible: Boolean(detalle?.armar_manual) || (error instanceof ErrorApi && error.code === 'ia_no_disponible') })
+      }
+    } finally {
+      clearTimeout(reloj)
+      if (enCurso.current === turno) { enCurso.current = null; setGenerando(false) }
+    }
   }
+  const cancelar = () => { if (enCurso.current) { enCurso.current.motivo = 'cancelado'; enCurso.current.controller.abort() } }
 
   const tipo = tipos?.find((item) => item.id === tipoId) ?? null
   return <section className="panel p-5 sm:p-6" aria-labelledby="titulo-cargar-imagen">
@@ -100,6 +116,7 @@ export function EstructuraDesdeImagen({ conectores }: { conectores: Conector[] |
             <input ref={entrada} type="file" accept={MIMES_IMAGEN_ESTRUCTURA.join(',')} aria-label="Elegir imagen" className="sr-only" onChange={(evento) => elegir(evento.target.files?.[0])} />
           </label>}
         <button type="button" onClick={() => void generar()} disabled={!archivo || generando} className="btn-primary mt-3">{generando ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{generando ? 'Generando estructura…' : 'Generar estructura con IA'}</button>
+        {generando && <button type="button" onClick={cancelar} className="btn-soft ml-2 mt-3"><X size={14} />Cancelar</button>}
       </div>
 
       <div className="space-y-3">

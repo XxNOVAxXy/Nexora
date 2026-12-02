@@ -50,7 +50,7 @@ describe('Conectores → Cargar imagen', () => {
     fireEvent.change(selector, { target: { value: 'conector-portal' } })
 
     fireEvent.click(generar)
-    await waitFor(() => expect(conectores.estructuraDesdeImagen).toHaveBeenCalledWith(archivo))
+    await waitFor(() => expect(conectores.estructuraDesdeImagen).toHaveBeenCalledWith(archivo, expect.any(AbortSignal)))
     expect((await screen.findByRole('status')).textContent).toContain('todavía no se guardó')
     // Sin tipo de documento todavía no hay dónde guardarla.
     expect(screen.getByText('Elige el tipo de documento para revisar y guardar la estructura.')).toBeTruthy()
@@ -104,6 +104,51 @@ describe('Conectores → Cargar imagen', () => {
     expect(await screen.findByText('La estructura está vacía. Agrega propiedades o pega un JSON de ejemplo.')).toBeTruthy()
     fireEvent.click(within(screen.getByRole('group', { name: 'Agregar a la raíz' })).getByRole('button', { name: 'Propiedad' }))
     expect(screen.getByLabelText('Nombre de (sin nombre)')).toBeTruthy()
+  })
+
+  it('muestra el motivo real del backend («cuota agotada») y ofrece armar a mano', async () => {
+    const texto = 'No se pudo generar la estructura (cuota agotada): Gemini rechazo la solicitud por cuota o limite de velocidad. Espera unos minutos o revisa el plan de Gemini. También puedes armarla manualmente.'
+    conectores.estructuraDesdeImagen.mockRejectedValue(new ErrorApi(texto, 429, 'cuota_agotada', { code: 'cuota_agotada', message: texto, motivo: 'cuota agotada', armar_manual: true }))
+    pintar()
+    subir(imagen())
+    fireEvent.click(screen.getByRole('button', { name: 'Generar estructura con IA' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('(cuota agotada)')
+    expect(screen.getByRole('button', { name: 'Armar manualmente' })).toBeTruthy()
+    expect(screen.queryByText('Generando estructura…')).toBeNull()
+  })
+
+  it('«Cancelar» corta la generación y el botón vuelve a estar listo', async () => {
+    conectores.estructuraDesdeImagen.mockImplementation((_imagen: File, signal: AbortSignal) => new Promise((_resolver, rechazar) => {
+      signal.addEventListener('abort', () => rechazar(new DOMException('abortado', 'AbortError')))
+    }))
+    pintar()
+    subir(imagen())
+    fireEvent.click(screen.getByRole('button', { name: 'Generar estructura con IA' }))
+    expect(await screen.findByText('Generando estructura…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Generación cancelada')
+    expect(screen.getByRole('button', { name: 'Generar estructura con IA' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Cancelar' })).toBeNull()
+  })
+
+  it('nunca se queda en «Generando…» más de 45 s', async () => {
+    vi.useFakeTimers()
+    try {
+      let senal: AbortSignal | null = null
+      conectores.estructuraDesdeImagen.mockImplementation((_imagen: File, signal: AbortSignal) => new Promise((_resolver, rechazar) => {
+        senal = signal
+        signal.addEventListener('abort', () => rechazar(new DOMException('abortado', 'AbortError')))
+      }))
+      pintar()
+      subir(imagen())
+      fireEvent.click(screen.getByRole('button', { name: 'Generar estructura con IA' }))
+      await vi.advanceTimersByTimeAsync(44_000)
+      expect(screen.getByText('Generando estructura…')).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(1_100)
+      expect(senal!.aborted).toBe(true)
+      expect(screen.getByRole('alert').textContent).toContain('no respondió en 45 s (tiempo agotado)')
+      expect(screen.queryByText('Generando estructura…')).toBeNull()
+    } finally { vi.useRealTimers() }
   })
 
   it('una respuesta no válida de la IA muestra su error y no abre el editor', async () => {

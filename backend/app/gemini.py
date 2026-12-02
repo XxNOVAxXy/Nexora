@@ -466,7 +466,10 @@ class GeminiSettings:
         mime_type = validar_imagen_estructura(data, mime_type)
         model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
         # Sin esquema: la forma del cuerpo es libre. Se pide JSON y se valida antes de devolverlo.
-        ejemplo, usado = _con_reintentos(model, lambda candidato: parse_estructura(_call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None)))
+        # Tope total (modelos de respaldo y reintentos incluidos) para que la pantalla nunca se quede en «Generando…».
+        ejemplo, usado = _con_reintentos(model, lambda candidato, restante_ms: parse_estructura(
+            _call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None, espera_ms=restante_ms)),
+            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS)
         return {"ejemplo": ejemplo, "modelo": usado}
 
     def _read(self) -> dict[str, Any]:
@@ -527,26 +530,46 @@ def modelos_descartados() -> dict[str, str]:
         return dict(_descartados)
 
 
-def _con_reintentos(model: str, llamar: Any) -> tuple[Any, str]:
+def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
+    """De los errores de todos los modelos probados, el que explica la falla: el primero que NO sea «modelo no
+    disponible» (p. ej. el 503 del modelo configurado), no el 404 de la última alternativa retirada."""
+    for error in errores:
+        if error.code != "model_unavailable":
+            return error
+    return errores[0]
+
+
+def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None) -> tuple[Any, str]:
     """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios. Los
-    modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API."""
+    modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API.
+
+    Con ``limite_segundos`` la función recibe además los milisegundos que quedan (``llamar(modelo, restante_ms)``) y
+    no empieza otro intento cuando el tiempo se acabó: falla con el error más útil o con «tiempo agotado»."""
     descartados = modelos_descartados()
     candidates = [candidato for candidato in _model_candidates(model) if candidato not in descartados]
     if not candidates:
         raise GeminiRequestError(f"El modelo de Gemini no esta disponible: {model} (ni sus alternativas). Elige otro modelo en Configuracion de IA.",
                                  code="model_unavailable", status_code=502)
-    last_error: GeminiRequestError | None = None
+    fin = time.monotonic() + limite_segundos if limite_segundos else None
+    errores: list[GeminiRequestError] = []
+
+    def sin_tiempo() -> GeminiRequestError:
+        return errores and _error_mas_util(errores) or GeminiRequestError(
+            f"Gemini no respondio en {round(limite_segundos or 0)} s.", code="timeout", status_code=504, retryable=True)
+
     for candidate in candidates:
         for attempt in range(2):
+            if fin is not None and fin - time.monotonic() < 1:
+                raise sin_tiempo()
             inicio = time.perf_counter()
             try:
-                resultado = llamar(candidate)
+                resultado = llamar(candidate) if fin is None else llamar(candidate, int((fin - time.monotonic()) * 1000))
                 logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=ok", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000))
                 return resultado, candidate
             except GeminiRequestError as error:
                 # Medición: cuánto se va en cada modelo que falla antes de pasar al siguiente.
                 logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=%s", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
-                last_error = error
+                errores.append(error)
                 if error.code == "model_unavailable":
                     descartar_modelo(candidate, str(error))
                 if error.code in CODIGOS_RESPUESTA_INCOMPLETA:
@@ -554,13 +577,14 @@ def _con_reintentos(model: str, llamar: Any) -> tuple[Any, str]:
                 if not error.retryable:
                     if _is_model_error(str(error)) and candidate != candidates[-1]:
                         break
-                    raise
+                    raise _error_mas_util(errores) if error.code == "model_unavailable" else error
                 if attempt == 0:
                     time.sleep(0.5)
-    raise last_error or GeminiRequestError("Gemini no devolvio una respuesta valida.", code="invalid_response")
+    raise _error_mas_util(errores) if errores else GeminiRequestError("Gemini no devolvio una respuesta valida.", code="invalid_response")
 
 
-def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, filename: str, prompt: str | None = None, schema: Any = StatementExtraction) -> str:
+def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, filename: str, prompt: str | None = None, schema: Any = StatementExtraction,
+                     espera_ms: int | None = None) -> str:
     try:
         from google import genai
         from google.genai import types
@@ -572,7 +596,8 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
         ) from error
 
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms()))
+        espera = timeout_ms() if espera_ms is None else max(1000, min(espera_ms, timeout_ms()))
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=espera))
         if es_cuerpo(data):
             # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
             texto, imagenes = partes_para_ia(data)
@@ -607,9 +632,32 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
 
 
 def _traducir_error_sdk(error: Exception, model: str) -> GeminiRequestError:
-    """Error del SDK de Gemini → GeminiRequestError con un mensaje entendible (nunca incluye la API key)."""
+    """Error del SDK de Gemini → GeminiRequestError con un mensaje entendible (nunca incluye la API key).
+
+    La causa real queda en el log (tipo, estado HTTP y mensaje del SDK, sin la clave ni el documento)."""
     message = str(error) or "Error no especificado"
+    traducido = _clasificar_error_sdk(error, message, model)
+    logger.warning("Gemini error modelo=%s codigo=%s tipo=%s http=%s detalle=%s", model, traducido.code, type(error).__name__,
+                   _estado_http(error), _sin_clave(message)[:400])
+    return traducido
+
+
+def _sin_clave(texto: str) -> str:
+    return re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza***", texto)
+
+
+# Parámetros de la llamada que la versión instalada de google-genai (o el modelo) no acepta.
+PISTAS_PARAMETROS = ("unexpected keyword", "extra inputs are not permitted", "unknown name", "invalid json payload",
+                     "response_mime_type", "response_schema", "json mode is not enabled")
+
+
+def _clasificar_error_sdk(error: Exception, message: str, model: str) -> GeminiRequestError:
     lowered = message.lower()
+    estado = _estado_http(error)
+    if isinstance(error, TypeError) or (estado in {None, 400} and any(pista in lowered for pista in PISTAS_PARAMETROS)
+                                        and "api key" not in lowered):
+        return GeminiRequestError(f"La llamada a Gemini usa parametros que el modelo {model} o la version instalada de google-genai no aceptan.",
+                                  code="parametros_no_soportados", status_code=502)
     if "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
         return GeminiRequestError("La API key de Gemini no es valida o no tiene permisos.", code="authentication", status_code=502)
     if "429" in lowered or "quota" in lowered or "rate limit" in lowered:
@@ -1061,9 +1109,15 @@ def _sugerencias_campos(filas: list[tuple[str, list[ValorAdicional]]], documento
     return (por_fila + unicos)[:limite]
 
 
+# Alternativas cuando el modelo configurado falla (saturado, caído o retirado). gemini-2.5-flash y -lite dejaron de
+# servirse a claves nuevas (404 «no longer available to new users», aunque sigan en la lista de modelos de la API);
+# los alias «-latest» siguen al modelo vigente.
+FALLBACKS_PREDETERMINADOS = "gemini-flash-lite-latest,gemini-3.5-flash-lite"
+
+
 def _model_candidates(model: str) -> list[str]:
     configured = [model.strip()] if model.strip() else []
-    fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-2.5-flash,gemini-2.5-flash-lite").split(",")]
+    fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", FALLBACKS_PREDETERMINADOS).split(",")]
     return list(dict.fromkeys(value for value in configured + fallbacks if value))
 
 
@@ -1088,6 +1142,8 @@ def _unique_text(values: list[str]) -> list[str]:
 
 MIMES_IMAGEN_ESTRUCTURA = {"image/png", "image/jpeg", "image/webp"}
 MAX_IMAGEN_ESTRUCTURA = 5 * 1024 * 1024
+# «Cargar imagen»: espera máxima en el backend; la pantalla corta a los 45 s.
+LIMITE_ESTRUCTURA_SEGUNDOS = 40
 # Mismos límites que la estructura del cuerpo (cuerpos.MAX_PROFUNDIDAD y MAX_NODOS).
 MAX_PROFUNDIDAD_ESTRUCTURA = 8
 MAX_NODOS_ESTRUCTURA = 300

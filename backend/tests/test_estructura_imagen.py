@@ -78,8 +78,9 @@ class GenerarEstructuraTests(_Base):
                 respuesta = self.subir()
                 self.assertEqual(respuesta.status_code, 422, respuesta.text)
                 detalle = respuesta.json()["detail"]
-                self.assertEqual(detalle["code"], "estructura_invalida")
+                self.assertEqual((detalle["code"], detalle["motivo"]), ("respuesta_no_valida", "respuesta no válida"))
                 self.assertIn("JSON", detalle["message"])
+                self.assertTrue(detalle["armar_manual"])
                 self.assertEqual(llamada.call_count, 1)
 
     def test_imagen_sin_cuerpo_reconocible(self) -> None:
@@ -96,13 +97,60 @@ class GenerarEstructuraTests(_Base):
         self.assertEqual(respuesta.json()["detail"]["message"], "La IA no está disponible. Puedes armar la estructura manualmente.")
         llamada.assert_not_called()
 
-    def test_ia_no_disponible_por_caida_o_sin_red(self) -> None:
-        for codigo in ("unavailable", "sin_red", "sdk_missing", "quota"):
+    def test_cada_falla_de_gemini_da_su_motivo_real_y_no_ia_no_disponible(self) -> None:
+        casos = {
+            "unavailable": (503, "ia_saturada", "Gemini saturado o caído"),
+            "sin_red": (503, "sin_red", "sin conexión"),
+            "sdk_missing": (503, "ia_no_configurada", "IA no instalada"),
+            "quota": (429, "cuota_agotada", "cuota agotada"),
+            "authentication": (502, "clave_invalida", "clave no válida"),
+            "model_unavailable": (502, "modelo_no_disponible", "modelo no disponible"),
+            "timeout": (504, "tiempo_agotado", "tiempo agotado"),
+            "parametros_no_soportados": (502, "parametros_no_soportados", "parámetros no soportados"),
+            "invalid_response": (502, "respuesta_no_valida", "respuesta no válida"),
+        }
+        for codigo, (estado, esperado, motivo) in casos.items():
             with self.subTest(codigo=codigo):
-                error = GeminiRequestError("falla", code=codigo, status_code=503, retryable=False)
+                from backend.app.gemini import rehabilitar_modelo
+                rehabilitar_modelo()
+                error = GeminiRequestError(f"falla {codigo}", code=codigo, status_code=503, retryable=False)
                 self.ia(*[error] * 4)
-                respuesta = self.subir()
-                self.assertEqual((respuesta.status_code, respuesta.json()["detail"]["code"]), (503, "ia_no_disponible"))
+                with self.assertLogs("nexora.correo", level=logging.WARNING) as registros:
+                    respuesta = self.subir()
+                detalle = respuesta.json()["detail"]
+                self.assertEqual((respuesta.status_code, detalle["code"], detalle["motivo"]), (estado, esperado, motivo))
+                self.assertIn(f"falla {codigo}", detalle["message"])
+                self.assertTrue(detalle["armar_manual"])
+                # La causa real queda en el log.
+                self.assertTrue(any(f"codigo={codigo}" in linea for linea in registros.output))
+
+    def test_el_503_del_modelo_configurado_no_queda_tapado_por_el_404_de_la_alternativa(self) -> None:
+        caida = GeminiRequestError("Gemini no esta disponible por ahora (503) con el modelo modelo-principal.", code="unavailable", status_code=503, retryable=True)
+        retirado = GeminiRequestError("El modelo de Gemini no esta disponible: modelo-respaldo.", code="model_unavailable", status_code=502)
+        llamada = self.ia(caida, caida, retirado)
+        respuesta = self.subir()
+        self.assertEqual(llamada.call_count, 3)
+        detalle = respuesta.json()["detail"]
+        self.assertEqual((respuesta.status_code, detalle["code"]), (503, "ia_saturada"))
+        self.assertIn("(503) con el modelo modelo-principal", detalle["message"])
+
+    def test_tope_total_de_40_s_entre_reintentos_y_alternativas(self) -> None:
+        from backend.app import gemini as modulo
+        reloj = [0.0]
+        caida = GeminiRequestError("Gemini no esta disponible por ahora (503).", code="unavailable", status_code=503, retryable=True)
+
+        def lenta(*_args, **kwargs):
+            # Cada intento consume 25 s del tope y recibe como espera solo lo que queda.
+            esperas.append(kwargs["espera_ms"])
+            reloj[0] += 25
+            raise caida
+        esperas: list[int] = []
+        with patch("backend.app.gemini._call_gemini_sdk", side_effect=lenta), patch.object(modulo.time, "monotonic", lambda: reloj[0]):
+            respuesta = self.subir()
+        self.assertEqual(len(esperas), 2)
+        self.assertEqual(esperas[0], 40000)
+        self.assertEqual(esperas[1], 15000)
+        self.assertEqual(respuesta.json()["detail"]["code"], "ia_saturada")
 
 
 class ValidacionDeLaImagenTests(_Base):
