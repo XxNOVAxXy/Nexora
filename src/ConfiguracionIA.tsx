@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Check, CheckCircle2, CircleAlert, Gem, Loader2, PlugZap, ShieldCheck, X } from 'lucide-react'
-import { geminiApi, type GeminiStatus, type PruebaConexionIa } from './services/geminiApi'
+import { Check, CheckCircle2, CircleAlert, Gem, ListChecks, Loader2, PlugZap, ShieldCheck, X } from 'lucide-react'
+import { geminiApi, type GeminiStatus, type ModelosIa, type PruebaConexionIa } from './services/geminiApi'
 
 /** Proveedores de IA. Solo Gemini está implementado; la lista deja la pantalla lista para agregar otros. */
 export const PROVEEDORES_IA = [
@@ -13,6 +13,16 @@ export const MODELOS_GEMINI = [
   { id: 'gemini-3.1-flash-lite', nombre: 'Gemini 3.1 Flash Lite · respaldo' },
   { id: 'gemini-3.8-flash', nombre: 'Gemini 3.8 Flash · documentos complejos' },
 ]
+
+/** Opciones del selector: las de siempre, el modelo actual y, tras «Consultar modelos», los que la API ofrece de verdad. */
+function opcionesModelo(actual: string, modelos: ModelosIa | null) {
+  const lista: { id: string; nombre: string }[] = [...MODELOS_GEMINI]
+  for (const m of [{ id: actual, nombre: actual }, ...(modelos?.disponibles ?? []).filter((d) => d.id.startsWith('gemini'))]) {
+    if (!lista.some((otro) => otro.id === m.id)) lista.push(m)
+  }
+  const noExisten = new Set((modelos?.modelos ?? []).filter((m) => !m.existe).map((m) => m.id))
+  return lista.map((m) => (noExisten.has(m.id) ? { ...m, nombre: `${m.nombre} (no existe)` } : m))
+}
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 
@@ -32,7 +42,8 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   const [apiKey, setApiKey] = useState('')
   const [modelo, setModelo] = useState(MODELOS_GEMINI[0].id)
   const [prueba, setPrueba] = useState<PruebaConexionIa | null>(null)
-  const [ocupado, setOcupado] = useState<'probar' | 'guardar' | 'desactivar' | null>(null)
+  const [ocupado, setOcupado] = useState<'probar' | 'guardar' | 'desactivar' | 'modelos' | null>(null)
+  const [modelos, setModelos] = useState<ModelosIa | null>(null)
 
   const aplicar = (valor: GeminiStatus) => {
     setEstado(valor)
@@ -53,6 +64,11 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
     if (!apiKey.trim() && !estado?.configured) { onError('Escribe una API key de Gemini para activar la integración.'); return }
     setOcupado('guardar')
     try { aplicar(await geminiApi.save(apiKey, modelo)); setApiKey(''); onNotice('La IA quedó configurada y activada.') } catch (error) { onError(mensaje(error, 'No se pudo guardar la configuración de IA.')) } finally { setOcupado(null) }
+  }
+  /** «Consultar modelos»: la lista real de la API; marca los que no existen (y ya no se intentan en cada documento). */
+  const consultarModelos = async () => {
+    setOcupado('modelos')
+    try { setModelos(await geminiApi.modelos()) } catch (error) { onError(mensaje(error, 'No se pudo consultar la lista de modelos.')) } finally { setOcupado(null) }
   }
   const alternarComparar = async () => {
     if (!estado) return
@@ -82,7 +98,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
           <input type="password" value={apiKey} onChange={(evento) => { setApiKey(evento.target.value); setPrueba(null) }} className="input" placeholder={estado?.maskedKey ?? 'Pega aquí tu API key'} autoComplete="new-password" aria-label="API key" /></label>
         <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Modelo</span>
           <select value={modelo} onChange={(evento) => { setModelo(evento.target.value); setPrueba(null) }} className="input" aria-label="Modelo">
-            {[...MODELOS_GEMINI, ...(MODELOS_GEMINI.some((m) => m.id === modelo) ? [] : [{ id: modelo, nombre: modelo }])].map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
+            {opcionesModelo(modelo, modelos).map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}
           </select></label>
       </div>
       {estado?.configured && <p className="mt-3 text-xs text-slate-500">Key guardada: <span data-testid="key-guardada">{estado.maskedKey}</span>{apiKey.trim() ? ' · se probará la key escrita' : ''}</p>}
@@ -95,6 +111,27 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
         {prueba.ok ? <CheckCircle2 size={15} /> : <CircleAlert size={15} />}
         {prueba.ok ? `Conectado · ${prueba.modelo} · ${prueba.latencia_ms} ms (key ${prueba.clave})` : `Sin conexión: ${prueba.mensaje}`}
       </p>}
+    </section>
+    <section className="panel p-5 sm:p-6" aria-labelledby="titulo-modelos-ia">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><h3 id="titulo-modelos-ia" className="font-display text-base font-bold text-ink">Modelos disponibles</h3>
+          <p className="mt-1 text-xs text-slate-500">Consulta a la API qué modelos puede usar la key guardada. Un modelo que no existe ya no se intenta en cada documento.</p></div>
+        <button type="button" onClick={() => void consultarModelos()} className="btn-soft" disabled={ocupado !== null || !estado?.configured}>{ocupado === 'modelos' ? <Loader2 size={14} className="animate-spin" /> : <ListChecks size={14} />}Consultar modelos</button>
+      </div>
+      {modelos && <div className="mt-4 space-y-3">
+        <ul aria-label="Modelo configurado y alternativas" className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+          {modelos.modelos.map((m) => <li key={m.id} className="flex items-center justify-between gap-3 px-3.5 py-2 text-xs">
+            <span><span className="font-semibold text-ink">{m.id}</span> <span className="text-slate-400">· {m.rol === 'configurado' ? 'configurado' : 'alternativa'}</span></span>
+            {m.existe
+              ? <span data-testid={`modelo-${m.id}`} className="flex items-center gap-1 font-semibold text-emerald-700"><CheckCircle2 size={14} />Disponible</span>
+              : <span data-testid={`modelo-${m.id}`} className="flex items-center gap-1 font-semibold text-red-700"><CircleAlert size={14} />No existe · no se intentará</span>}
+          </li>)}
+        </ul>
+        <p className="text-[11px] text-slate-500">Espera máxima por intento: {modelos.timeout_segundos} s (GEMINI_TIMEOUT_SEGUNDOS en el .env).</p>
+        <details className="text-xs text-slate-600"><summary className="cursor-pointer font-semibold">{modelos.disponibles.length} modelos disponibles para esta key</summary>
+          <ul aria-label="Modelos disponibles para la key" className="mt-2 flex flex-wrap gap-1.5">{modelos.disponibles.map((m) => <li key={m.id} className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px]" title={m.nombre}>{m.id}</li>)}</ul>
+        </details>
+      </div>}
     </section>
     <section className="panel p-5 sm:p-6" aria-labelledby="titulo-comparar-auto">
       <div className="flex items-start justify-between gap-4">

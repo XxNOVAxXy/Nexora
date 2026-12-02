@@ -67,6 +67,16 @@ def _acceso_temporal(_recepcion_temporal):
 
 
 @pytest.fixture(autouse=True)
+def _modelos_gemini_sin_descartes():
+    """Los modelos descartados por la sesión (404) son estado del proceso: cada prueba empieza sin ninguno."""
+    from backend.app.gemini import rehabilitar_modelo
+
+    rehabilitar_modelo()
+    yield
+    rehabilitar_modelo()
+
+
+@pytest.fixture(autouse=True)
 def _recepcion_temporal():
     from backend.app import main
 

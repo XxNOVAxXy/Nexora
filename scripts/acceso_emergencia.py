@@ -1,6 +1,7 @@
 """Recuperar el acceso a Nexora si nadie puede entrar (se corre en el servidor, no desde la pantalla).
 
 - ``apagar``: apaga el login (Nexora vuelve a no pedir nada). Queda en la bitácora a nombre de ``sistema``.
+- ``encender``: vuelve a encender el login después de ``apagar`` (la pantalla ya no tiene el interruptor).
 - ``restablecer <correo>``: pide una contraseña nueva (sin mostrarla), desbloquea al usuario, lo reactiva y cierra sus
   sesiones. Para un usuario de antes de P-0 que aún no tiene correo, sirve su nombre de usuario.
 - ``superadmin <correo> [--nombre "..."]``: crea el SuperAdmin (el primer administrador) si todavía no hay ninguno. Si ya
@@ -10,6 +11,7 @@
 Usa el mismo almacenamiento que el backend (``NEXORA_ALMACEN`` del .env). Uso, desde la carpeta del proyecto::
 
     python scripts/acceso_emergencia.py apagar
+    python scripts/acceso_emergencia.py encender
     python scripts/acceso_emergencia.py restablecer admin@empresa.com
     python scripts/acceso_emergencia.py superadmin admin@empresa.com --nombre "Ana López"
 """
@@ -59,6 +61,7 @@ def main(argumentos: list[str] | None = None, *, leer_contrasena=getpass.getpass
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="accion", required=True)
     sub.add_parser("apagar", help="Apaga el login.")
+    sub.add_parser("encender", help="Vuelve a encender el login (después de apagar).")
     restablecer = sub.add_parser("restablecer", help="Pone una contraseña nueva a un usuario y lo desbloquea.")
     restablecer.add_argument("usuario", help="Correo del usuario (o su nombre de usuario si aún no tiene correo).")
     superadmin = sub.add_parser("superadmin", help="Crea el SuperAdmin si todavía no hay ninguno.")
@@ -74,6 +77,11 @@ def main(argumentos: list[str] | None = None, *, leer_contrasena=getpass.getpass
         config.guardar({"habilitado": False}, por=POR)
         repos.eventos.registrar(None, etapa="login", codigo="login_deshabilitado", mensaje="Login apagado con el script de emergencia.", origen="manual")
         print("Login apagado. Nexora ya no pide correo y contraseña.")
+        return 0
+    if args.accion == "encender":
+        config.guardar({"habilitado": True}, por=POR)
+        repos.eventos.registrar(None, etapa="login", codigo="login_habilitado", mensaje="Login encendido con el script de emergencia.", origen="manual")
+        print("Login encendido. Nexora vuelve a pedir correo y contraseña.")
         return 0
     if args.accion == "superadmin":
         return _superadmin(repos, config, args.correo, args.nombre, leer_contrasena)
@@ -120,7 +128,8 @@ def _superadmin(repos, config: ConfigAcceso, correo_texto: str, nombre: str, lee
         repos.usuarios.crear({**datos, "usuario": afectado, "nombre": " ".join(nombre.split()) or "Administrador", "correo": correo, "creado": ahora})
     repos.eventos.registrar(None, etapa="login", codigo="superadmin_creado", mensaje=f"SuperAdmin {afectado} ({correo}) creado con el script de emergencia.",
                             origen="manual")
-    print(f"SuperAdmin {correo} listo. Para que Nexora pida correo y contraseña, enciende el login en Configuración → Acceso.")
+    extra = "" if config.leer()["habilitado"] else " El login está apagado por emergencia: enciéndelo con «acceso_emergencia.py encender»."
+    print(f"SuperAdmin {correo} listo: ya puede entrar a Nexora con su correo y contraseña.{extra}")
     return 0
 
 

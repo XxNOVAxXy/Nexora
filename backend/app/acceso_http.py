@@ -99,6 +99,7 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("POST", "/api/gemini/config"): IA,
     ("DELETE", "/api/gemini/config"): IA,
     ("POST", "/api/gemini/probar"): IA,
+    ("GET", "/api/gemini/modelos"): IA,
     ("PUT", "/api/gemini/comparar-auto"): IA,
     ("GET", "/api/configuracion/remitentes"): CORREOS + CUENTA_CORREO,
     ("PUT", "/api/configuracion/remitentes"): CUENTA_CORREO,

@@ -317,3 +317,7 @@ def test_script_de_emergencia_apaga_y_restablece(cliente: TestClient, _acceso_te
     assert script.main(["apagar"], repositorios=repos, config=_acceso_temporal.config) == 0
     assert _acceso_temporal.config.leer()["habilitado"] is False
     assert {"contrasena_restablecida", "login_deshabilitado"} <= {e["codigo"] for e in eventos_acceso()}
+    # Sin interruptor en la pantalla, el mismo script lo vuelve a encender.
+    assert script.main(["encender"], repositorios=repos, config=_acceso_temporal.config) == 0
+    assert _acceso_temporal.config.leer()["habilitado"] is True
+    assert "login_habilitado" in {e["codigo"] for e in eventos_acceso()}

@@ -241,7 +241,30 @@ class GeminiSettings:
         key = api_key.strip() if api_key and api_key.strip() else values.get("apiKey", "")
         # Se conservan las demás opciones guardadas (p. ej. la comparación automática).
         self._write({**values, "apiKey": key, "model": model.strip(), "enabled": True})
+        # Configuración nueva (otra key u otro modelo): se vuelve a intentar con todos los modelos.
+        rehabilitar_modelo()
         return self.status()
+
+    def modelos(self) -> dict[str, Any]:
+        """Modelos que la API key guardada puede usar (lista de la API) y, para el configurado y sus alternativas,
+        si existen. Los que no existen quedan descartados por la sesión; los que sí, se rehabilitan."""
+        values = self._read()
+        key = values.get("apiKey", "")
+        if not key:
+            raise GeminiUnavailableError("No hay una API key guardada: guarda una para consultar los modelos.")
+        disponibles = _listar_modelos_sdk(key)
+        ids = {item["id"] for item in disponibles}
+        configurado = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        revisados = []
+        for indice, modelo in enumerate(_model_candidates(configurado)):
+            existe = modelo in ids
+            if existe:
+                rehabilitar_modelo(modelo)
+            else:
+                descartar_modelo(modelo, f"El modelo de Gemini no existe para esta API key: {modelo}.")
+            revisados.append({"id": modelo, "rol": "configurado" if indice == 0 else "alternativa", "existe": existe})
+        return {"disponibles": sorted(disponibles, key=lambda item: item["id"]), "modelos": revisados, "descartados": modelos_descartados(),
+                "timeout_segundos": timeout_ms() // 1000}
 
     def probar(self, api_key: str | None, model: str) -> dict[str, Any]:
         """Prueba de conexión con la key escrita o, si viene vacía, la guardada. No guarda nada ni devuelve la key."""
@@ -253,9 +276,12 @@ class GeminiSettings:
             _probar_sdk(key, model.strip())
         except GeminiRequestError as error:
             logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", model, error.code)
+            if error.code == "model_unavailable":
+                descartar_modelo(model.strip(), str(error))
             return {"ok": False, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": None, "codigo": error.code, "mensaje": str(error),
                     "clave": "escrita" if (api_key or "").strip() else "guardada"}
         latencia = int((time.monotonic() - inicio) * 1000)
+        rehabilitar_modelo(model.strip())
         logger.info("Prueba de conexion de Gemini correcta model=%s latencia_ms=%d", model, latencia)
         return {"ok": True, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": latencia, "codigo": None,
                 "mensaje": f"Conexion correcta con {model.strip()}.", "clave": "escrita" if (api_key or "").strip() else "guardada"}
@@ -460,9 +486,55 @@ class GeminiSettings:
         self.path.write_text(json.dumps(values, indent=2), encoding="utf-8")
 
 
+# --- Modelos descartados por la sesión del backend ----------------------------------------------------
+# Un modelo que respondió "no disponible / no encontrado" (404) no se vuelve a intentar en cada documento: queda aquí
+# hasta que se reinicie el backend, se guarde la configuración de IA, una prueba de conexión con él salga bien o la
+# lista de modelos de la API diga que sí existe.
+_descartados: dict[str, str] = {}
+_descartados_lock = threading.Lock()
+TIMEOUT_SEGUNDOS_PREDETERMINADO = 30
+
+
+def timeout_ms() -> int:
+    """Espera máxima por intento a Gemini: ``GEMINI_TIMEOUT_SEGUNDOS`` (30 s por omisión, de 5 a 600)."""
+    valor = os.getenv("GEMINI_TIMEOUT_SEGUNDOS", "").strip()
+    try:
+        segundos = int(valor) if valor else TIMEOUT_SEGUNDOS_PREDETERMINADO
+    except ValueError:
+        logger.warning("GEMINI_TIMEOUT_SEGUNDOS no es un entero (%r); se usan %d s.", valor, TIMEOUT_SEGUNDOS_PREDETERMINADO)
+        segundos = TIMEOUT_SEGUNDOS_PREDETERMINADO
+    return max(5, min(segundos, 600)) * 1000
+
+
+def descartar_modelo(modelo: str, motivo: str) -> None:
+    with _descartados_lock:
+        if modelo not in _descartados:
+            logger.warning("Gemini: el modelo %s no esta disponible; se descarta por esta sesion", modelo)
+        _descartados[modelo] = motivo[:200]
+
+
+def rehabilitar_modelo(modelo: str | None = None) -> None:
+    """Quita un modelo (o todos, sin argumento) de los descartados."""
+    with _descartados_lock:
+        if modelo is None:
+            _descartados.clear()
+        else:
+            _descartados.pop(modelo, None)
+
+
+def modelos_descartados() -> dict[str, str]:
+    with _descartados_lock:
+        return dict(_descartados)
+
+
 def _con_reintentos(model: str, llamar: Any) -> tuple[Any, str]:
-    """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios."""
-    candidates = _model_candidates(model)
+    """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios. Los
+    modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API."""
+    descartados = modelos_descartados()
+    candidates = [candidato for candidato in _model_candidates(model) if candidato not in descartados]
+    if not candidates:
+        raise GeminiRequestError(f"El modelo de Gemini no esta disponible: {model} (ni sus alternativas). Elige otro modelo en Configuracion de IA.",
+                                 code="model_unavailable", status_code=502)
     last_error: GeminiRequestError | None = None
     for candidate in candidates:
         for attempt in range(2):
@@ -475,6 +547,8 @@ def _con_reintentos(model: str, llamar: Any) -> tuple[Any, str]:
                 # Medición: cuánto se va en cada modelo que falla antes de pasar al siguiente.
                 logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=%s", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
                 last_error = error
+                if error.code == "model_unavailable":
+                    descartar_modelo(candidate, str(error))
                 if error.code in CODIGOS_RESPUESTA_INCOMPLETA:
                     raise
                 if not error.retryable:
@@ -498,7 +572,7 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
         ) from error
 
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=90000))
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_ms()))
         if es_cuerpo(data):
             # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
             texto, imagenes = partes_para_ia(data)
@@ -556,6 +630,30 @@ def _traducir_error_sdk(error: Exception, model: str) -> GeminiRequestError:
 
 
 PRUEBA_TIMEOUT_MS = 20000
+
+
+def _listar_modelos_sdk(api_key: str) -> list[dict[str, Any]]:
+    """Modelos que la API key puede usar para generar contenido: [{id, nombre}] (sin el prefijo ``models/``)."""
+    try:
+        from google import genai
+        from google.genai import types
+    except ImportError as error:
+        raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
+    try:
+        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        salida: list[dict[str, Any]] = []
+        for modelo in client.models.list():
+            acciones = [str(a) for a in (getattr(modelo, "supported_actions", None) or [])]
+            if acciones and not any("generatecontent" in a.lower() for a in acciones):
+                continue
+            ident = str(getattr(modelo, "name", "") or "").removeprefix("models/")
+            if ident:
+                salida.append({"id": ident, "nombre": str(getattr(modelo, "display_name", "") or ident)})
+        return salida
+    except GeminiRequestError:
+        raise
+    except Exception as error:
+        raise _traducir_error_sdk(error, "lista de modelos") from error
 
 
 def _probar_sdk(api_key: str, model: str) -> None:

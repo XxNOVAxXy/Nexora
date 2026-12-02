@@ -148,11 +148,43 @@ Comprueba: `curl http://127.0.0.1:8000/api/health` → `{"status":"ok","service"
 
 ## 9. Primer arranque
 
-1. Entra a Nexora como administrador y configura la cuenta de correo en **Correos → Correo** (IMAP; para Gmail: `imap.gmail.com`, SSL/TLS, puerto 993 y una contraseña de aplicación).
-2. Enciende el login en Configuración → Acceso: pide crear el primer administrador (el **SuperAdmin**, con su correo).
-   Después, en Usuarios, agrega a los demás (se entra con el correo). Si alguien queda fuera:
-   `.\.venv\Scripts\python.exe scripts\acceso_emergencia.py apagar` (o `restablecer <correo>`; si todavía no hay SuperAdmin, `superadmin <correo> --nombre "..."` lo crea).
-3. Revisa el log del backend: no debe haber avisos `Configuración de producción: ...`.
+### 9.1 Crear el primer administrador (SuperAdmin)
+
+El login de Nexora está **siempre encendido** (ya no hay interruptor en Configuración). En una instalación nueva no
+hay usuarios, así que nadie puede entrar hasta crear el primer administrador, el **SuperAdmin**, desde la consola
+del servidor. Córrelo en la carpeta del proyecto, con el mismo `.env` que usa el backend:
+
+```powershell
+# Windows (PowerShell), en C:\nexora
+.\.venv\Scripts\python.exe scripts\acceso_emergencia.py superadmin admin@empresa.com --nombre "Ana López"
+```
+
+```bash
+# Linux, en /opt/nexora
+sudo -u nexora .venv/bin/python scripts/acceso_emergencia.py superadmin admin@empresa.com --nombre "Ana López"
+```
+
+- Pide la contraseña dos veces, sin mostrarla (mismas reglas que en Usuarios).
+- Crea el usuario como administrador y SuperAdmin. Si ese correo ya existía, lo vuelve administrador y SuperAdmin.
+- Si ya hay un SuperAdmin no hace nada: para recuperar su acceso usa `restablecer <correo>`.
+- Queda en la bitácora a nombre de `sistema (script de emergencia)`.
+
+### 9.2 Después
+
+1. Entra a Nexora con ese correo y contraseña.
+2. Configura la cuenta de correo en **Correos → Correo** (IMAP; para Gmail: `imap.gmail.com`, SSL/TLS, puerto 993 y una
+   contraseña de aplicación). «Comprobar conexión» la prueba sin guardar.
+3. En **Usuarios**, agrega a los demás (se entra con el correo).
+4. En **Configuración → Configuración de IA**, guarda la API key y pulsa «Consultar modelos»: muestra qué modelos
+   existen para esa key y marca los que no (esos ya no se intentan en cada documento). La espera máxima por intento
+   es `GEMINI_TIMEOUT_SEGUNDOS` (30 s por omisión).
+5. Revisa el log del backend: no debe haber avisos `Configuración de producción: ...`.
+
+### 9.3 Si alguien queda fuera
+
+- `scripts\acceso_emergencia.py restablecer <correo>`: contraseña nueva, desbloquea y reactiva al usuario.
+- Último recurso: `scripts\acceso_emergencia.py apagar` (Nexora deja de pedir sesión) y, cuando se resuelva,
+  `scripts\acceso_emergencia.py encender`.
 
 ## 10. Actualizar a una versión nueva
 

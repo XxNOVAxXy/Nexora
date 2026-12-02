@@ -326,6 +326,18 @@ def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+@app.get("/api/gemini/modelos")
+def modelos_gemini() -> dict[str, Any]:
+    """Configuración de IA > «Modelos disponibles»: la lista real de modelos de la API (con la key guardada) y si el
+    modelo configurado y sus alternativas existen. Los que no existen ya no se intentan en cada documento."""
+    try:
+        return gemini.modelos()
+    except GeminiUnavailableError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except GeminiRequestError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+
+
 class CompararAutoRequest(BaseModel):
     activo: bool
 

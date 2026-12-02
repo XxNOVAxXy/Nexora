@@ -655,7 +655,7 @@ class ServicioAcceso:
 
     def _propio(self, actor: dict[str, Any]) -> dict[str, Any]:
         if actor.get("sistema") or actor.get("id") is None:
-            raise ErrorAcceso("Con el login apagado no hay perfil: enciéndelo en Configuración → Acceso.", codigo="sin_perfil", estado_http=409)
+            raise ErrorAcceso("Con el login apagado no hay perfil: enciéndelo con scripts/acceso_emergencia.py encender.", codigo="sin_perfil", estado_http=409)
         return self._obtener(str(actor["id"]))
 
     def perfil(self, actor: dict[str, Any]) -> dict[str, Any]:

@@ -3,8 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GeminiStatus, PruebaConexionIa } from './services/geminiApi'
 
-const { statusMock, saveMock, disableMock, probarMock, compararAutoMock } = vi.hoisted(() => ({ statusMock: vi.fn(), saveMock: vi.fn(), disableMock: vi.fn(), probarMock: vi.fn(), compararAutoMock: vi.fn() }))
-vi.mock('./services/geminiApi', () => ({ geminiApi: { status: statusMock, save: saveMock, disable: disableMock, probar: probarMock, compararAuto: compararAutoMock } }))
+const { statusMock, saveMock, disableMock, probarMock, compararAutoMock, modelosMock } = vi.hoisted(() => ({ statusMock: vi.fn(), saveMock: vi.fn(), disableMock: vi.fn(), probarMock: vi.fn(), compararAutoMock: vi.fn(), modelosMock: vi.fn() }))
+vi.mock('./services/geminiApi', () => ({ geminiApi: { status: statusMock, save: saveMock, disable: disableMock, probar: probarMock, compararAuto: compararAutoMock, modelos: modelosMock } }))
 
 const { SeccionConfiguracionIA, PROVEEDORES_IA } = await import('./ConfiguracionIA')
 
@@ -77,5 +77,30 @@ describe('Configuración de IA', () => {
     expect(saveMock).toHaveBeenCalledWith('AIzaNueva-1234567890', 'gemini-3.5-flash-lite')
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('')
     expect(screen.getByTestId('key-guardada').textContent).toBe('....7890')
+  })
+
+  it('«Consultar modelos» muestra los disponibles de la API y marca los que no existen', async () => {
+    modelosMock.mockResolvedValue({
+      disponibles: [{ id: 'gemini-3.5-flash-lite', nombre: 'Gemini 3.5 Flash Lite' }, { id: 'gemini-4.0-flash', nombre: 'Gemini 4.0 Flash' }],
+      modelos: [{ id: 'gemini-3.5-flash-lite', rol: 'configurado', existe: true }, { id: 'gemini-2.5-flash-lite', rol: 'alternativa', existe: false }],
+      descartados: { 'gemini-2.5-flash-lite': 'El modelo de Gemini no existe para esta API key.' },
+      timeout_segundos: 30,
+    })
+    pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.click(screen.getByRole('button', { name: 'Consultar modelos' }))
+    expect((await screen.findByTestId('modelo-gemini-3.5-flash-lite')).textContent).toBe('Disponible')
+    expect(screen.getByTestId('modelo-gemini-2.5-flash-lite').textContent).toBe('No existe · no se intentará')
+    expect(screen.getByText(/Espera máxima por intento: 30 s/)).toBeTruthy()
+    // El selector ofrece también los modelos reales de la API.
+    const opciones = Array.from((screen.getByLabelText('Modelo') as HTMLSelectElement).options).map((o) => o.value)
+    expect(opciones).toContain('gemini-4.0-flash')
+  })
+
+  it('sin key guardada no se pueden consultar los modelos', async () => {
+    statusMock.mockResolvedValue({ ...guardado, configured: false, enabled: false, maskedKey: null })
+    pintar()
+    await waitFor(() => expect(screen.getByTestId('estado-ia').textContent).toBe('Desactivada'))
+    expect((screen.getByRole('button', { name: 'Consultar modelos' }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

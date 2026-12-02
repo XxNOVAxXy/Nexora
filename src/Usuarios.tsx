@@ -317,7 +317,7 @@ export function UsuariosPage() {
         <button type="button" onClick={() => { setAviso(null); setModal({ usuario: null }) }} className="btn-primary"><UserPlus size={15} />Agregar usuario</button>
       </div>
     </Encabezado>
-    {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero Nexora no los pide hasta que lo enciendas en Configuración → Acceso.</div>}
+    {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero Nexora no los pide hasta que se encienda con scripts/acceso_emergencia.py encender.</div>}
     {sinCorreo > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{sinCorreo === 1 ? 'Un usuario de esta página no tiene' : `${sinCorreo} usuarios de esta página no tienen`} correo: mientras tanto entra{sinCorreo === 1 ? '' : 'n'} con su usuario de antes. Captúralo con «Editar».</div>}
     <Avisos error={error} aviso={aviso} />
 

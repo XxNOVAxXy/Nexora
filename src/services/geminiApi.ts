@@ -58,6 +58,15 @@ export type RespuestaLlenarCampo = {
   valor_documento?: string
 }
 
+/** «Modelos disponibles»: la lista real de la API y si el modelo configurado y sus alternativas existen. */
+export type ModelosIa = {
+  disponibles: { id: string; nombre: string }[]
+  modelos: { id: string; rol: 'configurado' | 'alternativa'; existe: boolean }[]
+  /** Modelos que ya no se intentan en esta sesión del backend (respondieron 404 / no existen), con el motivo. */
+  descartados: Record<string, string>
+  timeout_segundos: number
+}
+
 export type FilaParaCampo = Pick<Transaccion, 'fecha' | 'concepto' | 'referencia' | 'cargo' | 'abono'>
 
 const SIN_BACKEND = 'No se pudo contactar FastAPI para la extracción con Gemini.'
@@ -102,6 +111,8 @@ export const geminiApi = {
     const key = apiKey.trim()
     return request<PruebaConexionIa>('/gemini/probar', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
   },
+  /** Consulta la lista de modelos de la API con la key guardada (no gasta tokens). */
+  modelos: () => request<ModelosIa>('/gemini/modelos'),
   /** `forzar` ignora la caché del backend (re-extracción); `signal` cancela la petición al cambiar de documento. */
   /** `campos` son los nombres de las columnas manuales que Gemini debe buscar en el documento. */
   /** Sin `tipoId` el backend detecta el tipo (reglas o IA); con `tipoId` extrae con ese tipo. */
