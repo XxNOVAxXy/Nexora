@@ -264,5 +264,50 @@ class ApiDocumentosConError(unittest.TestCase):
         self.assertEqual([d["message_id"] for d in restantes], ["m30"])
 
 
+    def _estado(self, message_id: str) -> tuple[str, str | None]:
+        return main.recepcion.estado(main.recepcion.documentos.obtener(EMAIL, message_id, "1"))
+
+    def _en_error(self) -> list[str]:
+        return [d["message_id"] for d in self.api.get("/api/bandeja", params={"estado": "error"}).json()["documentos"]]
+
+    def test_extraer_y_guardar_a_mano_deja_estado_final(self) -> None:
+        """Caso INFONAVIT: «Extraer» con IA y «Guardar» a mano; antes se quedaba en leido («no terminó de procesarse»)."""
+        self.gmail.correo_con("m40", [("att-40", pdf_con_texto(), "application/pdf", "INFONAVIT (1).png")])
+        respuesta = self.api.post("/api/gemini/extract", json={"messageId": "m40", "attachmentId": "att-40", "partId": "1"})
+        self.assertEqual(respuesta.status_code, 200, respuesta.text)
+        self.assertEqual(self._estado("m40"), ("leido", None))  # extraído pero aún sin guardar: sigue con «Reintentar»
+        guardado = self.api.put("/api/extracciones/m40/1", json={"version_base": None, "estado": "revisado", "confirmar_problemas": True, "filename": "INFONAVIT (1).png"})
+        self.assertEqual(guardado.status_code, 200, guardado.text)
+        self.assertEqual(self._estado("m40"), ("extraido", None))
+        self.assertNotIn("m40", self._en_error())
+        # Un fallo posterior de «Extraer» no baja un documento ya extraído.
+        self.gemini.fallar = ERROR_502
+        self.assertEqual(self.api.post("/api/gemini/extract", json={"messageId": "m40", "attachmentId": "att-40", "partId": "1", "forzar": True}).status_code, 502)
+        self.assertEqual(self._estado("m40"), ("extraido", None))
+
+    def test_extraer_a_mano_que_falla_deja_el_motivo(self) -> None:
+        """Caso GNP GMM.pdf: el 502 de Gemini al «Extraer» a mano dejaba el documento en leido sin explicación."""
+        self.gmail.correo_con("m41", [("att-41", pdf_con_texto(), "application/pdf", "GNP GMM.pdf")])
+        self.gemini.fallar = ERROR_502
+        self.assertEqual(self.api.post("/api/gemini/extract", json={"messageId": "m41", "attachmentId": "att-41", "partId": "1"}).status_code, 502)
+        registro = main.recepcion.documentos.obtener(EMAIL, "m41", "1")
+        self.assertEqual(main.recepcion.estado(registro), ("error", "gemini_http_502"))
+        self.assertIn("gemini-2.5-flash-lite", registro["proceso"]["mensaje"])
+        documento = next(d for d in self.api.get("/api/bandeja", params={"estado": "error"}).json()["documentos"] if d["message_id"] == "m41")
+        self.assertIn("gemini-2.5-flash-lite", documento["proceso"]["mensaje"])
+
+    def test_los_ya_guardados_de_antes_salen_de_error_al_listar(self) -> None:
+        """Datos de antes de la corrección (INFONAVIT id 15/17/69): en leido pero con su extracción guardada."""
+        main.recepcion.recibir(EMAIL, message_id="m42", part_id="1", data=pdf_con_texto(), mime_type="application/pdf", filename="INFONAVIT (1).png", attachment_id="att-42")
+        main.recepcion.recibir(EMAIL, message_id="m43", part_id="1", data=pdf_con_texto(), mime_type="application/pdf", filename="sin extraer.pdf", attachment_id="att-43")
+        from backend.app.extracciones import GuardarExtraccionRequest
+
+        self.almacen.guardar(EMAIL, "m42", "1", GuardarExtraccionRequest(estado="borrador", filename="INFONAVIT (1).png"))
+        self.assertEqual(self._estado("m42"), ("leido", None))
+        self.assertEqual(self._en_error(), ["m43"])
+        self.assertEqual(self._estado("m42"), ("extraido", None))
+        eventos = main.recepcion.eventos.listar(EMAIL, message_id="m42", part_id="1")
+        self.assertIn("estado_recuperado", [e.get("codigo") for e in eventos])
+
 if __name__ == "__main__":
     unittest.main()

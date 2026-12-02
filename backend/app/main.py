@@ -390,6 +390,7 @@ def _extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]
         except GeminiRequestError as error:
             if recibido is not None:
                 recepcion.evento(email_recibido, "extraccion", f"gemini_http_{error.status_code}", str(error), message_id=payload.messageId, part_id=part_id, origen="manual")
+                _marcar_si_sin_terminar(email_recibido, payload.messageId, part_id, "error", f"gemini_http_{error.status_code}", str(error))
             raise
         if recibido is not None:
             recepcion.evento(email_recibido, "extraccion", "ok", f"Extraido con IA ({result.get('model') or 'Gemini'}).", message_id=payload.messageId, part_id=part_id, origen="manual")
@@ -425,6 +426,29 @@ def _extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]
     except Exception as error:
         logger.exception("Document extraction failed for message=%s attachment=%s", payload.messageId, payload.attachmentId)
         raise HTTPException(status_code=502, detail=f"No se pudo extraer el documento: {error}") from error
+
+
+def _estado_por_extraccion(extraccion: dict[str, Any]) -> tuple[str, None]:
+    return ("enviado" if extraccion.get("estado") == "enviado" else "extraido"), None
+
+
+def _marcar_si_sin_terminar(email: str, message_id: str, part_id: str, estado: str, motivo: str | None, mensaje: str | None = None) -> bool:
+    """Estado final para un documento que seguía en ``leido`` (o en ``error``, si el nuevo estado no es error).
+
+    El flujo manual («Extraer» y «Guardar») no pasaba por el ciclo automático, que es quien marcaba el estado: el
+    documento se quedaba en ``leido`` y la bandeja lo mostraba como «no se terminó de extraer» aunque ya estuviera
+    guardado. Nunca baja un documento ya extraído o enviado. True si lo marcó."""
+    try:
+        registro = recepcion.documentos.obtener(email, message_id, part_id)
+        if registro is None:
+            return False
+        actual = recepcion.estado(registro)[0]
+        if actual != "leido" and not (actual == "error" and estado != "error"):
+            return False
+        return recepcion.marcar(email, message_id, part_id, estado, motivo, mensaje) is not None
+    except Exception:
+        logger.exception("No se pudo marcar el estado del documento message_id=%s part_id=%s", message_id, part_id)
+        return False
 
 
 def _recibir_manual(payload: GeminiExtractionRequest, data: bytes, media_type: str, filename: str) -> tuple[str, str, dict[str, Any]] | None:
@@ -788,6 +812,7 @@ def guardar_extraccion(message_id: str, part_id: str, payload: GuardarExtraccion
         logger.exception("No se pudo escribir la extraccion")
         raise HTTPException(status_code=500, detail=f"No se pudo guardar la extraccion en disco: {error}") from error
     logger.info("Extraccion guardada message_id=%s part_id=%s version=%s estado=%s", message_id, part_id, documento["version"], documento["estado"])
+    _marcar_si_sin_terminar(email, message_id, part_id, *_estado_por_extraccion(documento))
     try:
         # Capturado a mano: si estaba en la Bandeja de captura manual, sale de ella.
         if recepcion.resolver(email, message_id, part_id, "capturado_a_mano") is not None:
@@ -949,6 +974,24 @@ def listar_bandeja(estado: str = Query("pendiente", pattern="^(pendiente|resuelt
     return {"documentos": documentos, "motivos": MOTIVOS_BANDEJA}
 
 
+def _recuperar_estado_guardado(email: str, registro: dict[str, Any]) -> bool:
+    """Un documento en ``leido`` que ya tiene su extracción guardada (de antes de que «Guardar» marcara el estado):
+    toma el estado de esa extracción y sale de la lista de error. True si lo recuperó."""
+    message_id, part_id = str(registro.get("message_id")), str(registro.get("part_id"))
+    try:
+        extraccion = almacen.obtener(email, message_id, part_id)
+    except Exception:
+        return False
+    if extraccion is None:
+        return False
+    estado, motivo = _estado_por_extraccion(extraccion)
+    if not _marcar_si_sin_terminar(email, message_id, part_id, estado, motivo):
+        return False
+    recepcion.evento(email, "extraccion", "estado_recuperado", f"Estado del documento tomado de su extracción guardada: {estado}.",
+                     message_id=message_id, part_id=part_id, detalle={"estado": estado, "extraccion": extraccion.get("estado")})
+    return True
+
+
 def _documentos_con_error(email: str) -> list[dict[str, Any]]:
     """En error, sin terminar (leido) o en espera de reintento automático, con cuántos intentos van y cuándo es el siguiente."""
     try:
@@ -957,6 +1000,9 @@ def _documentos_con_error(email: str) -> list[dict[str, Any]]:
         logger.exception("No se pudo leer el registro del proceso automatico")
         adjuntos = {}
     registros = {f"{r['message_id']}__{r['part_id']}": r for r in recepcion.con_error(email)}
+    for clave, registro in list(registros.items()):
+        if recepcion.estado(registro)[0] == "leido" and _recuperar_estado_guardado(email, registro):
+            del registros[clave]
     # En espera de reintento aunque su estado guardado diga otra cosa (nunca deben faltar en esta lista).
     for clave, entrada in adjuntos.items():
         if clave in registros or entrada.get("estado") != "pendiente" or not (entrada.get("proximo_intento") or entrada.get("intentos")):
