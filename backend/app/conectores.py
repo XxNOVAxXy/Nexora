@@ -49,6 +49,8 @@ logger = logging.getLogger("nexora.conectores")
 
 CONECTOR_SAVEDATA_ID = "conector-savedata"
 TIMEOUT_SEGUNDOS = 30
+# «Probar conector»: espera máxima en total (conectar, mandar y recibir), para no dejar la pantalla colgada.
+PRUEBA_TIMEOUT_SEGUNDOS = 8
 MAX_RESPUESTA = 10_000
 MAX_CONECTORES = 30
 MAX_HEADERS = 30
@@ -258,6 +260,7 @@ class RespuestaConector:
     respuesta: str
     mensaje: str
     duracion_ms: int | None = None
+    sin_respuesta: bool = False  # se agotó el tiempo (al conectar o esperando la respuesta)
 
 
 def _url_get(url: str, texto: str, conector: dict[str, Any]) -> str:
@@ -361,15 +364,27 @@ def ejecutar(peticion: Peticion, *, nombre: str, conector: dict[str, Any], timeo
         return RespuestaConector(resultado.resultado, resultado.http_status, resultado.respuesta, resultado.mensaje, _ms())
     except OSError as error:
         if _sin_conexion(error):
-            return RespuestaConector("error", None, "", f"No se pudo conectar con {nombre}; no se envió nada.", _ms())
+            return RespuestaConector("error", None, "", f"No se pudo conectar con {nombre}; no se envió nada.", _ms(), sin_respuesta=_hubo_timeout(error))
         motivo = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(motivo, TimeoutError):
-            return RespuestaConector("incierto", None, "", f"{nombre} no respondio en {timeout:g} s; no se sabe si recibio el envio.", _ms())
+            return RespuestaConector("incierto", None, "", f"{nombre} no respondio en {timeout:g} s; no se sabe si recibio el envio.", _ms(), sin_respuesta=True)
         if isinstance(error, urllib.error.URLError) and not isinstance(motivo, OSError):
             return RespuestaConector("error", None, "", f"No se pudo conectar con {nombre}: {motivo}", _ms())
         return RespuestaConector("incierto", None, "", f"La conexion con {nombre} se interrumpio: {motivo}", _ms())
     resultado = interpretar(nombre, conector, status, texto)
     return RespuestaConector(resultado.resultado, resultado.http_status, resultado.respuesta, resultado.mensaje, _ms())
+
+
+def _hubo_timeout(error: BaseException | None) -> bool:
+    """True si en la cadena del error (reason, __cause__, __context__) hay un TimeoutError."""
+    vistos: set[int] = set()
+    while error is not None and id(error) not in vistos:
+        if isinstance(error, TimeoutError):
+            return True
+        vistos.add(id(error))
+        motivo = getattr(error, "reason", None)
+        error = motivo if isinstance(motivo, BaseException) else (error.__cause__ or error.__context__)
+    return False
 
 
 ClienteConector = Callable[..., RespuestaConector]
@@ -518,8 +533,34 @@ class AlmacenConectores:
         return conector, url, headers
 
 
-def probar(almacen: AlmacenConectores, solicitud: PruebaRequest, cliente: ClienteConector = ejecutar, timeout: float = TIMEOUT_SEGUNDOS) -> dict[str, Any]:
-    """Manda un cuerpo de ejemplo con lo que está en el formulario y devuelve la petición (sensibles ocultos) y la respuesta."""
+def mensaje_sin_respuesta(timeout: float = PRUEBA_TIMEOUT_SEGUNDOS) -> str:
+    return f"No se pudo conectar con el servicio (sin respuesta en {timeout:g} s). Revisa la URL y la red."
+
+
+def _con_limite(trabajo: Callable[[], RespuestaConector], segundos: float) -> RespuestaConector | None:
+    """Corre ``trabajo`` en un hilo y espera a lo más ``segundos``; None si no terminó (el hilo acaba solo después)."""
+    salida: list[RespuestaConector] = []
+    fallo: list[BaseException] = []
+
+    def correr() -> None:
+        try:
+            salida.append(trabajo())
+        except BaseException as error:  # noqa: BLE001 - se vuelve a lanzar en el hilo que espera
+            fallo.append(error)
+
+    hilo = threading.Thread(target=correr, name="prueba-conector", daemon=True)
+    hilo.start()
+    hilo.join(segundos)
+    if fallo:
+        raise fallo[0]
+    return salida[0] if salida else None
+
+
+def probar(almacen: AlmacenConectores, solicitud: PruebaRequest, cliente: ClienteConector = ejecutar, timeout: float = PRUEBA_TIMEOUT_SEGUNDOS) -> dict[str, Any]:
+    """Manda un cuerpo de ejemplo con lo que está en el formulario y devuelve la petición (sensibles ocultos) y la respuesta.
+
+    Espera como máximo ``timeout`` segundos en total: el socket tiene ese límite por operación, pero la resolución DNS o
+    un servidor que manda la respuesta a goteo no, así que la petición corre en un hilo y se deja de esperar al vencer."""
     conector, url, headers = almacen.para_probar(solicitud)
     if not url:
         raise ConectorInvalido("El conector no tiene URL (SAVEDATA_URL está vacía): escribe una.", 422, "sin_url")
@@ -531,7 +572,10 @@ def probar(almacen: AlmacenConectores, solicitud: PruebaRequest, cliente: Client
             raise ConectorInvalido(f"El cuerpo de ejemplo no es JSON válido: {error}", 422, "cuerpo_invalido") from error
     texto = cuerpo_final(ejemplo or muestra_prueba(), conector)
     peticion = armar_peticion(conector, url, texto, headers)
-    respuesta = cliente(peticion, nombre=conector["nombre"], conector=conector, timeout=timeout)
+    respuesta = _con_limite(lambda: cliente(peticion, nombre=conector["nombre"], conector=conector, timeout=timeout), timeout)
+    if respuesta is None or respuesta.sin_respuesta:
+        duracion = respuesta.duracion_ms if respuesta is not None else int(timeout * 1000)
+        respuesta = RespuestaConector("error", None, "", mensaje_sin_respuesta(timeout), duracion, sin_respuesta=True)
     logger.info("Prueba de conector %s resultado=%s http=%s", conector["nombre"], respuesta.resultado, respuesta.http_status)
     return {"resultado": respuesta.resultado, "http_status": respuesta.http_status, "respuesta": respuesta.respuesta, "mensaje": respuesta.mensaje,
             "duracion_ms": respuesta.duracion_ms, "peticion": peticion.publica()}

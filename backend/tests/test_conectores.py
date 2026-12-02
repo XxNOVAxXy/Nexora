@@ -278,6 +278,48 @@ class ApiTest(BaseConectores):
         self.assertIn("No se pudo conectar con API", datos["mensaje"])
 
 
+    def test_probar_sin_respuesta_corta_a_tiempo_con_mensaje_claro(self) -> None:
+        """Servidor que acepta la conexión y nunca contesta: no se cuelga la pantalla, se corta al límite."""
+        import socket
+        import time
+
+        escucha = socket.socket()
+        escucha.bind(("127.0.0.1", 0))
+        escucha.listen(1)
+        self.addCleanup(escucha.close)
+        url = f"http://127.0.0.1:{escucha.getsockname()[1]}/lento"
+        inicio = time.monotonic()
+        with patch.object(probar, "__defaults__", (cliente_solo_local, 0.5)):
+            datos = self.cliente.post("/api/conectores/probar", json={"conector": {"nombre": "API", "url": url}}).json()
+        self.assertLess(time.monotonic() - inicio, 3)
+        self.assertEqual(datos["resultado"], "error")
+        self.assertEqual(datos["mensaje"], "No se pudo conectar con el servicio (sin respuesta en 0.5 s). Revisa la URL y la red.")
+
+    def test_probar_tope_total_aunque_el_cliente_no_termine(self) -> None:
+        """Aunque el socket no venza (DNS colgado, respuesta a goteo), la prueba deja de esperar al límite."""
+        import time
+
+        liberar = threading.Event()
+        self.addCleanup(liberar.set)
+
+        def cliente_colgado(peticion, **kwargs):
+            liberar.wait(10)
+            raise AssertionError("no debió esperarse")
+
+        inicio = time.monotonic()
+        with patch.object(probar, "__defaults__", (cliente_colgado, 0.3)):
+            datos = self.cliente.post("/api/conectores/probar", json={"conector": {"nombre": "API", "url": self.servidor.url}}).json()
+        self.assertLess(time.monotonic() - inicio, 3)
+        self.assertEqual((datos["resultado"], datos["http_status"]), ("error", None))
+        self.assertIn("sin respuesta en 0.3 s", datos["mensaje"])
+
+    def test_probar_espera_8_segundos_por_omision(self) -> None:
+        from backend.app.conectores import PRUEBA_TIMEOUT_SEGUNDOS, mensaje_sin_respuesta
+
+        self.assertEqual(PRUEBA_TIMEOUT_SEGUNDOS, 8)
+        self.assertEqual(probar.__defaults__[1], 8)
+        self.assertEqual(mensaje_sin_respuesta(), "No se pudo conectar con el servicio (sin respuesta en 8 s). Revisa la URL y la red.")
+
 class BaseDeDatosTest(unittest.TestCase):
     """Modo db (SQLite en memoria con la migración aplicada): lo mismo que en JSON, y la importación de conectores.json."""
 
