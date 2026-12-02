@@ -68,6 +68,7 @@ from .orden_fechas import ordenar_por_fecha
 from .plantilla_campos import AlmacenPlantillas, deducir_campos
 from .recepcion import ServicioRecepcion
 from .reglas_extraccion import extraer_por_reglas, leer_documento, ocr_disponible, texto_de
+from .tiempos import medir_extraccion
 from .tipos_documento import (AlmacenTipos, campos_version, detectar_por_reglas, detectar_por_texto, deteccion_manual, direccion, finalizar_deteccion, huella_documento,
                               modo_predeterminado, para_clasificar, resolver_clasificacion, tipo_para_extraer)
 
@@ -1082,7 +1083,8 @@ class ExtractorAutomatico:
         (o se cortó) sin dejarle estado, queda en ``error`` con un evento de aviso que dice por qué."""
         estado = "interrumpido"
         try:
-            estado = self._procesar_adjunto(email, message_id, part_id, adjunto, campos, ctx, mensaje)
+            with medir_extraccion("automatico", archivo=str(adjunto.get("filename") or "")[:80] or None):
+                estado = self._procesar_adjunto(email, message_id, part_id, adjunto, campos, ctx, mensaje)
             return estado
         finally:
             self._sin_quedarse_en_leido(email, message_id, part_id, estado)

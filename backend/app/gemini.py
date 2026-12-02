@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from .cuerpo_html import MIME_CUERPO, es_cuerpo, partes_para_ia
+from .tiempos import etapa
 from .config import settings
 from .contabilidad import (
     CAMPOS_MONTO_RESUMEN,
@@ -302,9 +303,11 @@ class GeminiSettings:
                 prompt = _prompt_generico(filename, nombre_tipo, seccion, campos)
                 extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico)))
                 return _build_result_generico(filename, extraido, usado, campos, seccion)
-            return self._con_cache(clave, forzar, producir)
+            with etapa("ia_extraccion"):
+                return self._con_cache(clave, forzar, producir)
         document_hash = _cache_key(data, model, campos)
-        return self._con_cache(document_hash, forzar, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos))
+        with etapa("ia_extraccion"):
+            return self._con_cache(document_hash, forzar, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos))
 
     def _extraer_ec(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str]) -> dict[str, Any]:
         extracted, used_model = self._generate(data, mime_type, filename, api_key, model, campos)
@@ -345,7 +348,8 @@ class GeminiSettings:
                 "aseguradora": _limpiar_texto(respuesta.aseguradora, 120),
                 "motivo": _limpiar_texto(respuesta.motivo, 300),
             }
-        return self._con_cache(clave, False, producir)
+        with etapa("ia_clasificacion"):
+            return self._con_cache(clave, False, producir)
 
     def _con_cache(self, document_hash: str, forzar: bool, producir: Any) -> dict[str, Any]:
         """Caché compartida: una petición en curso del mismo documento se reutiliza; ``forzar`` reemplaza la entrada."""
@@ -462,9 +466,14 @@ def _con_reintentos(model: str, llamar: Any) -> tuple[Any, str]:
     last_error: GeminiRequestError | None = None
     for candidate in candidates:
         for attempt in range(2):
+            inicio = time.perf_counter()
             try:
-                return llamar(candidate), candidate
+                resultado = llamar(candidate)
+                logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=ok", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000))
+                return resultado, candidate
             except GeminiRequestError as error:
+                # Medición: cuánto se va en cada modelo que falla antes de pasar al siguiente.
+                logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=%s", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
                 last_error = error
                 if error.code in CODIGOS_RESPUESTA_INCOMPLETA:
                     raise

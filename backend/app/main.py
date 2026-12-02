@@ -23,6 +23,7 @@ from .recepcion import MOTIVOS_BANDEJA, ServicioRecepcion
 from .almacenamiento import crear_repositorios, salud_db
 from .cuenta_correo import ClienteCorreo, CuentaCorreoRequest, misma_cuenta, motivo as motivo_error_correo
 from .imap import ClienteImap, DatosCuentaImap, ImapError, ImapSinConexion
+from .tiempos import medir_extraccion
 from .seguridad import Cifrador, LlaveCifradoInvalida
 from .comparaciones import AlmacenComparaciones
 from .flujo import armar_flujo
@@ -344,6 +345,12 @@ def disable_gemini_config() -> dict[str, Any]:
 
 @app.post("/api/gemini/extract")
 def extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]:
+    """«Extraer» a mano (IA). Cuánto tarda cada etapa queda en el log ``nexora.tiempos`` (ver ``tiempos.py``)."""
+    with medir_extraccion("manual_ia", forzar=payload.forzar or None):
+        return _extract_gemini_document(payload)
+
+
+def _extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]:
     try:
         data, media_type, filename = _cliente_de(payload.messageId).attachment(payload.messageId, payload.attachmentId)
         logger.info(

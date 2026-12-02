@@ -27,6 +27,8 @@ import unicodedata
 from pathlib import Path
 from typing import Any, Iterable
 
+from .tiempos import etapa
+
 logger = logging.getLogger("nexora.reglas")
 
 MAX_VALOR = 500
@@ -192,7 +194,9 @@ def leer_documento(data: bytes, mime_type: str, *, usar_ocr: bool | None = None)
             return {"paginas": [""], "tablas": [], "ocr": False, "paginas_sin_texto": 1}
         from PIL import Image
 
-        return {"paginas": [_ocr_imagen(Image.open(io.BytesIO(data)))], "tablas": [], "ocr": True, "paginas_sin_texto": 0}
+        with etapa("ocr"):
+            texto_imagen = _ocr_imagen(Image.open(io.BytesIO(data)))
+        return {"paginas": [texto_imagen], "tablas": [], "ocr": True, "paginas_sin_texto": 0}
     paginas: list[str] = []
     tablas: list[list[list[str]]] = []
     usado_ocr = False
@@ -200,26 +204,33 @@ def leer_documento(data: bytes, mime_type: str, *, usar_ocr: bool | None = None)
     try:
         import pdfplumber
 
-        with pdfplumber.open(io.BytesIO(data)) as pdf:
+        with etapa("lectura_pdf"):
+            pdf = pdfplumber.open(io.BytesIO(data))
+        with pdf:
             for pagina in pdf.pages:
-                texto = pagina.extract_text() or ""
+                with etapa("lectura_pdf"):
+                    texto = pagina.extract_text() or ""
                 if not texto.strip():
                     if ocr:
                         # pypdfium2 dibuja la página (sin Poppler); Tesseract la lee.
-                        texto = _ocr_imagen(pagina.to_image(resolution=300).original)
+                        with etapa("ocr"):
+                            texto = _ocr_imagen(pagina.to_image(resolution=300).original)
                         usado_ocr = True
                     else:
                         sin_texto += 1
                 paginas.append(texto)
-                for tabla in pagina.extract_tables() or []:
+                with etapa("tablas_pdf"):
+                    encontradas = pagina.extract_tables() or []
+                for tabla in encontradas:
                     tablas.append([[_limpiar(celda) for celda in fila] for fila in tabla if fila])
     except Exception as error:
         logger.info("pdfplumber no pudo leer el PDF (%s); se usa pypdf", error.__class__.__name__)
         try:
             from pypdf import PdfReader
 
-            lector = PdfReader(io.BytesIO(data))
-            paginas = [pagina.extract_text() or "" for pagina in lector.pages]
+            with etapa("lectura_pdf"):
+                lector = PdfReader(io.BytesIO(data))
+                paginas = [pagina.extract_text() or "" for pagina in lector.pages]
             sin_texto = sum(1 for texto in paginas if not texto.strip())
         except Exception as otro_error:
             # Ilegible: sin texto (el diagnóstico ya lo habría mandado a la bandeja si estuviera dañado).
@@ -405,6 +416,12 @@ def extraer_por_reglas(data: bytes, mime_type: str, filename: str, campos: list[
                        codigo_tipo: str | None = None, aseguradoras: Iterable[str] = (), lectura: dict[str, Any] | None = None) -> dict[str, Any]:
     """Extrae con las reglas de los campos configurados. Nunca llama a Gemini."""
     lectura = lectura or leer_documento(data, mime_type)
+    with etapa("reglas"):
+        return _extraer_por_reglas(filename, campos, seccion=seccion, contable=contable, codigo_tipo=codigo_tipo, aseguradoras=aseguradoras, lectura=lectura)
+
+
+def _extraer_por_reglas(filename: str, campos: list[dict[str, Any]], *, seccion: str | None, contable: bool, codigo_tipo: str | None,
+                        aseguradoras: Iterable[str], lectura: dict[str, Any]) -> dict[str, Any]:
     paginas, tablas = lectura["paginas"], lectura["tablas"]
     una_vez = [campo for campo in campos if campo.get("alcance") == "documento"]
     por_fila = [campo for campo in campos if campo.get("alcance") != "documento"]

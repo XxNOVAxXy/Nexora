@@ -43,6 +43,7 @@ from typing import Any, Callable
 from . import cuerpo_html
 from .adjuntos import TIPOS_DOCUMENTALES, nombre_seguro
 from .gmail import GmailNotConnectedError, validate_attachment_payload
+from .tiempos import etapa
 
 logger = logging.getLogger("nexora.imap")
 
@@ -648,7 +649,9 @@ class ClienteImap:
                                                           "Fecha": str(mensaje.get("Date") or "") or None})
 
     def attachment(self, message_id: str, attachment_id: str) -> tuple[bytes, str, str]:
-        mensaje = BytesParser(policy=policy.default).parsebytes(self._crudo(message_id))
+        with etapa("descarga"):
+            crudo = self._crudo(message_id)
+        mensaje = BytesParser(policy=policy.default).parsebytes(crudo)
         if attachment_id == cuerpo_html.ID_CUERPO:
             documento = self._documento_cuerpo(mensaje)
             if documento is None:

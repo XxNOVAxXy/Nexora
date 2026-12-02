@@ -22,6 +22,8 @@ import logging
 from pathlib import Path
 from typing import Any, Literal
 
+from .tiempos import etapa
+
 logger = logging.getLogger("nexora.diagnostico")
 
 Codigo = Literal["ok", "pdf_protegido", "pdf_danado", "pdf_escaneado", "formato_no_soportado"]
@@ -128,6 +130,11 @@ def diagnosticar_pdf(data: bytes) -> dict[str, Any]:
 
 def diagnosticar(data: bytes, mime_type: str = "", filename: str = "") -> dict[str, Any]:
     """Diagnóstico del archivo; ``mime`` y ``extension`` son los del formato reconocido por su contenido."""
+    with etapa("diagnostico"):
+        return _diagnosticar(data, mime_type, filename)
+
+
+def _diagnosticar(data: bytes, mime_type: str, filename: str) -> dict[str, Any]:
     declarado = _declarado(mime_type, filename)
     if not data:
         codigo = "pdf_danado" if declarado == "pdf" else "formato_no_soportado"
