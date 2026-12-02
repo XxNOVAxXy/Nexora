@@ -220,7 +220,7 @@ export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; on
       </label>
       {formato === 'xml' && <label className="text-[11px] font-bold text-slate-500">Etiqueta raíz (XML)<input aria-label="Etiqueta raíz del XML" value={raiz} maxLength={60} onChange={(evento) => setRaiz(evento.target.value)} className="input mt-1 py-1.5 font-mono text-xs" /></label>}
     </div>
-    {!conectores.length && <p className="mb-3 flex items-center gap-1.5 text-[11px] text-amber-700"><Plug size={12} />No hay conectores: créalos en Configuración → Conectores.</p>}
+    {!conectores.length && <p className="mb-3 flex items-center gap-1.5 text-[11px] text-amber-700"><Plug size={12} />No hay conectores: créalos en Conectores (menú lateral).</p>}
 
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div>

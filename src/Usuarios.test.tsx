@@ -326,7 +326,17 @@ describe('Permisos por pestaña', () => {
     const enlaces = within(menu).getAllByRole('link').map((enlace) => enlace.textContent)
     expect(enlaces.some((texto) => texto?.includes('Envíos'))).toBe(true)
     expect(enlaces.some((texto) => texto?.includes('Configuración'))).toBe(true)
-    for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /^Correo$/, /Usuarios/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
+    // Conectores es solo de administradores: tener Configuración → SaveData no la muestra.
+    for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /^Correo$/, /Usuarios/, /Conectores/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
+  })
+
+  it('un operador no entra a Conectores (solo administradores), ni por la URL vieja', async () => {
+    for (const ruta of ['/conectores', '/configuracion/conectores']) {
+      pintarApp('operador', ruta, ['envios', 'config.savedata'])
+      await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/envios'))
+      expect(screen.getByRole('alert').textContent).toContain('Conectores')
+      cleanup()
+    }
   })
 
   it('la URL directa a una pestaña no permitida redirige a la primera permitida con un aviso', async () => {
@@ -343,15 +353,15 @@ describe('Permisos por pestaña', () => {
 
   it('Configuración lleva a la primera sección permitida y bloquea las demás', async () => {
     pintarApp('operador', '/configuracion', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
     cleanup()
     pintarApp('operador', '/configuracion/ia', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
     expect(screen.getByRole('alert').textContent).toContain('Configuración de IA')
     cleanup()
     // La cuenta de correo (antes Configuración → Conexiones) es solo de administradores.
     pintarApp('operador', '/configuracion/conexiones', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/conectores'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
     expect(screen.getByRole('alert').textContent).toContain('Correo')
   })
 
@@ -366,7 +376,7 @@ describe('Permisos por pestaña', () => {
     api.cuentas.mockResolvedValue({ cuentas: [] })
     pintarApp('admin', '/imap', [])
     const menu = await screen.findByRole('navigation')
-    for (const nombre of [/Correos/, /Configuración/, /^Correo$/, /Usuarios/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
+    for (const nombre of [/Correos/, /Configuración/, /^Correo$/, /Usuarios/, /Conectores/]) expect(within(menu).getByRole('link', { name: nombre })).toBeTruthy()
     // La URL de las antiguas Cuentas IMAP lleva a Correos → Correo.
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/correos/correo'))
   })
@@ -384,7 +394,8 @@ describe('Permisos por pestaña', () => {
     expect((within(grupo).getByRole('checkbox', { name: 'Usuarios (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     expect((within(grupo).getByRole('checkbox', { name: 'Acceso (login) (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Extracción' }))
-    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Conectores' }))
+    expect((within(grupo).getByRole('checkbox', { name: 'Conectores (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
+    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'SaveData' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Guardar cambios' }))
     await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', expect.objectContaining({ pestanas: ['correos', 'config.savedata'] })))
     // Para un administrador no hay casillas: ve todo.

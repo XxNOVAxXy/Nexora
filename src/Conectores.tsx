@@ -181,7 +181,7 @@ const DETALLES: Record<Confirmacion['accion'], string> = {
 }
 const EXITOS: Record<Confirmacion['accion'], string> = { desactivar: 'Conector desactivado.', activar: 'Conector activado.', eliminar: 'Conector eliminado.' }
 
-/** Configuración → Conectores: tablero y modal, con el mismo estilo que Usuarios. */
+/** Conectores (barra lateral, solo administradores): tablero y modal, con el mismo estilo que Usuarios. */
 export function ConectoresSeccion({ onConectores }: { onConectores?: (conectores: Conector[]) => void }) {
   const [lista, setLista] = useState<Conector[] | null>(null)
   const [error, setError] = useState<string | null>(null)

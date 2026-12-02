@@ -29,7 +29,6 @@ import { BandejaCapturaPage } from './BandejaCaptura'
 import { ComparacionIA } from './ComparacionIA'
 import { CuentaCorreoPage } from './CuentaCorreo'
 import { ConectoresSeccion } from './Conectores'
-import type { Conector } from './services/conectoresApi'
 import { SeccionConfiguracionIA } from './ConfiguracionIA'
 import { EditorIntervalo, textoIntervalo } from './IntervaloAutomatico'
 import { FlujoDocumentoPage } from './FlujoDocumento'
@@ -88,12 +87,12 @@ type Icon = typeof Inbox
 type ExtractionMode = 'manual' | 'gemini'
 
 /** Menú: cada entrada es una pestaña del catálogo (``src/compartido/pestanas.json``). Configuración aparece si el
- * usuario tiene al menos una de sus secciones y lleva a la primera permitida. Correos → Correo (la cuenta de correo)
- * y Usuarios son solo de administradores (el backend también lo impide). */
+ * usuario tiene al menos una de sus secciones y lleva a la primera permitida. Correos → Correo (la cuenta de correo),
+ * Usuarios y Conectores son solo de administradores (el backend también lo impide). */
 const navSections: { label: string; items: { to: string; label: string; icon: Icon; pestanas: string[] }[] }[] = [
   { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail, pestanas: ['correos'] }, { to: '/extraction', label: 'Extracción', icon: FileSearch, pestanas: ['extraccion'] }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen, pestanas: ['captura'] }, { to: '/envios', label: 'Envíos', icon: Send, pestanas: ['envios'] }] },
   { label: 'Correos', items: [{ to: '/correos/correo', label: 'Correo', icon: Server, pestanas: ['correo.cuenta'] }] },
-  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.ia', 'config.acceso'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }] },
+  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.ia', 'config.acceso'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }, { to: '/conectores', label: 'Conectores', icon: Plug, pestanas: ['conectores'] }] },
 ]
 
 type EstadoSinPermiso = { sinPermiso?: string }
@@ -122,8 +121,6 @@ function InicioConfiguracion() {
 }
 function ConSeccionConfig({ children }: { children: React.ReactNode }) {
   const { seccion } = useParams()
-  // «SaveData» ahora es «Conectores»: la dirección de antes sigue funcionando.
-  if (seccion === 'savedata') return <Navigate to="/configuracion/conectores" replace />
   // Una sección que no existe vuelve a /configuracion (que lleva a la primera permitida), sin aviso de permisos.
   const pestana = pestanaDeRuta(`/configuracion/${seccion ?? ''}`)
   if (!pestana || !pestana.id.startsWith('config.')) return <Navigate to="/configuracion" replace />
@@ -173,6 +170,9 @@ function App() {
             <Route path="/imap" element={<Navigate to="/correos/correo" replace />} />
             <Route path="/configuracion/conexiones" element={<Navigate to="/correos/correo" replace />} />
             <Route path="/usuarios" element={<ConPestana id="usuarios"><UsuariosPage /></ConPestana>} />
+            <Route path="/conectores" element={<ConPestana id="conectores"><ConectoresPage /></ConPestana>} />
+            {/* Conectores salió de Configuración: su dirección de antes lleva a la pantalla nueva. */}
+            <Route path="/configuracion/conectores" element={<Navigate to="/conectores" replace />} />
             <Route path="/flujo/:messageId/:partId" element={<ConPestana id={['extraccion', 'envios', 'correos']}><FlujoDocumentoPage /></ConPestana>} />
             <Route path="/perfil" element={<PerfilPage />} />
             <Route path="/sin-pestanas" element={<SinPestanas />} />
@@ -217,7 +217,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
 
 function Topbar({ onMenu }: { onMenu: () => void }) {
   const location = useLocation()
-  const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción', '/usuarios': 'Usuarios', '/perfil': 'Mi perfil' }
+  const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción', '/usuarios': 'Usuarios', '/conectores': 'Conectores', '/perfil': 'Mi perfil' }
   return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><div className="eyebrow">Workspace / {titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-400 md:flex"><Search size={15} /><span>Buscar en Nexora</span><kbd className="ml-8 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400">⌘ K</kbd></div><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" /><button className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">JD</span><ChevronDown size={14} className="hidden sm:block" /></button></div></header>
 }
 
@@ -1856,6 +1856,11 @@ function GmailArchivoPreview({ messageId, attachmentId, filename, page, setPage,
   return <div className="panel flex h-full flex-col overflow-hidden"><div className="flex shrink-0 items-center justify-between border-b border-slate-200 px-4 py-3"><div className="flex min-w-0 items-center gap-2 text-xs font-semibold text-ink"><FileText size={16} className="shrink-0 text-coral" /><span className="truncate">{filename}</span></div><a href={previewUrl ?? undefined} target="_blank" rel="noreferrer" className={`shrink-0 rounded-full bg-blue-50 px-2.5 py-1 text-[10px] font-bold text-blue-700 hover:bg-blue-100 ${previewUrl ? '' : 'pointer-events-none opacity-50'}`}>Abrir en otra pestaña</a></div>{previewUrl && verificacion?.panel}{previewUrl && verificacion?.estado === 'error' && <div role="note" className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[11px] text-amber-800">No se pudo preparar la verificación visual de este PDF; se muestra con el visor del navegador.</div>}<div className={`flex min-h-0 flex-1 items-center justify-center overflow-auto bg-slate-100/80 ${previewUrl && isPdf ? '' : 'p-5 sm:p-8'}`}>{loading && <div className="flex items-center gap-2 text-sm text-slate-400"><RefreshCw size={16} className="animate-spin" />Cargando documento...</div>}{error && <div className="text-sm text-red-600">{error}</div>}{previewUrl && isPdf && <iframe src={`${previewUrl}#navpanes=0&view=FitH`} title={filename} className="h-full w-full bg-white" />}{previewUrl && isImage && <img src={previewUrl} alt={filename} className="max-h-full max-w-full rounded-lg object-contain shadow-lg" />}{!loading && !error && !isPdf && !isImage && <div className="text-center text-sm text-slate-500">Este formato no tiene visor integrado.</div>}</div></div>
 }
 
+/** Conectores: servicios que reciben los datos de los documentos (SaveData y otros). Solo administradores. */
+function ConectoresPage() {
+  return <><PageHeading eyebrow="Integraciones" title="Conectores" description="Servicios que reciben los datos de los documentos (SaveData y otros): URL, método, headers y formato del cuerpo." /><ConectoresSeccion /></>
+}
+
 export function SettingsPageV3() {
   const { seccion } = useParams()
   const { estado: estadoAcceso } = useAcceso()
@@ -1867,9 +1872,8 @@ export function SettingsPageV3() {
   const [notice, setNotice] = useState<string | null>(null)
   const [savedata, setSavedata] = useState<ConfigSaveData | null>(null)
   const [sucursalPredeterminada, setSucursalPredeterminada] = useState('')
-  const [listaConectores, setListaConectores] = useState<Conector[] | null>(null)
   useEffect(() => {
-    if (!verSeccion('conectores')) return
+    if (!verSeccion('savedata')) return
     void savedataApi.config().then((valor) => { setSavedata(valor); setSucursalPredeterminada(valor.sucursal_predeterminada === null ? '' : String(valor.sucursal_predeterminada)) }).catch((requestError: unknown) => setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración de SaveData.'))
   }, [])
   const guardarSucursal = async () => {
@@ -1901,7 +1905,7 @@ export function SettingsPageV3() {
   const gmailConectado = Boolean(gmailStatus?.connected)
   const indicadores: Record<SeccionConfig, IndicadorSeccion | null> = {
     ia: geminiStatus ? (geminiStatus.enabled ? { ok: true, texto: 'IA activa' } : { ok: false, texto: 'IA desactivada' }) : { ok: null, texto: 'Consultando' },
-    conectores: listaConectores ? (listaConectores.some((conector) => conector.activo && conector.configurado) ? { ok: true, texto: 'Conector listo' } : { ok: false, texto: 'Sin conector activo con URL' }) : { ok: null, texto: 'Consultando' },
+    savedata: savedata ? (savedata.url_configurada ? { ok: true, texto: 'URL configurada' } : { ok: false, texto: 'SAVEDATA_URL sin configurar' }) : { ok: null, texto: 'Consultando' },
     'tipos-documento': null,
     automatizacion: estadoAuto ? (estadoAuto.activo ? { ok: true, texto: 'Activa' } : { ok: false, texto: 'En pausa' }) : { ok: null, texto: 'Consultando' },
     acceso: null,
@@ -1909,13 +1913,13 @@ export function SettingsPageV3() {
   const sinGmail = gmailStatus !== null && !gmailConectado
   const avisoSinGmail = <div className="panel flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="flex items-center gap-2.5 text-sm text-slate-600"><CircleHelp size={17} className="shrink-0 text-amber-600" /><span>{puedeVer(estadoAcceso, 'correo.cuenta') ? 'Configura la cuenta de correo para ver esta sección' : 'Un administrador debe configurar la cuenta de correo (Correos → Correo) para ver esta sección'}</span></div>{puedeVer(estadoAcceso, 'correo.cuenta') && <button type="button" onClick={() => navigate('/correos/correo')} className="btn-primary shrink-0"><Plug size={14} />Ir a Correos → Correo</button>}</div>
   const contenido: Record<SeccionConfig, React.ReactNode> = {
-    conectores: verSeccion('conectores') ? <div className="space-y-5"><ConectoresSeccion onConectores={setListaConectores} /><section className="panel p-5 sm:p-6" aria-labelledby="titulo-config-savedata"><div className="mb-4 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Send size={19} /></div><div><h3 id="titulo-config-savedata" className="font-display text-base font-bold text-ink">Sucursal predeterminada</h3><p className="mt-1 text-xs text-slate-500">Valor inicial de «Sucursal» al enviar un documento manualmente.</p></div></div><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal predeterminada</span><input type="text" inputMode="numeric" value={sucursalPredeterminada} onChange={(event) => setSucursalPredeterminada(event.target.value)} className="input" placeholder="Ej. 3102" /></label>{savedata && <SettingField label="SAVEDATA_URL (backend)" value={savedata.url ?? 'Sin configurar'} />}</div><div className="mt-4"><button type="button" onClick={() => void guardarSucursal()} className="btn-primary"><Check size={14} />Guardar sucursal</button></div></section></div> : null,
+    savedata: verSeccion('savedata') ? <section className="panel p-5 sm:p-6" aria-labelledby="titulo-config-savedata"><div className="mb-4 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Send size={19} /></div><div><h3 id="titulo-config-savedata" className="font-display text-base font-bold text-ink">Sucursal predeterminada</h3><p className="mt-1 text-xs text-slate-500">Valor inicial de «Sucursal» al enviar un documento manualmente.</p></div></div><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal predeterminada</span><input type="text" inputMode="numeric" value={sucursalPredeterminada} onChange={(event) => setSucursalPredeterminada(event.target.value)} className="input" placeholder="Ej. 3102" /></label>{savedata && <SettingField label="SAVEDATA_URL (backend)" value={savedata.url ?? 'Sin configurar'} />}</div><div className="mt-4"><button type="button" onClick={() => void guardarSucursal()} className="btn-primary"><Check size={14} />Guardar sucursal</button></div></section> : null,
     'tipos-documento': gmailConectado ? <TiposDocumentoSeccion onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} editorEstadoDeCuenta={<TarjetaCamposConfigurados onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} />} /> : sinGmail ? avisoSinGmail : null,
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
     ia: <SeccionConfiguracionIA onNotice={avisar} onError={setError} onEstado={setGeminiStatus} />,
     acceso: activa.id === 'acceso' ? <SeccionAcceso onNotice={avisar} onError={setError} /> : null,
   }
-  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra los conectores, los tipos de documento, la automatización, la IA y el acceso desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
+  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra SaveData, los tipos de documento, la automatización, la IA y el acceso desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
     <MenuSeccionesConfig indicadores={indicadores} />
     <div className="min-w-0">{SECCIONES_CONFIG.map((item) => (
       // Las secciones no se desmontan al cambiar: se ocultan, para conservar lo escrito y las consultas de cada tarjeta.
@@ -1927,10 +1931,10 @@ export function SettingsPageV3() {
   </div></>
 }
 
-type SeccionConfig = 'conectores' | 'tipos-documento' | 'automatizacion' | 'ia' | 'acceso'
+type SeccionConfig = 'savedata' | 'tipos-documento' | 'automatizacion' | 'ia' | 'acceso'
 type IndicadorSeccion = { ok: boolean | null; texto: string }
 const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string; detalle: string; icon: Icon }[] = [
-  { id: 'conectores', label: 'Conectores', descripcion: 'A dónde se mandan los datos', detalle: 'Servicios que reciben los datos de los documentos (SaveData y otros): URL, método, headers y formato del cuerpo.', icon: Plug },
+  { id: 'savedata', label: 'SaveData', descripcion: 'Sucursal predeterminada y URL', detalle: 'Sucursal que se propone al enviar un documento y la URL de SaveData configurada en el backend. Los servicios a los que se mandan los datos se administran en Conectores.', icon: Send },
   { id: 'tipos-documento', label: 'Tipos de documento', descripcion: 'Tipos, reglas y campos', detalle: 'Cómo se reconoce cada documento que llega (pólizas, estados de cuenta…) y qué datos se capturan de cada tipo.', icon: FileStack },
   { id: 'automatizacion', label: 'Automatización', descripcion: 'Extracción y envío automáticos', detalle: 'Extracción y envío automáticos, estado del proceso, último ciclo, avisos y descartados.', icon: Workflow },
   { id: 'ia', label: 'Configuración de IA', descripcion: 'Clave, modelo y prueba', detalle: 'Proveedor de IA, API key (nunca se muestra completa), modelo y prueba de conexión.', icon: Gem },

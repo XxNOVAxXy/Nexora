@@ -8,7 +8,7 @@ trata como ``admin`` (cerrado por defecto) y ``test_acceso`` falla si aparece un
 - ``sesion``: cualquier usuario con sesión completa (admin u operador): perfil, estado del acceso y lo que se ve en
   todas las pantallas (estado de la cuenta de correo en el menú, la campana de avisos).
 - una tupla de pestañas (Fase 2, catálogo en ``src/compartido/pestanas.json``): el usuario entra si tiene al menos
-  una; sin ninguna, 403. Los administradores entran siempre. Usuarios, Correos > Correo y Configuración > Acceso son ``solo_admin``:
+  una; sin ninguna, 403. Los administradores entran siempre. Usuarios, Conectores, Correos > Correo y Configuración > Acceso son ``solo_admin``:
   no se asignan a operadores, así que esos endpoints quedan solo para administradores.
 - ``admin``: solo administradores (lo que no esté declarado).
 
@@ -53,6 +53,8 @@ Permiso = Union[Nivel, tuple[str, ...]]
 CORREOS, EXTRACCION, CAPTURA, ENVIOS = ("correos",), ("extraccion",), ("captura",), ("envios",)
 SAVEDATA, TIPOS, AUTOMATIZACION = ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
 ACCESO, USUARIOS, IA = ("config.acceso",), ("usuarios",), ("config.ia",)
+# Conectores (barra lateral, debajo de Usuarios): solo administradores.
+CONECTORES = ("conectores",)
 # Correos > Correo: la cuenta de correo (servidor, contraseña). Solo administradores.
 CUENTA_CORREO = ("correo.cuenta",)
 
@@ -102,14 +104,14 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---
     ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
     ("PUT", "/api/savedata/config"): SAVEDATA,
-    # Configuración > Conectores (misma pestaña que SaveData: ``config.savedata``). Los headers sensibles nunca se devuelven.
+    # --- Conectores (pestaña propia, solo admin). Los headers sensibles nunca se devuelven ---
     # Tipos de documento elige el conector de cada tipo: también lista los conectores.
-    ("GET", "/api/conectores"): SAVEDATA + TIPOS,
-    ("POST", "/api/conectores"): SAVEDATA,
-    ("PUT", "/api/conectores/{conector_id}"): SAVEDATA,
-    ("PUT", "/api/conectores/{conector_id}/activo"): SAVEDATA,
-    ("DELETE", "/api/conectores/{conector_id}"): SAVEDATA,
-    ("POST", "/api/conectores/probar"): SAVEDATA,
+    ("GET", "/api/conectores"): CONECTORES + TIPOS,
+    ("POST", "/api/conectores"): CONECTORES,
+    ("PUT", "/api/conectores/{conector_id}"): CONECTORES,
+    ("PUT", "/api/conectores/{conector_id}/activo"): CONECTORES,
+    ("DELETE", "/api/conectores/{conector_id}"): CONECTORES,
+    ("POST", "/api/conectores/probar"): CONECTORES,
     # --- Configuración > Tipos de documento (y campos que se capturan) ---
     ("GET", "/api/configuracion/campos"): EXTRACCION + TIPOS,
     ("PUT", "/api/configuracion/campos"): TIPOS,

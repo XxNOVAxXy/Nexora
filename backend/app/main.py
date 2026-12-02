@@ -1069,7 +1069,7 @@ def guardar_config_savedata(payload: SaveDataConfigRequest) -> dict[str, Any]:
     return obtener_config_savedata()
 
 
-# --- Conectores (Configuración → Conectores) ------------------------------------------------------
+# --- Conectores (pantalla propia, solo admin) ------------------------------------------------------
 
 def _error_conector(error: Exception) -> HTTPException:
     if isinstance(error, ConectorInvalido):

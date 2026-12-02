@@ -224,7 +224,7 @@ class UsuarioPestana(Base):
 
 
 class Conector(Base):
-    """Alembic 0008: conectores (Configuración → Conectores), a dónde se mandan los datos de los documentos. La
+    """Alembic 0008: conectores (pantalla Conectores, solo administradores), a dónde se mandan los datos de los documentos. La
     migración crea el conector «SaveData» de siempre. Los headers sensibles van cifrados con NEXORA_LLAVE_CIFRADO."""
 
     __tablename__ = tabla("conectores")

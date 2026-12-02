@@ -1,16 +1,17 @@
 {
-  "descripcion": "Catálogo ÚNICO de pestañas de Nexora. Lo leen el backend (backend/app/pestanas.py: permisos por endpoint) y el frontend (src/compartido/pestanas.ts: menú y rutas). solo_admin: no se puede asignar a un operador. predeterminada: la reciben los operadores nuevos y los que ya existían antes de la migración 0005. config.savedata es la pantalla Conectores (conserva su id para no cambiar los permisos ya asignados).",
+  "descripcion": "Catálogo ÚNICO de pestañas de Nexora. Lo leen el backend (backend/app/pestanas.py: permisos por endpoint) y el frontend (src/compartido/pestanas.ts: menú y rutas). solo_admin: no se puede asignar a un operador. predeterminada: la reciben los operadores nuevos y los que ya existían antes de la migración 0005. config.savedata es Configuración → SaveData (sucursal predeterminada y URL). conectores es la pantalla Conectores de la barra lateral (solo administradores).",
   "pestanas": [
     { "id": "correos", "etiqueta": "Correos", "grupo": "Operación", "ruta": "/emails", "predeterminada": true },
     { "id": "extraccion", "etiqueta": "Extracción", "grupo": "Operación", "ruta": "/extraction", "predeterminada": true },
     { "id": "captura", "etiqueta": "Captura manual", "grupo": "Operación", "ruta": "/bandeja", "predeterminada": true },
     { "id": "envios", "etiqueta": "Envíos", "grupo": "Operación", "ruta": "/envios", "predeterminada": true },
     { "id": "correo.cuenta", "etiqueta": "Correo", "grupo": "Correos", "ruta": "/correos/correo", "solo_admin": true },
-    { "id": "config.savedata", "etiqueta": "Conectores", "grupo": "Configuración", "ruta": "/configuracion/conectores" },
+    { "id": "config.savedata", "etiqueta": "SaveData", "grupo": "Configuración", "ruta": "/configuracion/savedata" },
     { "id": "config.tipos-documento", "etiqueta": "Tipos de documento", "grupo": "Configuración", "ruta": "/configuracion/tipos-documento" },
     { "id": "config.automatizacion", "etiqueta": "Automatización", "grupo": "Configuración", "ruta": "/configuracion/automatizacion" },
     { "id": "config.ia", "etiqueta": "Configuración de IA", "grupo": "Configuración", "ruta": "/configuracion/ia", "solo_admin": true },
     { "id": "config.acceso", "etiqueta": "Acceso (login)", "grupo": "Configuración", "ruta": "/configuracion/acceso", "solo_admin": true },
-    { "id": "usuarios", "etiqueta": "Usuarios", "grupo": "Sistema", "ruta": "/usuarios", "solo_admin": true }
+    { "id": "usuarios", "etiqueta": "Usuarios", "grupo": "Sistema", "ruta": "/usuarios", "solo_admin": true },
+    { "id": "conectores", "etiqueta": "Conectores", "grupo": "Sistema", "ruta": "/conectores", "solo_admin": true }
   ]
 }

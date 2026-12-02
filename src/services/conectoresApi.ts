@@ -1,5 +1,5 @@
 /**
- * Conectores (Configuración → Conectores): a dónde se mandan los datos de los documentos. El navegador nunca llama al
+ * Conectores (pantalla Conectores, solo administradores): a dónde se mandan los datos de los documentos. El navegador nunca llama al
  * servicio: el backend arma la petición, la manda y devuelve la respuesta. Los headers sensibles nunca regresan.
  */
 import { API_URL } from './apiBase'

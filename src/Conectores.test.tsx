@@ -21,7 +21,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
-describe('Configuración → Conectores', () => {
+describe('Conectores', () => {
   it('el tablero muestra SaveData con su configuración de siempre y las acciones según el estatus', async () => {
     render(<ConectoresSeccion />)
     const fila = await screen.findByRole('row', { name: 'Conector SaveData' })
