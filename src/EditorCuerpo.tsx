@@ -128,8 +128,20 @@ function PegarEjemplo({ onUsar, onCerrar }: { onUsar: (estructura: Estructura, r
   </div>
 }
 
+type PropsEditor = {
+  tipo: TipoBasico
+  onNotice: (texto: string) => void
+  onError: (texto: string) => void
+  /** Estructura propuesta (p. ej. Conectores → «Cargar imagen»): se carga en el editor SIN guardar; se guarda como versión nueva. */
+  propuesta?: Estructura
+  /** Conector elegido fuera del editor: se usa ese y no se muestra el selector del tipo. */
+  conectorElegido?: string | null
+  textoGuardar?: string
+  onGuardado?: (versionNueva: number | null) => void
+}
+
 /** Tipos de documento → «Envío»: el conector del tipo y la estructura del cuerpo que espera (mapeo manual), con versiones. */
-export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; onNotice: (texto: string) => void; onError: (texto: string) => void }) {
+export function EditorCuerpo({ tipo, onNotice, onError, propuesta, conectorElegido, textoGuardar = 'Guardar estructura', onGuardado }: PropsEditor) {
   const [datos, setDatos] = useState<CuerpoTipo | null>(null)
   const [conectores, setConectores] = useState<Conector[]>([])
   const [estructura, setEstructura] = useState<Estructura>(ESTRUCTURA_VACIA)
@@ -152,14 +164,16 @@ export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; on
       if (!vigente) return
       setDatos(cuerpo)
       setConectores(lista.conectores)
-      setEstructura(cuerpo.estructura ?? ESTRUCTURA_VACIA)
-      setConectorId(cuerpo.conector_id)
+      setEstructura(propuesta ?? cuerpo.estructura ?? ESTRUCTURA_VACIA)
+      setConectorId(conectorElegido !== undefined ? conectorElegido : cuerpo.conector_id)
       setRaiz(cuerpo.raiz_xml || 'Documento')
       setVersionElegida(cuerpo.version_activa)
       setDocumento(cuerpo.documentos[0] ? `${cuerpo.documentos[0].messageId}|${cuerpo.documentos[0].partId}` : '')
     }).catch((error: unknown) => { if (vigente) onError(mensaje(error, 'No se pudo cargar la estructura del cuerpo.')) })
     return () => { vigente = false }
   }, [tipo.id, recarga])
+  // El conector elegido fuera del editor manda (sin perder lo editado en la estructura).
+  useEffect(() => { if (conectorElegido !== undefined) { setConectorId(conectorElegido); setReal(null) } }, [conectorElegido])
 
   const conector = conectores.find((item) => item.id === conectorId) ?? null
   const formato = conector?.formato ?? 'json'
@@ -187,6 +201,7 @@ export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; on
       setVersionElegida(respuesta.version_activa)
       setNota('')
       onNotice(respuesta.version_nueva ? `Estructura del cuerpo de «${tipo.nombre}» guardada como v${respuesta.version_nueva}.` : `Conector de «${tipo.nombre}» guardado (la estructura no cambió).`)
+      onGuardado?.(respuesta.version_nueva)
     } catch (error) { onError(mensaje(error, 'No se pudo guardar la estructura del cuerpo.')) } finally { setGuardando(false) }
   }
 
@@ -212,12 +227,12 @@ export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; on
       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600" data-testid="version-activa-cuerpo">{datos.version_activa ? `Versión activa: v${datos.version_activa}` : 'Sin estructura guardada'}</span>
     </div>
     <div className="mb-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px]">
-      <label className="text-[11px] font-bold text-slate-500">Conector
+      {conectorElegido !== undefined ? <div className="text-[11px] font-bold text-slate-500">Conector<div className="mt-1 text-xs font-semibold text-ink" data-testid="conector-elegido">{conector ? `${conector.nombre} · ${conector.metodo} · ${conector.formato.toUpperCase()}` : 'Sin conector (no se envía)'}</div></div> : <label className="text-[11px] font-bold text-slate-500">Conector
         <select aria-label="Conector del tipo" value={conectorId ?? ''} onChange={(evento) => { setConectorId(evento.target.value || null); setReal(null) }} className="input mt-1 py-1.5 text-xs">
           <option value="">Sin conector (no se envía)</option>
           {opciones.map((item) => <option key={item.id} value={item.id}>{item.nombre} · {item.metodo} · {item.formato.toUpperCase()}{item.envolver ? ` dentro de "${item.campo_envoltura}"` : ''}{item.activo ? '' : ' (inactivo)'}</option>)}
         </select>
-      </label>
+      </label>}
       {formato === 'xml' && <label className="text-[11px] font-bold text-slate-500">Etiqueta raíz (XML)<input aria-label="Etiqueta raíz del XML" value={raiz} maxLength={60} onChange={(evento) => setRaiz(evento.target.value)} className="input mt-1 py-1.5 font-mono text-xs" /></label>}
     </div>
     {!conectores.length && <p className="mb-3 flex items-center gap-1.5 text-[11px] text-amber-700"><Plug size={12} />No hay conectores: créalos en Conectores (menú lateral).</p>}
@@ -281,7 +296,7 @@ export function EditorCuerpo({ tipo, onNotice, onError }: { tipo: TipoBasico; on
       <div className="flex flex-wrap items-center gap-2">
         <input aria-label="Nota de la versión" value={nota} maxLength={300} onChange={(evento) => setNota(evento.target.value)} placeholder="Nota de la versión (opcional)" className="w-56 rounded-md border border-slate-200 px-2 py-1.5 text-[11px]" />
         {sinGuardar && <span className="text-[11px] font-semibold text-amber-700">Cambios sin guardar</span>}
-        <button type="button" onClick={() => void guardar()} disabled={guardando || !sinGuardar || graves.length > 0} className="btn-primary py-1.5 text-xs">{guardando ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}Guardar estructura</button>
+        <button type="button" onClick={() => void guardar()} disabled={guardando || !sinGuardar || graves.length > 0} className="btn-primary py-1.5 text-xs">{guardando ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}{textoGuardar}</button>
       </div>
     </div>
   </section>

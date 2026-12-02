@@ -59,7 +59,9 @@ export type ResultadoPrueba = {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
-    response = await fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
+    // Con FormData (la imagen de «Cargar imagen») el navegador pone el Content-Type multipart con su boundary.
+    const json: Record<string, string> = init?.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }
+    response = await fetch(`${API_URL}${path}`, { ...init, headers: { ...json, ...(init?.headers as Record<string, string> | undefined) } })
   } catch {
     throw new ErrorApi('No se pudo contactar el backend FastAPI.', null, 'red', null)
   }
@@ -86,7 +88,19 @@ export const conectoresApi = {
   /** Manda un cuerpo de ejemplo con lo que está en el formulario (aunque no se haya guardado). */
   probar: (datos: ConectorEntrada, conectorId: string | null, cuerpo: string | null) =>
     request<ResultadoPrueba>('/conectores/probar', { method: 'POST', body: JSON.stringify({ conector_id: conectorId, conector: datos, cuerpo }) }),
+  /** «Cargar imagen»: la IA propone la estructura de un cuerpo de ejemplo (JSON o XML) a partir de una captura. No guarda nada. */
+  estructuraDesdeImagen: (imagen: File) => {
+    const datos = new FormData()
+    datos.append('imagen', imagen)
+    return request<EstructuraDesdeImagen>('/conectores/estructura-desde-imagen', { method: 'POST', body: datos })
+  },
 }
+
+/** Objeto JSON con los nombres y la anidación del cuerpo; los valores de ejemplo vienen vacíos. */
+export type EstructuraDesdeImagen = { ejemplo: Record<string, unknown>; modelo: string }
+export const MIMES_IMAGEN_ESTRUCTURA = ['image/png', 'image/jpeg', 'image/webp']
+export const MAX_IMAGEN_ESTRUCTURA = 5 * 1024 * 1024
+export const TEXTO_IA_NO_DISPONIBLE = 'La IA no está disponible. Puedes armar la estructura manualmente.'
 
 export const ETIQUETA_FORMATO: Record<FormatoConector, string> = { json: 'JSON', xml: 'XML' }
 

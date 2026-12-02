@@ -422,6 +422,23 @@ class GeminiSettings:
         respuesta = _con_reintentos(model, llamar)[0]
         return resultado_llenado(campos[0], respuesta, len(filas))
 
+    def estructura_desde_imagen(self, data: bytes, mime_type: str) -> dict[str, Any]:
+        """Conectores → «Cargar imagen»: la ESTRUCTURA de un cuerpo (JSON o XML) a partir de una captura o foto.
+
+        Devuelve ``{"ejemplo": {...}, "modelo": "..."}``: un objeto JSON con los nombres y la anidación, y los valores de
+        ejemplo vacíos. Usa el mismo modelo, reintentos y modelos de respaldo que la extracción. La imagen solo vive en
+        memoria durante la llamada: no se guarda, no se cachea y no se escribe en los logs.
+        """
+        values = self._read()
+        api_key = values.get("apiKey", "")
+        if not api_key or not values.get("enabled", False):
+            raise GeminiUnavailableError("Gemini no esta conectado o habilitado en FastAPI.")
+        mime_type = validar_imagen_estructura(data, mime_type)
+        model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        # Sin esquema: la forma del cuerpo es libre. Se pide JSON y se valida antes de devolverlo.
+        ejemplo, usado = _con_reintentos(model, lambda candidato: parse_estructura(_call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None)))
+        return {"ejemplo": ejemplo, "modelo": usado}
+
     def _read(self) -> dict[str, Any]:
         if self.path.exists():
             try:
@@ -958,3 +975,93 @@ def _strip_json_fences(value: str) -> str:
 
 def _unique_text(values: list[str]) -> list[str]:
     return list(dict.fromkeys(value.strip() for value in values if isinstance(value, str) and value.strip()))
+
+
+# --- Conectores → «Cargar imagen»: estructura del cuerpo a partir de una captura ---------------------------------
+
+MIMES_IMAGEN_ESTRUCTURA = {"image/png", "image/jpeg", "image/webp"}
+MAX_IMAGEN_ESTRUCTURA = 5 * 1024 * 1024
+# Mismos límites que la estructura del cuerpo (cuerpos.MAX_PROFUNDIDAD y MAX_NODOS).
+MAX_PROFUNDIDAD_ESTRUCTURA = 8
+MAX_NODOS_ESTRUCTURA = 300
+
+PROMPT_ESTRUCTURA = """La imagen adjunta es una captura o foto de un EJEMPLO del cuerpo de una petición a un servicio web, en JSON o en XML.
+
+Devuelve SOLO la ESTRUCTURA de ese cuerpo como un objeto JSON:
+- Conserva exactamente los nombres de las propiedades (o etiquetas XML), con sus mayúsculas, minúsculas y acentos, y en el mismo orden.
+- Conserva la anidación: un objeto sigue siendo objeto y una lista sigue siendo lista ([ ... ]).
+- En una lista pon UN solo elemento como plantilla (las repeticiones del mismo formato se omiten).
+- Si es XML: cada etiqueta con hijos es un objeto; una etiqueta que se repite es una lista; la etiqueta raíz NO se incluye (devuelve su contenido).
+- Los valores de ejemplo van VACÍOS: "" en vez de textos, números, fechas o true/false. Nunca copies datos de personas, pólizas, RFC, cuentas ni importes.
+- Una lista de valores simples queda con un elemento "" (por ejemplo "Tipo": [""]).
+- No inventes propiedades que no se vean en la imagen. Si una parte no se lee, omítela.
+- Si la imagen no muestra un cuerpo JSON o XML, devuelve {}.
+
+Ejemplo de respuesta: {"Nombre": "", "Poliza": "", "RFC": "", "Tipo": [""], "Coberturas": [{"Nombre": "", "Suma": ""}]}
+Responde únicamente con el objeto JSON, sin explicaciones ni bloques de código."""
+
+
+FIRMA_PNG = bytes.fromhex("89504e470d0a1a0a")
+FIRMA_JPEG = bytes.fromhex("ffd8ff")
+
+
+def _firma_imagen(data: bytes) -> str | None:
+    if data.startswith(FIRMA_PNG):
+        return "image/png"
+    if data.startswith(FIRMA_JPEG):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def validar_imagen_estructura(data: bytes, mime_type: str) -> str:
+    """PNG, JPG o WEBP de hasta 5 MB. El tipo se toma del contenido (la firma), no solo de lo que declara el navegador."""
+    if not data:
+        raise GeminiRequestError("La imagen está vacía.", code="imagen_vacia", status_code=422)
+    if len(data) > MAX_IMAGEN_ESTRUCTURA:
+        raise GeminiRequestError("La imagen admite hasta 5 MB.", code="imagen_grande", status_code=413)
+    real = _firma_imagen(data)
+    if real is None or (mime_type or "").split(";")[0].strip().lower() not in MIMES_IMAGEN_ESTRUCTURA | {"", "application/octet-stream"}:
+        raise GeminiRequestError("Sube una imagen PNG, JPG o WEBP.", code="imagen_no_soportada", status_code=415)
+    return real
+
+
+def _medir(valor: Any, profundidad: int, contador: list[int]) -> None:
+    if profundidad > MAX_PROFUNDIDAD_ESTRUCTURA:
+        raise ValueError(f"tiene más de {MAX_PROFUNDIDAD_ESTRUCTURA} niveles de anidación")
+    hijos = valor.values() if isinstance(valor, dict) else valor if isinstance(valor, list) else ()
+    for hijo in hijos:
+        contador[0] += 1
+        if contador[0] > MAX_NODOS_ESTRUCTURA:
+            raise ValueError(f"pasa de {MAX_NODOS_ESTRUCTURA} propiedades")
+        _medir(hijo, profundidad + 1, contador)
+
+
+def _vaciar(valor: Any) -> Any:
+    """Valores de ejemplo vacíos: solo quedan nombres y anidación (las listas conservan un elemento como plantilla)."""
+    if isinstance(valor, dict):
+        return {str(clave): _vaciar(hijo) for clave, hijo in valor.items()}
+    if isinstance(valor, list):
+        return [_vaciar(valor[0])] if valor else []
+    return ""
+
+
+def parse_estructura(texto: str) -> dict[str, Any]:
+    """Respuesta de la IA → objeto JSON con la estructura. Falla con un error claro si no es JSON o no es un objeto."""
+    try:
+        datos = json.loads(_strip_json_fences(texto))
+    except (ValueError, TypeError) as error:
+        raise GeminiRequestError("La IA no devolvió un JSON válido. Intenta con una imagen más clara o arma la estructura manualmente.",
+                                 code="estructura_invalida", status_code=422) from error
+    if not isinstance(datos, dict):
+        raise GeminiRequestError("La IA no devolvió un objeto JSON ({ … }). Intenta con otra imagen o arma la estructura manualmente.",
+                                 code="estructura_invalida", status_code=422)
+    if not datos:
+        raise GeminiRequestError("La IA no encontró un cuerpo JSON o XML en la imagen. Intenta con una captura más clara o arma la estructura manualmente.",
+                                 code="estructura_vacia", status_code=422)
+    try:
+        _medir(datos, 1, [0])
+    except ValueError as error:
+        raise GeminiRequestError(f"La estructura que devolvió la IA {error}. Recórtala o ármala manualmente.", code="estructura_invalida", status_code=422) from error
+    return _vaciar(datos)

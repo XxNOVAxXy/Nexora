@@ -56,7 +56,8 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
-from .gemini import GeminiRequestError, GeminiSettings, GeminiUnavailableError
+from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError
+from .multipart import archivo_multipart
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
 
@@ -1139,6 +1140,46 @@ def probar_conector_endpoint(payload: PruebaRequest) -> dict[str, Any]:
         return probar_conector(conectores, payload)
     except (ConectorInvalido, LlaveCifradoInvalida, CredencialIlegible) as error:
         raise _error_conector(error) from error
+
+
+TEXTO_IA_NO_DISPONIBLE = "La IA no está disponible. Puedes armar la estructura manualmente."
+# Errores de Gemini que significan "la IA no se puede usar ahora" (sin configurar, sin red, caída, cuota, clave…).
+CODIGOS_IA_NO_DISPONIBLE = {"sdk_missing", "unavailable", "sin_red", "authentication", "model_unavailable", "quota", "timeout"}
+# Holgura para los encabezados del multipart sobre los 5 MB de la imagen.
+HOLGURA_MULTIPART = 64 * 1024
+
+
+@app.post("/api/conectores/estructura-desde-imagen")
+async def estructura_desde_imagen(request: Request) -> dict[str, Any]:
+    """Conectores → «Cargar imagen»: la IA lee una captura de un cuerpo de ejemplo (JSON o XML) y propone su estructura.
+
+    Multipart con el campo ``imagen`` (PNG, JPG o WEBP, hasta 5 MB). Solo se devuelve la propuesta: nada se guarda (el
+    usuario la revisa y la guarda como versión desde el editor). La imagen solo vive en memoria durante la petición: no
+    se escribe en disco, ni en la base de datos, ni en los logs.
+    """
+    declarado = request.headers.get("content-length")
+    if declarado and declarado.isdigit() and int(declarado) > MAX_IMAGEN_ESTRUCTURA + HOLGURA_MULTIPART:
+        raise HTTPException(status_code=413, detail={"code": "imagen_grande", "message": "La imagen admite hasta 5 MB."})
+    cuerpo = await request.body()
+    if len(cuerpo) > MAX_IMAGEN_ESTRUCTURA + HOLGURA_MULTIPART:
+        raise HTTPException(status_code=413, detail={"code": "imagen_grande", "message": "La imagen admite hasta 5 MB."})
+    archivo = archivo_multipart(request.headers.get("content-type", ""), cuerpo, "imagen")
+    del cuerpo
+    if archivo is None:
+        raise HTTPException(status_code=422, detail={"code": "sin_imagen", "message": "Elige una imagen (PNG, JPG o WEBP) con el ejemplo del cuerpo."})
+    data, media_type = archivo
+    try:
+        return await run_in_threadpool(gemini.estructura_desde_imagen, data, media_type)
+    except GeminiUnavailableError as error:
+        raise HTTPException(status_code=503, detail={"code": "ia_no_disponible", "message": TEXTO_IA_NO_DISPONIBLE}) from error
+    except GeminiRequestError as error:
+        if error.code in CODIGOS_IA_NO_DISPONIBLE:
+            raise HTTPException(status_code=503, detail={"code": "ia_no_disponible", "message": TEXTO_IA_NO_DISPONIBLE, "motivo": str(error)}) from error
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+    except Exception as error:
+        # Solo el tipo de error: nunca el contenido de la imagen.
+        logger.error("No se pudo generar la estructura desde la imagen: %s", type(error).__name__)
+        raise HTTPException(status_code=502, detail={"code": "error_ia", "message": "No se pudo generar la estructura. Intenta de nuevo o ármala manualmente."}) from error
 
 
 class EliminarRequest(BaseModel):

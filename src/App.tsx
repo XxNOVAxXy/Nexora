@@ -29,6 +29,8 @@ import { BandejaCapturaPage } from './BandejaCaptura'
 import { ComparacionIA } from './ComparacionIA'
 import { CuentaCorreoPage } from './CuentaCorreo'
 import { ConectoresSeccion } from './Conectores'
+import { EstructuraDesdeImagen } from './EstructuraDesdeImagen'
+import type { Conector } from './services/conectoresApi'
 import { SeccionConfiguracionIA } from './ConfiguracionIA'
 import { EditorIntervalo, textoIntervalo } from './IntervaloAutomatico'
 import { FlujoDocumentoPage } from './FlujoDocumento'
@@ -1858,7 +1860,9 @@ function GmailArchivoPreview({ messageId, attachmentId, filename, page, setPage,
 
 /** Conectores: servicios que reciben los datos de los documentos (SaveData y otros). Solo administradores. */
 function ConectoresPage() {
-  return <><PageHeading eyebrow="Integraciones" title="Conectores" description="Servicios que reciben los datos de los documentos (SaveData y otros): URL, método, headers y formato del cuerpo." /><ConectoresSeccion /></>
+  const [conectores, setConectores] = useState<Conector[] | null>(null)
+  return <><PageHeading eyebrow="Integraciones" title="Conectores" description="Servicios que reciben los datos de los documentos (SaveData y otros): URL, método, headers y formato del cuerpo." />
+    <div className="space-y-6"><ConectoresSeccion onConectores={setConectores} /><EstructuraDesdeImagen conectores={conectores} /></div></>
 }
 
 export function SettingsPageV3() {

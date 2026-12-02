@@ -112,6 +112,8 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("PUT", "/api/conectores/{conector_id}/activo"): CONECTORES,
     ("DELETE", "/api/conectores/{conector_id}"): CONECTORES,
     ("POST", "/api/conectores/probar"): CONECTORES,
+    # «Cargar imagen»: la IA propone la estructura del cuerpo a partir de una captura (no guarda nada).
+    ("POST", "/api/conectores/estructura-desde-imagen"): CONECTORES,
     # --- Configuración > Tipos de documento (y campos que se capturan) ---
     ("GET", "/api/configuracion/campos"): EXTRACCION + TIPOS,
     ("PUT", "/api/configuracion/campos"): TIPOS,

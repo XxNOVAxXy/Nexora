@@ -211,6 +211,11 @@ describe('Conectores fuera de Configuración', () => {
     expect(screen.getByTestId('ruta').textContent).toBe('/conectores')
     expect(await screen.findByRole('row', { name: 'Conector SaveData' })).toBeTruthy()
     expect(screen.getByText('Workspace / Conectores')).toBeTruthy()
+    // Debajo de la lista: «Cargar imagen».
+    const tablero = screen.getByRole('region', { name: 'Tablero de conectores' })
+    const cargar = screen.getByRole('heading', { name: 'Cargar imagen' })
+    expect(tablero.compareDocumentPosition(cargar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Generar estructura con IA' })).toBeTruthy()
   })
 
   it('la URL vieja /configuracion/conectores lleva a /conectores', async () => {
