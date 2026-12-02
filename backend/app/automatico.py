@@ -34,6 +34,7 @@ incluyen email, asunto, nombres de archivo ni importes.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -91,6 +92,8 @@ TERMINALES = {"extraido", "omitido", "error", "bandeja"}
 TERMINALES_ENVIO = {"enviado", "requiere_revision", "error", "incierto", "sin_savedata", "omitido"}
 
 MAX_DESCARTES = 200
+# Huellas de Message-ID ya vistos (el mismo correo en dos carpetas o movido de Spam a la Bandeja no se repite).
+MAX_MENSAJES_RFC = 5000
 MAX_DESCARTES_CICLO = 50
 MAX_AVISOS = 100
 
@@ -485,7 +488,7 @@ class ExtractorAutomatico:
         ruta = self._ruta(email)
         base: dict[str, Any] = {"activo": False, "activado_en": None, "ultimo_correo": None, "revisado_hasta": None, "ultima_revision": None, "ultimo_resultado": None,
                                 "ultimo_error": None, "envio_activo": False, "solo_si_cuadra": True, "envio_activado_en": None, "adjuntos": {},
-                                "descartados": {}, "ultimo_ciclo": None, "ciclo_en_curso": None, "avisos": [], "revision_solicitada_en": None}
+                                "descartados": {}, "ultimo_ciclo": None, "ciclo_en_curso": None, "avisos": [], "revision_solicitada_en": None, "mensajes_rfc": {}}
         if not ruta.exists():
             return base
         try:
@@ -495,7 +498,7 @@ class ExtractorAutomatico:
             logger.exception("Estado de la extraccion automatica danado: %s", ruta.name)
             return base
         estado = {**base, **datos, "adjuntos": dict(datos.get("adjuntos") or {}), "descartados": dict(datos.get("descartados") or {}),
-                  "avisos": list(datos.get("avisos") or [])}
+                  "avisos": list(datos.get("avisos") or []), "mensajes_rfc": dict(datos.get("mensajes_rfc") or {})}
         ultimo = estado.get("ultimo_correo")
         if isinstance(ultimo, dict) and not any(clave.startswith(f"{ultimo.get('id')}__") for clave in estado["adjuntos"]):
             # Versiones anteriores marcaban como "último correo" uno sin ningún adjunto válido: solo acota la búsqueda.
@@ -972,6 +975,30 @@ class ExtractorAutomatico:
         pendientes = [clave.split("__", 1)[0] for clave, entrada in estado["adjuntos"].items() if entrada.get("estado") not in TERMINALES]
         return list(dict.fromkeys([*pendientes, *ids]))
 
+    def _registrar_rfc(self, email: str, rfc: Any, message_id: str) -> str | None:
+        """Anota que el Message-ID ``rfc`` es el correo ``message_id``. Si ya estaba anotado con OTRO id (el mismo correo
+        leído desde otra carpeta), devuelve ese id y no cambia nada."""
+        if not rfc:
+            return None
+        huella = hashlib.sha256(str(rfc).encode("utf-8")).hexdigest()[:24]
+        previo: str | None = None
+
+        def cambio(estado: dict[str, Any]) -> None:
+            nonlocal previo
+            vistos = estado["mensajes_rfc"]
+            actual = vistos.get(huella)
+            if actual and actual != message_id:
+                previo = actual
+                return
+            if actual is None:
+                vistos[huella] = message_id
+                while len(vistos) > MAX_MENSAJES_RFC:
+                    vistos.pop(next(iter(vistos)))
+        if self._leer(email)["mensajes_rfc"].get(huella) == message_id:
+            return None
+        self._mutar(email, cambio)
+        return previo
+
     def _avanzar(self, email: str, campo: str, valor: Any) -> None:
         def cambio(estado: dict[str, Any]) -> None:
             if campo == "revisado_hasta":
@@ -995,6 +1022,12 @@ class ExtractorAutomatico:
                 self._descartar(email, ctx, f"invalido:{message_id[:100]}", "id_invalido", message_id=message_id)
                 continue
             mensaje = self.gmail.get_message(message_id)
+            original = self._registrar_rfc(email, mensaje.get("rfcMessageId"), message_id)
+            if original is not None:
+                # El mismo correo (mismo Message-ID) ya se atendió desde otra carpeta: no se duplica.
+                logger.info("Ciclo automatico: correo repetido en otra carpeta (mismo Message-ID); se omite")
+                ctx["resumen"]["ya_revisados"] += 1
+                continue
             recibido = _fecha(mensaje.get("receivedAt"))
             # Solo correos que llegaron después de activar el proceso; nunca los anteriores.
             if recibido is None:

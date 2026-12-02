@@ -61,6 +61,14 @@ ID_IMAP = re.compile(r"^imap(\d{1,12})\.(\d{1,20})\.(\d{1,20})(?:\.([0-9a-f]{8})
 MESES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 # Carpetas especiales (RFC 6154) en el orden en que se muestran después de la Bandeja de entrada.
 ESPECIALES = ("\\sent", "\\drafts", "\\all", "\\flagged", "\\important", "\\junk", "\\trash")
+# El ciclo automático lee TODAS las carpetas (también Spam) menos Papelera, Borradores y Enviados.
+EXCLUIDAS_LECTURA = {"trash", "drafts", "sent"}
+# Servidores sin SPECIAL-USE (RFC 6154): las mismas carpetas se reconocen por su nombre (último tramo, sin mayúsculas).
+NOMBRES_EXCLUIDOS = {
+    "trash", "deleted", "deleted items", "deleted messages", "papelera", "elementos eliminados", "eliminados", "bin",
+    "drafts", "draft", "borradores", "borrador",
+    "sent", "sent items", "sent mail", "sent messages", "enviados", "elementos enviados", "correo enviado", "mensajes enviados",
+}
 
 
 class ImapError(RuntimeError):
@@ -281,7 +289,8 @@ def _encabezados_de(datos: Any) -> dict[str, dict[str, Any]]:
                 ultimo = None
                 continue
             encabezados = BytesParser(policy=policy.default).parsebytes(bytes(item[1]) if isinstance(item[1], (bytes, bytearray)) else b"", headersonly=True)
-            ultimo = {"asunto": _texto_encabezado(encabezados.get("Subject")), "remitente": _texto_encabezado(encabezados.get("From")), "flags": meta}
+            ultimo = {"asunto": _texto_encabezado(encabezados.get("Subject")), "remitente": _texto_encabezado(encabezados.get("From")),
+                      "message_id": normalizar_message_id(encabezados.get("Message-ID")), "fecha": _fecha_encabezado(encabezados.get("Date")), "flags": meta}
             salida[uid.group(1).decode()] = ultimo
         elif isinstance(item, (bytes, bytearray)) and ultimo is not None:
             # Algunos servidores mandan FLAGS después del literal.
@@ -291,6 +300,33 @@ def _encabezados_de(datos: Any) -> dict[str, dict[str, Any]]:
         valor["leido"] = bool(flags and b"\\seen" in flags.group(1).lower())
         del valor["flags"]
     return salida
+
+
+def normalizar_message_id(valor: Any) -> str | None:
+    """Message-ID del encabezado (``<abc@servidor>``) sin espacios ni ``<>`` y en minúsculas; None si no trae."""
+    texto = re.sub(r"\s+", "", str(valor or "")).strip("<>").lower()
+    return texto[:300] or None
+
+
+def _fecha_encabezado(valor: Any) -> datetime | None:
+    try:
+        fecha = email.utils.parsedate_to_datetime(str(valor or ""))
+    except (TypeError, ValueError, IndexError):
+        return None
+    return fecha.replace(tzinfo=timezone.utc) if fecha.tzinfo is None else fecha
+
+
+def carpetas_de_lectura(carpetas: list[dict[str, Any]]) -> list[str]:
+    """Carpetas que lee el ciclo automático, la Bandeja de entrada primero: todas (también Spam) menos Papelera,
+    Borradores y Enviados. Si la cuenta tiene una carpeta "Todos" (``\\All``, como "[Gmail]/Todos" en Gmail), las
+    etiquetas y carpetas propias ya están dentro de ella: se leen solo Bandeja de entrada, Todos y Spam."""
+    def excluida(item: dict[str, Any]) -> bool:
+        nombre = decodificar_carpeta(str(item["id"])).replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+        return (item.get("especial") or "") in EXCLUIDAS_LECTURA or (not item.get("especial") and nombre in NOMBRES_EXCLUIDOS)
+    validas = [item for item in carpetas if item["id"] != INBOX and not excluida(item)]
+    if any(item.get("especial") == "all" for item in validas):
+        validas = [item for item in validas if item.get("especial") in ("all", "junk")]
+    return [INBOX, *(item["id"] for item in validas)]
 
 
 @dataclass
@@ -432,23 +468,54 @@ class ClienteImap:
         return {"email": self.cuenta.correo}
 
     def buscar_ids(self, query: str, max_results: int = 100) -> list[str]:
-        """Bandeja de entrada, los más recientes primero. De la consulta (sintaxis de Gmail) solo se usa
-        ``after:<segundos>`` (SINCE); los filtros de asunto y remitente se aplican después, igual que siempre."""
+        """Correos de TODAS las carpetas que se leen (``carpetas_de_lectura``: también Spam; nunca Papelera,
+        Borradores ni Enviados), los más recientes primero. Un mismo correo en varias carpetas (mismo Message-ID, p. ej.
+        Bandeja de entrada y "Todos" en Gmail) aparece una sola vez, con el id de la primera carpeta (la Bandeja de
+        entrada antes que las demás). De la consulta (sintaxis de Gmail) solo se usa ``after:<segundos>`` (SINCE); los
+        filtros de asunto y remitente se aplican después, igual que siempre."""
         desde = re.search(r"after:(\d+)", query or "")
         criterio = "ALL"
         if desde:
             dia = datetime.fromtimestamp(int(desde.group(1)), tz=timezone.utc)
             criterio = f"SINCE {dia.day:02d}-{MESES[dia.month - 1]}-{dia.year}"
+        encontrados: list[tuple[datetime | None, int, str]] = []
+        vistos: set[str] = set()
         with self._lock:
-            conexion, validez = self._abrir()
+            conexion = self._entrar()
             try:
-                estado, datos = conexion.uid("search", None, criterio)
+                self._carpetas = self._listar_carpetas(conexion)
+                for carpeta in carpetas_de_lectura(self._carpetas):
+                    try:
+                        validez = self._seleccionar(conexion, carpeta)
+                    except ImapError:
+                        if carpeta == INBOX:
+                            raise
+                        logger.warning("No se pudo abrir una carpeta IMAP al buscar correos nuevos; se omite")
+                        continue
+                    estado, datos = conexion.uid("search", None, criterio)
+                    if estado != "OK":
+                        if carpeta == INBOX:
+                            raise ImapError("El servidor IMAP no respondio la busqueda.")
+                        continue
+                    uids = [uid.decode("ascii", "ignore") for uid in (datos or [b""])[0].split()][-max_results:]
+                    for inicio in range(0, len(uids), LOTE_ENCABEZADOS):
+                        lote = uids[inicio:inicio + LOTE_ENCABEZADOS]
+                        estado, datos = conexion.uid("fetch", ",".join(lote), "(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID DATE)])")
+                        encabezados = _encabezados_de(datos) if estado == "OK" else {}
+                        for uid in lote:
+                            info = encabezados.get(uid) or {}
+                            rfc = info.get("message_id")
+                            if rfc is not None:
+                                if rfc in vistos:
+                                    continue
+                                vistos.add(rfc)
+                            encontrados.append((info.get("fecha"), len(encontrados), self._id(validez, uid, carpeta)))
             finally:
                 self._cerrar(conexion)
-        if estado != "OK":
-            raise ImapError("El servidor IMAP no respondio la busqueda.")
-        uids = [uid.decode("ascii", "ignore") for uid in (datos or [b""])[0].split()]
-        return [self._id(validez, uid, INBOX) for uid in reversed(uids)][:max_results]
+        minimo = datetime.min.replace(tzinfo=timezone.utc)
+        # Más recientes primero; a igual fecha (o sin fecha), el orden del servidor de más nuevo a más viejo.
+        encontrados.sort(key=lambda item: (item[0] or minimo, item[1]), reverse=True)
+        return [message_id for _fecha, _orden, message_id in encontrados][:max_results]
 
     def list_messages(self, folder: str = "inbox", max_results: int = 25, page_token: str | None = None, query: str | None = None,
                       candidato: Callable[[str, str], bool] | None = None) -> dict[str, Any]:
@@ -569,7 +636,8 @@ class ClienteImap:
         return {"id": message_id, "threadId": message_id, "subject": _texto_encabezado(mensaje.get("Subject")), "sender": nombre or direccion_remitente or remitente,
                 "senderEmail": direccion_remitente or remitente, "to": _texto_encabezado(mensaje.get("To")),
                 "receivedAt": None if fecha is None else fecha.astimezone(timezone.utc).isoformat(timespec="seconds"), "attachments": adjuntos,
-                "snippet": " ".join(texto.split())[:160], "body": texto, "unread": False, "labels": []}
+                "snippet": " ".join(texto.split())[:160], "body": texto, "unread": False, "labels": [],
+                "rfcMessageId": normalizar_message_id(mensaje.get("Message-ID"))}
 
     def _documento_cuerpo(self, mensaje: Message) -> bytes | None:
         html_texto, inline = _cuerpo_html(mensaje)
