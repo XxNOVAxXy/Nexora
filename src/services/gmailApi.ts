@@ -4,6 +4,7 @@
  * mensajes y adjuntos es la misma.
  */
 import { API_URL } from './apiBase'
+import { errorDeRed } from './fallaRed'
 import { automatica } from './sesionFetch'
 
 export type GmailAttachment = {
@@ -81,8 +82,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(url, init)
   } catch (error) {
-    console.error('[Nexora][Correo] No se pudo contactar FastAPI', { url, error })
-    throw new Error('No se pudo contactar el backend FastAPI. Ejecuta npm run dev:all.')
+    if (init?.signal?.aborted) throw error
+    const fallo = await errorDeRed('la consulta del correo', 'No se pudo contactar el backend FastAPI. Ejecuta npm run dev:all.')
+    console.error('[Nexora][Correo] Falló la petición sin respuesta', { url, error, mensaje: fallo.message })
+    throw fallo
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: string | { message?: string } } | null

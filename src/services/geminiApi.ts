@@ -4,6 +4,7 @@ import type { CampoPlantilla } from './plantillaCampos'
 import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
 
 import { API_URL } from './apiBase'
+import { errorDeRed } from './fallaRed'
 
 export type GeminiStatus = {
   /** Proveedor de IA (por ahora solo "gemini"). */
@@ -59,13 +60,24 @@ export type RespuestaLlenarCampo = {
 
 export type FilaParaCampo = Pick<Transaccion, 'fecha' | 'concepto' | 'referencia' | 'cargo' | 'abono'>
 
+const SIN_BACKEND = 'No se pudo contactar FastAPI para la extracción con Gemini.'
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const pedir = () => fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
   let response: Response
   try {
-    response = await fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
+    response = await pedir()
   } catch (error) {
     if (init?.signal?.aborted) throw error
-    throw new Error('No se pudo contactar FastAPI para la extracción con Gemini.')
+    // Sin respuesta no significa backend apagado: se comprueba antes de decirlo (ver fallaRed.ts).
+    const fallo = await errorDeRed(path === '/gemini/extract' ? 'la extracción con Gemini' : 'la consulta a la IA', SIN_BACKEND)
+    // Una consulta (GET) se repite una vez si el backend sí responde; una extracción no (no se gasta otra llamada a la IA).
+    if (fallo.message === SIN_BACKEND || (init?.method ?? 'GET') !== 'GET') throw fallo
+    try {
+      response = await pedir()
+    } catch {
+      throw fallo
+    }
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { detail?: string | { message?: string } } | null
