@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
@@ -61,7 +62,7 @@ def activar(cliente: TestClient, reloj: Reloj) -> tuple[str, list[str]]:
 def test_activar_con_qr_y_el_secreto_se_guarda_cifrado(reloj: Reloj) -> None:
     ana, _ = login()
     datos = ana.post("/api/perfil/doble-factor/iniciar").json()
-    assert datos["qr"].startswith("data:image/png;base64,") and datos["uri"].startswith("otpauth://totp/Servicios:ana%40empresa.test?")  # la app autenticadora muestra el correo
+    assert datos["qr"].startswith("data:image/png;base64,") and datos["uri"].startswith("otpauth://totp/Servicios:ana@empresa.test?")  # la app autenticadora muestra el correo
     guardado = (main.servicio_acceso.usuarios.ruta).read_text(encoding="utf-8")
     assert datos["secreto"] not in guardado  # cifrado con NEXORA_LLAVE_CIFRADO
     assert ana.post("/api/perfil/doble-factor/activar", json={"codigo": "000000"}).status_code == 422
@@ -187,10 +188,15 @@ def test_el_qr_se_lee_y_su_codigo_activa_el_doble_factor(reloj: Reloj) -> None:
     datos = ana.post("/api/perfil/doble-factor/iniciar").json()
     leido = leer_png(base64.b64decode(datos["qr"].removeprefix("data:image/png;base64,")))
     secreto = datos["secreto"]
-    esperado = f"otpauth://totp/Servicios:ana%40empresa.test?secret={secreto}&issuer=Servicios&algorithm=SHA1&digits=6&period=30"
+    # Sin algorithm, digits ni period (valores por omisión) y con la @ tal cual: QR menos denso.
+    esperado = f"otpauth://totp/Servicios:ana@empresa.test?secret={secreto}&issuer=Servicios"
     assert leido.texto == datos["uri"] == esperado
-    # Imagen: ≥ 220 px, margen blanco ≥ 4 módulos, píxeles enteros por módulo (nítido al pintarlo a tamaño natural).
-    assert leido.ancho_px >= 220 and leido.margen_modulos >= 4 and leido.modulo_px >= 4
+    # Imagen: > 320 px, margen blanco de 4 módulos, ≥ 10 px enteros por módulo, solo negro y blanco puros.
+    assert leido.ancho_px > 320 and leido.margen_modulos >= 4 and leido.modulo_px >= 10
+    from PIL import Image
+    imagen = Image.open(io.BytesIO(base64.b64decode(datos["qr"].removeprefix("data:image/png;base64,")))).convert("RGB")
+    assert imagen.size[0] % leido.modulo_px == 0
+    assert {color for _cantidad, color in imagen.getcolors()} == {(0, 0, 0), (255, 255, 255)}
     # Secreto base32 válido de 160 bits (lo que espera la app) y la clave manual es la misma que va en el QR.
     assert re.fullmatch(r"[A-Z2-7]{32}", secreto) and len(base64.b32decode(secreto)) == 20
     parametros = parse_qs(urlsplit(leido.texto).query)

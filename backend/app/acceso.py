@@ -27,6 +27,7 @@ from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
+from urllib.parse import quote
 
 import pyotp
 import segno
@@ -64,26 +65,28 @@ MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minut
 # depende del secreto); solo cambia la etiqueta de los que lo activen después.
 EMISOR_TOTP = NOMBRE_PRODUCTO
 CODIGOS_RESPALDO = 10
-# QR del doble factor: PNG en blanco y negro, margen de 4 módulos (el mínimo del estándar) y al menos 240 px, con un
-# número entero de píxeles por módulo. El frontend lo pinta a su tamaño natural (sin escalar): un SVG sin viewBox
-# mostrado más chico se recortaba y Google Authenticator no lo leía.
+# QR del doble factor: PNG negro sobre blanco puro, corrección M, margen de 4 módulos (el mínimo del estándar), al menos
+# 10 px por módulo (entero) y más de 320 px de lado. El frontend lo pinta con un número entero de píxeles del
+# dispositivo por píxel del PNG (también a 125 % o 150 % de escala de Windows), sin filtros ni modo oscuro.
 QR_MARGEN_MODULOS = 4
-QR_LADO_MINIMO_PX = 240
+QR_PX_POR_MODULO_MINIMO = 10
+QR_LADO_MINIMO_PX = 321
 
 
 def uri_totp(secreto: str, cuenta: str) -> str:
-    """``otpauth://totp/Emisor:cuenta?secret=…&issuer=Emisor&algorithm=SHA1&digits=6&period=30`` (todo con %20, no +).
+    """``otpauth://totp/Emisor:cuenta?secret=…&issuer=Emisor`` (espacios como %20, nunca +).
 
-    algorithm/digits/period son los valores por omisión; se escriben explícitos para que ninguna app adivine."""
-    base = pyotp.TOTP(secreto).provisioning_uri(name=cuenta, issuer_name=EMISOR_TOTP)
-    return f"{base}&algorithm=SHA1&digits=6&period=30"
+    Sin algorithm, digits ni period: son los valores por omisión (SHA1, 6, 30 s) y quitarlos hace el QR menos denso.
+    La @ del correo va tal cual (es válida en la ruta de la URI) por la misma razón."""
+    emisor = quote(EMISOR_TOTP, safe="")
+    return f"otpauth://totp/{emisor}:{quote(cuenta, safe='@')}?secret={secreto}&issuer={emisor}"
 
 
 def qr_png(uri: str) -> str:
     """El QR de la URI como ``data:image/png;base64,…``."""
-    qr = segno.make(uri, error="m", micro=False)
+    qr = segno.make(uri, error="m", micro=False, boost_error=False)
     lado_modulos = qr.symbol_size(scale=1, border=QR_MARGEN_MODULOS)[0]
-    escala = -(-QR_LADO_MINIMO_PX // lado_modulos)
+    escala = max(QR_PX_POR_MODULO_MINIMO, -(-QR_LADO_MINIMO_PX // lado_modulos))
     return qr.png_data_uri(scale=escala, border=QR_MARGEN_MODULOS, dark="#000000", light="#ffffff")
 
 

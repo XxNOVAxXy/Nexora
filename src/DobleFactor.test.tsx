@@ -54,9 +54,22 @@ describe('login con doble factor', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Activar doble factor' }))
     const qr = await screen.findByRole('img', { name: 'Código QR para la app autenticadora' })
     expect(qr.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
-    // A su tamaño natural: sin ancho/alto por CSS (antes h-44 w-44 recortaba el SVG), sin relleno y nítido.
-    expect(qr.className.split(' ').filter((clase) => /^(h|w|p|max-w)-/.test(clase) && clase !== 'max-w-none')).toEqual([])
+    // Nítido y sin nada que cambie los píxeles; sobre fondo blanco propio.
+    expect(qr.className.split(' ').filter((clase) => /^(h|w|p|max-w)-/.test(clase))).toEqual([])
     expect(qr.style.imageRendering).toBe('pixelated')
+    expect([qr.style.filter, qr.style.opacity, qr.style.transform, qr.style.colorScheme, qr.style.backgroundColor]).toEqual(['none', '1', 'none', 'light', 'rgb(255, 255, 255)'])
+    // Con el tamaño del PNG conocido, el ancho es un número entero de píxeles físicos por píxel del PNG.
+    Object.defineProperty(qr, 'naturalWidth', { value: 490 })
+    fireEvent.load(qr)
+    expect(qr.style.width).toBe(`${490 / (window.devicePixelRatio || 1) * Math.max(1, Math.floor(window.devicePixelRatio || 1))}px`)
+    // «Ampliar»: modal sobre fondo blanco; se cierra con Esc.
+    fireEvent.click(screen.getByRole('button', { name: 'Ampliar' }))
+    const modal = screen.getByRole('dialog', { name: 'Código QR ampliado' })
+    expect(modal.style.backgroundColor).toBe('rgb(255, 255, 255)')
+    expect(within(modal).getByRole('img').getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Código QR ampliado' })).toBeNull()
+    // La clave manual sigue ahí.
     expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Código para activar'), { target: { value: '654321' } })
     fireEvent.click(screen.getByRole('button', { name: 'Activar' }))
@@ -114,5 +127,19 @@ describe('administración del doble factor', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Editar / }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Quitar doble factor' }))
     await waitFor(() => expect(api.quitarDobleFactorDe).toHaveBeenCalledWith('2'))
+  })
+})
+
+describe('QR: píxeles enteros a cualquier escala', () => {
+  it('cada píxel del PNG ocupa un número entero de píxeles físicos a 100 %, 125 %, 150 % y 200 %', async () => {
+    const { anchoCss, vecesAmpliado, vecesEnLinea } = await import('./QrDobleFactor')
+    for (const [dpr, veces] of [[1, 1], [1.25, 1], [1.5, 1], [2, 2]] as const) {
+      expect(vecesEnLinea(dpr)).toBe(veces)
+      const fisicos = anchoCss(490, dpr, vecesEnLinea(dpr)) * dpr
+      expect(fisicos).toBe(490 * veces)
+    }
+    // Ampliado: el mayor múltiplo que cabe en el 85 % del lado corto (900 × 0.85 × 1.5 / 490 → 2).
+    expect(vecesAmpliado(490, 1.5, 1366, 900)).toBe(2)
+    expect(vecesAmpliado(490, 1, 400, 300)).toBe(1)
   })
 })

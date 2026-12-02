@@ -5,6 +5,7 @@ import { accesoApi, correoValido, ESTADO_SIN_LOGIN, etiquetaRol, normalizarCorre
 import { EVENTO_GUARDAR_BORRADORES, EVENTO_SESION } from './services/sesionFetch'
 import { AvisoInactividad } from './Inactividad'
 import { NOMBRE_PRODUCTO } from './compartido/marca'
+import { QrDobleFactor } from './QrDobleFactor'
 
 type ContextoAcceso = {
   estado: EstadoAcceso
@@ -119,8 +120,9 @@ export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: E
 /** Marco de las pantallas sin sesión (login, código, activar doble factor): mismo diseño de Nexora. */
 function MarcoAcceso({ children }: { children: ReactNode }) {
   return <div className="flex min-h-screen items-center justify-center bg-paper px-5 py-10 text-ink">
-    <div className="grid w-full max-w-[880px] overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_10px_30px_rgba(29,38,53,0.08)] md:grid-cols-[1fr_1.1fr]">
-      <div className="hidden flex-col justify-between bg-ink p-8 text-slate-300 md:flex">
+    {/* Sin overflow-hidden: el QR del doble factor (hasta 490 px) nunca debe quedar recortado. */}
+    <div className="grid w-full max-w-[1040px] rounded-2xl border border-slate-200/80 bg-white shadow-[0_10px_30px_rgba(29,38,53,0.08)] md:grid-cols-[1fr_1.4fr]">
+      <div className="hidden flex-col justify-between rounded-l-2xl bg-ink p-8 text-slate-300 md:flex">
         <Marca />
         <div><div className="font-display text-2xl font-extrabold leading-tight tracking-tight text-white">Estados de cuenta y pólizas, del correo a SaveData.</div><p className="mt-3 text-xs leading-5 text-slate-400">Inicia sesión para ver los correos, revisar las extracciones y enviar a SaveData.</p></div>
         <div className="flex items-center gap-2 text-[11px] text-slate-500"><ShieldCheck size={14} className="text-emerald-400" />Sesión protegida: cookie HttpOnly y cierre por inactividad.</div>
@@ -200,8 +202,8 @@ export function ActivarDobleFactor({ onActivado }: { onActivado: () => void }) {
   if (!inicio) return <div><button type="button" className="btn-primary py-2 text-xs" disabled={ocupado} onClick={() => void generar()}>{ocupado ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />}Activar doble factor</button><AvisoError texto={error} /></div>
   return <form onSubmit={(evento) => void activar(evento)} aria-label="Activar doble factor" className="space-y-3">
     <ol className="list-decimal space-y-1 pl-4 text-xs text-slate-600"><li>En tu app autenticadora, agrega una cuenta escaneando este código.</li><li>Escribe el código de 6 dígitos que muestra.</li></ol>
-    {/* A su tamaño natural (el backend lo manda ≥ 240 px con margen blanco): escalarlo lo deja borroso o lo recorta. */}
-    <div className="inline-block rounded-lg border border-slate-200 bg-white"><img src={inicio.qr} alt="Código QR para la app autenticadora" data-testid="qr-doble-factor" className="block max-w-none" style={{ imageRendering: 'pixelated' }} /></div>
+    {/* Cada píxel del PNG en un número entero de píxeles de la pantalla (también a 125 % o 150 %), con «Ampliar». */}
+    <QrDobleFactor src={inicio.qr} />
     <div className="text-[11px] text-slate-500">¿No puedes escanear? Escribe esta clave: <code className="select-all break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-ink">{inicio.secreto}</code></div>
     <div className="flex flex-wrap items-end gap-2">
       <label className="text-[11px] font-bold text-slate-500">Código de 6 dígitos<input aria-label="Código para activar" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={codigo} onChange={(e) => setCodigo(e.target.value.replace(/\D/g, ''))} className="input mt-1 w-36 py-1.5 text-center font-mono text-sm tracking-[0.25em]" /></label>
