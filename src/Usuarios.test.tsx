@@ -79,6 +79,9 @@ describe('Menú y pantallas según el rol', () => {
     expect(screen.queryByText('JD')).toBeNull()
     expect(screen.queryByText(/^Workspace \//)).toBeNull()
     expect(screen.getByRole('link', { name: 'Mi perfil (Ana)' }).getAttribute('href')).toBe('/perfil')
+    // Sin el buscador «Buscar en Nexora» (⌘K): solo avisos y avatar.
+    expect(screen.queryByText('Buscar en Nexora')).toBeNull()
+    expect(screen.queryByText('⌘ K')).toBeNull()
   })
 
   it('el contenido usa el ancho completo (sin el tope de 1440 px)', async () => {

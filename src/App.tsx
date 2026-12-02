@@ -71,7 +71,6 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
-  Search,
   Send,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -222,7 +221,7 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
   const { estado } = useAcceso()
   const usuario = estado.usuario
   const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción', '/usuarios': 'Usuarios', '/conectores': 'Conectores', '/perfil': 'Mi perfil' }
-  return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><div className="hidden items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-400 md:flex"><Search size={15} /><span>Buscar en Nexora</span><kbd className="ml-8 rounded border border-slate-200 px-1.5 py-0.5 text-[10px] text-slate-400">⌘ K</kbd></div><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" />{usuario && <Link to="/perfil" title={`${usuario.nombre} · Mi perfil`} aria-label={`Mi perfil (${usuario.nombre})`} className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span data-testid="iniciales-usuario" className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">{iniciales(usuario.nombre, usuario.correo)}</span></Link>}</div></header>
+  return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" />{usuario && <Link to="/perfil" title={`${usuario.nombre} · Mi perfil`} aria-label={`Mi perfil (${usuario.nombre})`} className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span data-testid="iniciales-usuario" className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">{iniciales(usuario.nombre, usuario.correo)}</span></Link>}</div></header>
 }
 
 function PageHeading({ eyebrow, title, description, children }: { eyebrow: string; title: string; description: string; children?: React.ReactNode }) {
