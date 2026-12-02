@@ -33,6 +33,7 @@ vi.mock('./services/cuentaCorreoApi', async (importOriginal) => {
 const { ProveedorAccesoFijo } = await import('./Acceso')
 const { PerfilPage, UsuariosPage } = await import('./Usuarios')
 const { default: App } = await import('./App')
+const { iniciales } = await import('./services/accesoApi')
 
 const usuario = (cambios: Partial<UsuarioAcceso>): UsuarioAcceso => ({ id: '1', usuario: 'admin', nombre: 'Admin', correo: null, rol: 'admin', sistema: false, doble_factor: false, activo: true,
   ultimo_acceso: null, creado: null, bloqueado_hasta: null, ...cambios })
@@ -69,6 +70,23 @@ describe('Menú y pantallas según el rol', () => {
       await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/emails'))
       cleanup()
     }
+  })
+
+  it('barra superior: las iniciales del usuario con sesión (no «JD») y sin «Workspace / …»', async () => {
+    pintarApp('operador', '/perfil')
+    await screen.findByRole('navigation')
+    expect(screen.getByTestId('iniciales-usuario').textContent).toBe('AN')
+    expect(screen.queryByText('JD')).toBeNull()
+    expect(screen.queryByText(/^Workspace \//)).toBeNull()
+    expect(screen.getByRole('link', { name: 'Mi perfil (Ana)' }).getAttribute('href')).toBe('/perfil')
+  })
+
+  it('iniciales: dos palabras, una palabra, acentos y sin nombre', () => {
+    expect(iniciales('Rolando Euan')).toBe('RE')
+    expect(iniciales('  ángel   de la Cruz ')).toBe('ÁD')
+    expect(iniciales('Ana')).toBe('AN')
+    expect(iniciales('', 'jesus.perez@empresa.com')).toBe('JE')
+    expect(iniciales(null, null)).toBe('?')
   })
 
   it('barra lateral: sin «Nexora / Espacio de trabajo»; abajo solo nombre, rol y «Cerrar sesión»', async () => {

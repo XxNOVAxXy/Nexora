@@ -196,7 +196,7 @@ describe('Configuración por secciones', () => {
     pintar('/configuracion/savedata')
     act(() => { fireEvent.click(screen.getByRole('link', { name: 'Configuración' })) })
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
-    expect(screen.getByText('Workspace / Configuración')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Configuración' })).toBeTruthy()
   })
 })
 
@@ -217,7 +217,7 @@ describe('Conectores fuera de Configuración', () => {
     fireEvent.click(within(lateral).getByRole('link', { name: 'Conectores' }))
     expect(screen.getByTestId('ruta').textContent).toBe('/conectores')
     expect(await screen.findByRole('row', { name: 'Conector SaveData' })).toBeTruthy()
-    expect(screen.getByText('Workspace / Conectores')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Conectores' })).toBeTruthy()
     // Debajo de la lista: «Cargar imagen».
     const tablero = screen.getByRole('region', { name: 'Tablero de conectores' })
     const cargar = screen.getByRole('heading', { name: 'Cargar imagen' })

@@ -109,3 +109,13 @@ export const accesoApi = {
   quitarDobleFactor: (contrasena: string) => request<{ usuario: UsuarioAcceso }>('/perfil/doble-factor/quitar', { method: 'POST', body: json({ contrasena }) }),
   quitarDobleFactorDe: (id: string) => request<{ usuario: UsuarioAcceso }>(`/usuarios/${encodeURIComponent(id)}/doble-factor`, { method: 'DELETE' }),
 }
+
+/** Iniciales del usuario con sesión: primera letra de las dos primeras palabras del nombre (o del correo). */
+export function iniciales(nombre: string | null | undefined, correo?: string | null): string {
+  const palabras = (nombre ?? '').trim().split(/\s+/).filter((palabra) => /\p{L}|\d/u.test(palabra))
+  const letra = (texto: string) => (texto.match(/[\p{L}\d]/u)?.[0] ?? '').toLocaleUpperCase('es-MX')
+  if (palabras.length >= 2) return letra(palabras[0]) + letra(palabras[1])
+  if (palabras.length === 1) return (palabras[0].match(/[\p{L}\d]/gu) ?? []).slice(0, 2).join('').toLocaleUpperCase('es-MX')
+  const local = (correo ?? '').split('@')[0]
+  return (local.match(/[\p{L}\d]/gu) ?? []).slice(0, 2).join('').toLocaleUpperCase('es-MX') || '?'
+}
