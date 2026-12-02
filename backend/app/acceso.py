@@ -274,7 +274,11 @@ def _entero_en(valor: Any, minimo: int, maximo: int) -> bool:
 
 
 class ConfigAcceso:
-    """``config.json``: ``habilitado`` (apagado por defecto), ``minutos_inactividad`` (15) y ``horas_maximas`` (8).
+    """``config.json``: ``minutos_inactividad`` (15), ``horas_maximas`` (8) y si el login está apagado por emergencia.
+
+    El login está SIEMPRE encendido: ``habilitado`` es True salvo que ``scripts/acceso_emergencia.py apagar`` lo haya
+    apagado (``apagado_emergencia``). Un ``habilitado: false`` guardado antes (cuando la pantalla tenía el interruptor)
+    ya no apaga nada. Desde la API solo se puede encender (ver ``ServicioAcceso.guardar_config``).
 
     Antes de la Fase 1 la sesión solo tenía ``horas_inactividad``: ese valor se conserva como ``horas_maximas``.
     """
@@ -292,11 +296,11 @@ class ConfigAcceso:
                 # Dañado: se usa el valor seguro (encendido) para no abrir Nexora sin querer. Para recuperar el
                 # acceso: scripts/acceso_emergencia.py.
                 logger.error("El archivo de configuracion del login esta danado: se trata como login encendido")
-                datos = {"habilitado": True}
+                datos = {}
         minutos = datos.get("minutos_inactividad")
         horas = datos.get("horas_maximas", datos.get("horas_inactividad"))
         return {
-            "habilitado": bool(datos.get("habilitado", False)),
+            "habilitado": not bool(datos.get("apagado_emergencia", False)),
             "minutos_inactividad": minutos if _entero_en(minutos, MIN_MINUTOS, MAX_MINUTOS) else MINUTOS_INACTIVIDAD,
             "horas_maximas": horas if _entero_en(horas, MIN_HORAS, MAX_HORAS) else HORAS_MAXIMAS,
             "exigir_doble_factor": bool(datos.get("exigir_doble_factor", False)),
@@ -308,7 +312,9 @@ class ConfigAcceso:
         with self._lock:
             actual = self.leer()
             nuevo = {**actual, **{k: v for k, v in cambios.items() if v is not None}, "actualizado": iso(_ahora()), "actualizado_por": por}
-            escribir_atomico(self.ruta, {"schema": 1, **{k: nuevo[k] for k in ("habilitado", "minutos_inactividad", "horas_maximas", "exigir_doble_factor", "actualizado", "actualizado_por")}})
+            # Apagar (habilitado False) solo llega aquí desde el script de emergencia.
+            nuevo["apagado_emergencia"] = not nuevo["habilitado"]
+            escribir_atomico(self.ruta, {"schema": 2, **{k: nuevo[k] for k in ("apagado_emergencia", "minutos_inactividad", "horas_maximas", "exigir_doble_factor", "actualizado", "actualizado_por")}})
             return self.leer()
 
 
@@ -423,16 +429,14 @@ class ServicioAcceso:
         if actor.get("rol") != "admin":
             raise ErrorAcceso("Solo un administrador puede cambiar el acceso.", codigo="solo_admin", estado_http=403)
         actual = self.config.leer()
+        if solicitud.habilitado is False:
+            raise ErrorAcceso("El login siempre está encendido. Si nadie puede entrar, usa scripts/acceso_emergencia.py en el servidor.",
+                              codigo="login_obligatorio", estado_http=409)
         if solicitud.habilitado and not actual["habilitado"] and not self.hay_admin():
             raise ErrorAcceso("Crea primero un usuario administrador activo: sin él nadie podría entrar.", codigo="falta_admin", estado_http=409)
         nuevo = self.config.guardar(solicitud.model_dump(), por=str(actor.get("usuario")))
-        if solicitud.habilitado is not None and solicitud.habilitado != actual["habilitado"]:
-            if solicitud.habilitado:
-                self.evento("login_habilitado", "Se habilitó el login.", usuario=actor.get("usuario"))
-            else:
-                # Las sesiones abiertas se cierran: si se vuelve a encender, todos inician sesión otra vez.
-                self.sesiones.borrar_inactivas(iso(self.reloj() + timedelta(days=3650)))
-                self.evento("login_deshabilitado", "Se deshabilitó el login: Nexora ya no pide usuario y contraseña.", usuario=actor.get("usuario"))
+        if solicitud.habilitado and not actual["habilitado"]:
+            self.evento("login_habilitado", "Se habilitó el login.", usuario=actor.get("usuario"))
         if solicitud.exigir_doble_factor is not None and solicitud.exigir_doble_factor != actual["exigir_doble_factor"]:
             texto = "Doble factor obligatorio para todos: quien no lo tenga lo activará al entrar." if solicitud.exigir_doble_factor else "El doble factor deja de ser obligatorio."
             self.evento("configuracion_acceso", texto, usuario=actor.get("usuario"))

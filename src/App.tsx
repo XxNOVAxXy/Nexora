@@ -37,7 +37,7 @@ import { FlujoDocumentoPage } from './FlujoDocumento'
 import { urlFlujo } from './services/flujoApi'
 import { deteccionManual, esContable, solicitudDe, textoDeteccion, tiposDocumentoApi, tiposVigentes, type TipoDocumento, type TipoDocumentoDetectado } from './services/tiposDocumentoApi'
 import { TiposDocumentoSeccion } from './TiposDocumento'
-import { SeccionAcceso, useAcceso, UsuarioEnSesion } from './Acceso'
+import { useAcceso, UsuarioEnSesion } from './Acceso'
 import { EVENTO_GUARDAR_BORRADORES } from './services/sesionFetch'
 import { esCuerpoCorreo, ID_CUERPO, NOMBRE_CUERPO, VisorCuerpoCorreo } from './CuerpoCorreo'
 import { pestanaDeRuta, pestanaDeSeccionConfig, pestanaPorId, pestanasPermitidas, primeraRuta, puedeVer } from './compartido/pestanas'
@@ -62,7 +62,6 @@ import {
   Gem,
   Inbox,
   ClipboardPen,
-  KeyRound,
   Server,
   Mail,
   Pencil,
@@ -1912,7 +1911,6 @@ export function SettingsPageV3() {
     savedata: savedata ? (savedata.url_configurada ? { ok: true, texto: 'URL configurada' } : { ok: false, texto: 'SAVEDATA_URL sin configurar' }) : { ok: null, texto: 'Consultando' },
     'tipos-documento': null,
     automatizacion: estadoAuto ? (estadoAuto.activo ? { ok: true, texto: 'Activa' } : { ok: false, texto: 'En pausa' }) : { ok: null, texto: 'Consultando' },
-    acceso: null,
   }
   const sinGmail = gmailStatus !== null && !gmailConectado
   const avisoSinGmail = <div className="panel flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="flex items-center gap-2.5 text-sm text-slate-600"><CircleHelp size={17} className="shrink-0 text-amber-600" /><span>{puedeVer(estadoAcceso, 'correo.cuenta') ? 'Configura la cuenta de correo para ver esta sección' : 'Un administrador debe configurar la cuenta de correo (Correos → Correo) para ver esta sección'}</span></div>{puedeVer(estadoAcceso, 'correo.cuenta') && <button type="button" onClick={() => navigate('/correos/correo')} className="btn-primary shrink-0"><Plug size={14} />Ir a Correos → Correo</button>}</div>
@@ -1921,9 +1919,8 @@ export function SettingsPageV3() {
     'tipos-documento': gmailConectado ? <TiposDocumentoSeccion onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} editorEstadoDeCuenta={<TarjetaCamposConfigurados onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} />} /> : sinGmail ? avisoSinGmail : null,
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
     ia: <SeccionConfiguracionIA onNotice={avisar} onError={setError} onEstado={setGeminiStatus} />,
-    acceso: activa.id === 'acceso' ? <SeccionAcceso onNotice={avisar} onError={setError} /> : null,
   }
-  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra SaveData, los tipos de documento, la automatización, la IA y el acceso desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
+  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra SaveData, los tipos de documento, la automatización y la IA desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
     <MenuSeccionesConfig indicadores={indicadores} />
     <div className="min-w-0">{SECCIONES_CONFIG.map((item) => (
       // Las secciones no se desmontan al cambiar: se ocultan, para conservar lo escrito y las consultas de cada tarjeta.
@@ -1935,14 +1932,14 @@ export function SettingsPageV3() {
   </div></>
 }
 
-type SeccionConfig = 'savedata' | 'tipos-documento' | 'automatizacion' | 'ia' | 'acceso'
+// «Acceso» ya no aparece: el login está siempre encendido (para recuperar el acceso: scripts/acceso_emergencia.py).
+type SeccionConfig = 'savedata' | 'tipos-documento' | 'automatizacion' | 'ia'
 type IndicadorSeccion = { ok: boolean | null; texto: string }
 const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string; detalle: string; icon: Icon }[] = [
   { id: 'savedata', label: 'SaveData', descripcion: 'Sucursal predeterminada y URL', detalle: 'Sucursal que se propone al enviar un documento y la URL de SaveData configurada en el backend. Los servicios a los que se mandan los datos se administran en Conectores.', icon: Send },
   { id: 'tipos-documento', label: 'Tipos de documento', descripcion: 'Tipos, reglas y campos', detalle: 'Cómo se reconoce cada documento que llega (pólizas, estados de cuenta…) y qué datos se capturan de cada tipo.', icon: FileStack },
   { id: 'automatizacion', label: 'Automatización', descripcion: 'Extracción y envío automáticos', detalle: 'Extracción y envío automáticos, estado del proceso, último ciclo, avisos y descartados.', icon: Workflow },
   { id: 'ia', label: 'Configuración de IA', descripcion: 'Clave, modelo y prueba', detalle: 'Proveedor de IA, API key (nunca se muestra completa), modelo y prueba de conexión.', icon: Gem },
-  { id: 'acceso', label: 'Acceso', descripcion: 'Login y sesión', detalle: 'Quién puede entrar a Nexora: el interruptor «Habilitar login» y cuánto dura la sesión sin actividad.', icon: KeyRound },
 ]
 
 /** Menú de secciones de Configuración: columna a la izquierda en pantallas anchas; pestañas desplazables arriba en angostas. */

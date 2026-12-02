@@ -56,6 +56,9 @@ def _acceso_temporal(_recepcion_temporal):
     main.servicio_acceso = ServicioAcceso(UsuariosJson(raiz / "usuarios.json"), SesionesJson(raiz / "sesiones.json"), ConfigAcceso(raiz / "config.json"),
                                           registrar_evento=lambda *args, **kwargs: main.recepcion.eventos.registrar(*args, **kwargs),
                                           pestanas=PestanasJson(raiz / "pestanas.json"))
+    # El login siempre está encendido; las pruebas que no son del login trabajan como tras «apagar» con el script de
+    # emergencia (sin pedir sesión). Las pruebas del login lo encienden.
+    main.servicio_acceso.config.guardar({"habilitado": False}, por="pruebas")
     try:
         yield main.servicio_acceso
     finally:

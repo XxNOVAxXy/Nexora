@@ -91,6 +91,13 @@ describe('Configuración por secciones', () => {
     }
   })
 
+  it('«Acceso» ya no está en Configuración (login siempre encendido): su URL lleva a la primera sección', async () => {
+    pintar('/configuracion/acceso')
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    expect(within(menu()).queryByRole('link', { name: /^Acceso/ })).toBeNull()
+    expect(screen.queryByRole('switch', { name: 'Habilitar login' })).toBeNull()
+  })
+
   it('Conexiones (Gmail con OAuth) ya no existe: su URL lleva a Correos → Correo', async () => {
     pintar('/configuracion/conexiones')
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/correos/correo'))

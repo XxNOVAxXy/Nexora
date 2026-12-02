@@ -233,7 +233,8 @@ def test_la_sesion_vence_por_inactividad(cliente: TestClient, reloj: Reloj) -> N
         assert cliente.put("/api/acceso/config", json={"horas_maximas": valor}).status_code == 422
 
 
-def test_solo_un_admin_lo_apaga_y_queda_en_la_bitacora(cliente: TestClient) -> None:
+def test_el_login_no_se_apaga_desde_la_pantalla(cliente: TestClient) -> None:
+    """El login está siempre encendido: ni un operador ni un administrador lo apagan por la API (solo el script)."""
     crear_admin(cliente)
     assert cliente.post("/api/usuarios", json={"usuario": "ana", "correo": "ana@empresa.test", "nombre": "Ana", "rol": "operador", "contrasena": CONTRASENA}).status_code == 200
     encender(cliente)
@@ -242,14 +243,21 @@ def test_solo_un_admin_lo_apaga_y_queda_en_la_bitacora(cliente: TestClient) -> N
     assert cliente.post("/api/acceso/logout").status_code == 200
     assert entrar(cliente).status_code == 200
     respuesta = cliente.put("/api/acceso/config", json={"habilitado": False})
-    assert respuesta.status_code == 200 and respuesta.json()["habilitado"] is False
-    evento = next(e for e in eventos_acceso() if e["codigo"] == "login_deshabilitado")
-    assert evento["usuario"] == "admin" and evento["detalle"]["usuario"] == "admin"
-    # Ya apagado, todo vuelve a ser de "sistema".
-    assert cliente.get("/api/acceso/estado").json()["usuario"]["usuario"] == "sistema"
-    # Al volver a encenderlo, la sesión de antes ya no sirve.
-    encender(cliente)
-    assert cliente.get("/api/savedata/config").status_code == 401
+    assert respuesta.status_code == 409 and respuesta.json()["detail"]["code"] == "login_obligatorio"
+    assert "acceso_emergencia.py" in respuesta.json()["detail"]["message"]
+    assert cliente.get("/api/acceso/config").json()["habilitado"] is True
+    assert not any(e["codigo"] == "login_deshabilitado" for e in eventos_acceso())
+
+
+def test_login_encendido_por_omision_y_sin_el_interruptor_de_antes(tmp_path: Path) -> None:
+    from backend.app.acceso import ConfigAcceso
+
+    assert ConfigAcceso(tmp_path / "nuevo.json").leer()["habilitado"] is True
+    # Un «habilitado: false» guardado cuando la pantalla tenía el interruptor ya no apaga el login.
+    viejo = tmp_path / "viejo.json"
+    viejo.write_text(json.dumps({"schema": 1, "habilitado": False, "minutos_inactividad": 20}), encoding="utf-8")
+    assert ConfigAcceso(viejo).leer()["habilitado"] is True
+    assert ConfigAcceso(viejo).leer()["minutos_inactividad"] == 20
 
 
 def test_la_bitacora_muestra_los_eventos_del_login_al_admin(cliente: TestClient) -> None:
