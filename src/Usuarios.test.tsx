@@ -85,6 +85,19 @@ describe('Menú y pantallas según el rol', () => {
     expect(screen.queryByText('⌘ K')).toBeNull()
   })
 
+  it('Mi perfil: «← Volver» regresa a la pantalla anterior, o a Correos si se entró directo', async () => {
+    api.usuarios.mockResolvedValue({ usuarios: [], total: 0, pagina: 1, por_pagina: 10 })
+    api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
+    const { unmount } = pintarApp('admin', '/usuarios')
+    fireEvent.click(await screen.findByRole('link', { name: /^Mi perfil/ }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Volver' }))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/usuarios'))
+    unmount()
+    pintarApp('admin', '/perfil')
+    fireEvent.click(await screen.findByRole('button', { name: 'Volver' }))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/emails'))
+  })
+
   it('el contenido usa el ancho completo (sin el tope de 1440 px)', async () => {
     pintarApp('operador', '/perfil')
     await screen.findByRole('navigation')

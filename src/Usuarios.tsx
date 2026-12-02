@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronLeft, ChevronRight, Loader2, Mail, Pencil, RefreshCw, Search, ShieldOff, Trash2, UserCheck, UserPlus, UserX, Users, X } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, Loader2, Mail, Pencil, RefreshCw, Search, ShieldOff, Trash2, UserCheck, UserPlus, UserX, Users, X } from 'lucide-react'
 import { accesoApi, correoValido, etiquetaRol, MAX_CORREO, normalizarCorreo, type CuentaCorreo, type OpcionUsuario, type PaginaUsuarios, type Rol, type UsuarioAcceso } from './services/accesoApi'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { SeccionDobleFactor, useAcceso } from './Acceso'
 import { CATALOGO_PESTANAS, PESTANAS_ASIGNABLES, PESTANAS_PREDETERMINADAS, type Pestana } from './compartido/pestanas'
 import { NOMBRE_PRODUCTO } from './compartido/marca'
@@ -380,6 +381,13 @@ export function UsuariosPage() {
 }
 
 /** Mi perfil: nombre, correo (con él se inicia sesión) y contraseña (pide la actual). */
+/** «← Volver»: a la pantalla anterior; si se entró directo (sin historial en la app), a Correos. */
+function BotonVolver() {
+  const navigate = useNavigate()
+  const { key } = useLocation()
+  return <button type="button" onClick={() => (key === 'default' ? navigate('/emails') : navigate(-1))} className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-sm font-semibold text-slate-500 hover:text-ink"><ArrowLeft size={16} />Volver</button>
+}
+
 export function PerfilPage({ extra }: { extra?: ReactNode }) {
   const { recargar } = useAcceso()
   const [usuario, setUsuario] = useState<UsuarioAcceso | null>(null)
@@ -414,6 +422,7 @@ export function PerfilPage({ extra }: { extra?: ReactNode }) {
   }
 
   return <div className="space-y-5">
+    <BotonVolver />
     <Encabezado titulo="Mi perfil" descripcion={usuario ? `${usuario.correo ?? usuario.usuario} · ${etiquetaRol(usuario)}` : 'Tus datos y tu contraseña.'} />
     {error ? <Avisos error={error} aviso={null} /> : <Avisos error={null} aviso={aviso} />}
     {usuario && !usuario.correo && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">Aún no tienes correo: escríbelo abajo. Desde ese momento iniciarás sesión con él.</div>}
