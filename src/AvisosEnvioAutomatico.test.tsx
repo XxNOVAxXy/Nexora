@@ -99,6 +99,14 @@ describe('Correos: avisos y confirmación del envío automático', () => {
     expect(await screen.findByText('Pendiente de envío automático')).toBeTruthy()
   })
 
+  it('la bandeja tiene alto fijo y la lista y el detalle su propio scroll (la página no se estira)', async () => {
+    pintar()
+    await screen.findByText('Pendiente de envío automático')
+    expect(screen.getByTestId('bandeja-correos').className).toMatch(/lg:h-\[calc\(100vh-7rem\)\]/)
+    expect(screen.getByTestId('lista-correos').className).toContain('overflow-y-auto')
+    expect(screen.getByTestId('detalle-correo').className).toContain('overflow-y-auto')
+  })
+
   it('no marca como pendiente lo anterior a la activación', async () => {
     mensajes = [correo('viejo', '2026-11-13T08:00:00Z')]
     pintar()
