@@ -124,29 +124,31 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
   const describir = (campo: keyof Errores) => (visibles[campo] ? `campo-${campo}-error` : undefined)
   const titulo = editando ? 'Editar usuario' : 'Agregar usuario'
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4" onMouseDown={() => { if (!guardando) onCerrar() }}>
-    <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-usuario" className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-6" onMouseDown={(evento) => evento.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-usuario" data-testid="modal-usuario" className="max-h-[94vh] w-full max-w-3xl overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl sm:p-8" onMouseDown={(evento) => evento.stopPropagation()}>
       <div className="mb-4 flex items-start justify-between gap-3">
         <div><div className="eyebrow mb-1">Usuarios</div><h2 id="titulo-modal-usuario" className="font-display text-xl font-extrabold tracking-tight text-ink">{titulo}</h2>
           {esSuperadmin && <p role="note" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900">El SuperAdmin no se puede dar de baja, eliminar ni cambiar de rol</p>}</div>
         <button type="button" aria-label="Cerrar" className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-ink" disabled={guardando} onClick={onCerrar}><X size={18} /></button>
       </div>
-      <form onSubmit={(evento) => void guardar(evento)} noValidate aria-label={titulo} className="space-y-3.5">
+      <form onSubmit={(evento) => void guardar(evento)} noValidate aria-label={titulo} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
         <Campo etiqueta="Correo (para iniciar sesión)" id="campo-correo" error={visibles.correo}>
           <input ref={primerCampo} id="campo-correo" type="email" autoComplete="off" spellCheck={false} maxLength={254} value={forma.correo} aria-invalid={Boolean(visibles.correo)} aria-describedby={describir('correo')}
-            onChange={(e) => cambiar({ correo: e.target.value })} placeholder="nombre@empresa.com" className="input py-1.5 text-sm" />
+            onChange={(e) => cambiar({ correo: e.target.value })} placeholder="nombre@empresa.com" className="input py-2 text-sm" />
         </Campo>
         <Campo etiqueta="Nombre" id="campo-nombre" error={visibles.nombre}>
-          <input id="campo-nombre" value={forma.nombre} maxLength={150} aria-invalid={Boolean(visibles.nombre)} aria-describedby={describir('nombre')} onChange={(e) => cambiar({ nombre: e.target.value })} className="input py-1.5 text-sm" />
+          <input id="campo-nombre" value={forma.nombre} maxLength={150} aria-invalid={Boolean(visibles.nombre)} aria-describedby={describir('nombre')} onChange={(e) => cambiar({ nombre: e.target.value })} className="input py-2 text-sm" />
         </Campo>
-        <div className="grid gap-3.5 sm:grid-cols-2">
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
           <Campo etiqueta="Rol" id="campo-rol" ayuda={!puedeAdministrarAdmins ? 'Solo el SuperAdmin crea administradores.' : undefined}>
-            <select id="campo-rol" value={forma.rol} disabled={esSuperadmin || (!puedeAdministrarAdmins && forma.rol !== 'admin')} onChange={(e) => cambiar({ rol: e.target.value as Rol })} className="input py-1.5 text-sm">
+            <select id="campo-rol" value={forma.rol} disabled={esSuperadmin || (!puedeAdministrarAdmins && forma.rol !== 'admin')} onChange={(e) => cambiar({ rol: e.target.value as Rol })} className="input py-2 text-sm">
               <option value="operador">Operador</option>
               <option value="admin" disabled={!puedeAdministrarAdmins}>Administrador</option>
             </select>
           </Campo>
           <Campo etiqueta="Estatus" id="campo-estatus" ayuda={forma.activo ? undefined : 'Inactivo: no puede iniciar sesión.'}>
-            <select id="campo-estatus" value={forma.activo ? 'activo' : 'inactivo'} disabled={esSuperadmin} onChange={(e) => cambiar({ activo: e.target.value === 'activo' })} className="input py-1.5 text-sm">
+            <select id="campo-estatus" value={forma.activo ? 'activo' : 'inactivo'} disabled={esSuperadmin} onChange={(e) => cambiar({ activo: e.target.value === 'activo' })} className="input py-2 text-sm">
               <option value="activo">Activo</option>
               <option value="inactivo">Inactivo</option>
             </select>
@@ -155,10 +157,10 @@ function ModalUsuario({ usuario, puedeAdministrarAdmins, onCerrar, onGuardado }:
         <Campo etiqueta={editando ? 'Contraseña nueva (opcional)' : 'Contraseña'} id="campo-contrasena" error={visibles.contrasena}
           ayuda={editando ? 'Déjala vacía para no cambiarla. Si la cambias, se cierran sus sesiones.' : `Mínimo ${MIN_CONTRASENA} caracteres.`}>
           <input id="campo-contrasena" type="password" autoComplete="new-password" value={forma.contrasena} maxLength={128} aria-invalid={Boolean(visibles.contrasena)} aria-describedby={describir('contrasena')}
-            onChange={(e) => cambiar({ contrasena: e.target.value })} className="input py-1.5 text-sm" />
+            onChange={(e) => cambiar({ contrasena: e.target.value })} className="input py-2 text-sm" />
         </Campo>
         {forma.rol === 'operador'
-          ? <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5" role="group" aria-label="Pestañas que ve">
+          ? <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4" role="group" aria-label="Pestañas que ve">
             <div className="mb-2 text-[11px] font-bold text-slate-500">Pestañas que ve</div>
             <SelectorPestanas usuario={forma.correo || 'nuevo'} seleccion={forma.pestanas} deshabilitado={guardando} onCambiar={(pestanas) => cambiar({ pestanas })} />
           </div>

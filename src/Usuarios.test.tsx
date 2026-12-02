@@ -154,6 +154,8 @@ describe('Usuarios (P-0)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Agregar usuario' }))
     const modal = dialogo()
     expect(within(modal).getByRole('heading').textContent).toBe('Agregar usuario')
+    // Modal amplio (max-w-3xl): correo y nombre lado a lado y las pestañas en tres columnas.
+    expect(modal.className).toContain('max-w-3xl')
     expect(within(modal).getAllByRole('option').map((o) => o.textContent)).toEqual(['Operador', 'Administrador', 'Activo', 'Inactivo'])
     fireEvent.click(within(modal).getByRole('button', { name: 'Agregar usuario' }))
     for (const texto of ['El correo es obligatorio.', 'El nombre es obligatorio.', 'La contraseña es obligatoria.']) expect(within(modal).getByText(texto)).toBeTruthy()
