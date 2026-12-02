@@ -93,6 +93,7 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     # --- Correos > Correo (solo admin): la cuenta de correo; se prueba la conexión al guardar ---
     ("GET", "/api/correo/configuracion"): CUENTA_CORREO,
     ("PUT", "/api/correo/configuracion"): CUENTA_CORREO,
+    ("POST", "/api/correo/probar"): CUENTA_CORREO,
     # --- Configuración de IA (solo admin): clave, modelo, prueba de conexión. La extracción lee el estado ---
     ("GET", "/api/gemini/status"): EXTRACCION + IA,
     ("POST", "/api/gemini/config"): IA,

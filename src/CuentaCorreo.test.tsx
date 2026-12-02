@@ -14,6 +14,7 @@ type Peticion = { url: string; metodo: string; cuerpo: Record<string, unknown> |
 let peticiones: Peticion[]
 let cuentaInicial: typeof GUARDADA | null
 let respuestaGuardar: () => Response
+let respuestaProbar: () => Response
 
 const json = (cuerpo: unknown, status = 200) => new Response(JSON.stringify(cuerpo), { status, headers: { 'Content-Type': 'application/json' } })
 
@@ -21,9 +22,11 @@ beforeEach(() => {
   peticiones = []
   cuentaInicial = null
   respuestaGuardar = () => json({ cuenta: GUARDADA, mensaje: 'Configuración guardada' })
+  respuestaProbar = () => json({ ok: true, mensaje: 'Conexión correcta', mensajes: 12 })
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const metodo = init?.method ?? 'GET'
     peticiones.push({ url: String(url), metodo, cuerpo: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null })
+    if (metodo === 'POST') return respuestaProbar()
     return metodo === 'PUT' ? respuestaGuardar() : json({ cuenta: cuentaInicial, ayuda: AYUDA })
   }))
 })
@@ -95,5 +98,29 @@ describe('Correos → Correo: configuración de cuenta de correo', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
     await screen.findByRole('status')
     expect(peticiones.find((p) => p.metodo === 'PUT')?.cuerpo).toEqual({ correo: 'estados@empresa.test', servidor: 'imap.gmail.com', seguridad: 'starttls', puerto: 143, contrasena: null })
+  })
+
+  it('«Comprobar conexión» prueba sin guardar: «Conexión correcta»', async () => {
+    render(<CuentaCorreoPage />)
+    await screen.findByText('Todavía no hay una cuenta configurada.')
+    expect((screen.getByRole('button', { name: 'Comprobar conexión' }) as HTMLButtonElement).disabled).toBe(true)
+    llenar({ Correo: 'estados@empresa.test', Servidor: ' imap.gmail.com ', Contraseña: 'abcd efgh ijkl mnop' })
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar conexión' }))
+    expect((await screen.findByRole('status')).textContent).toContain('Conexión correcta')
+    const prueba = peticiones.find((p) => p.metodo === 'POST')
+    expect(prueba?.url).toContain('/correo/probar')
+    expect(prueba?.cuerpo).toEqual({ correo: 'estados@empresa.test', servidor: 'imap.gmail.com', seguridad: 'ssl', puerto: 993, contrasena: 'abcd efgh ijkl mnop' })
+    expect(peticiones.some((p) => p.metodo === 'PUT')).toBe(false)
+    expect(screen.getByText('Todavía no hay una cuenta configurada.')).toBeTruthy()
+    expect(campo('Contraseña').value).toBe('abcd efgh ijkl mnop')
+  })
+
+  it('«Comprobar conexión» con el servidor mal escrito dice «Servidor no encontrado»', async () => {
+    respuestaProbar = () => json({ detail: { code: 'servidor_no_encontrado', message: 'Servidor no encontrado: «imap-gmail.com» no existe. Revisa el nombre del servidor (para Gmail, imap.gmail.com).' } }, 422)
+    render(<CuentaCorreoPage />)
+    await screen.findByText('Todavía no hay una cuenta configurada.')
+    llenar({ Correo: 'estados@empresa.test', Servidor: 'imap-gmail.com', Contraseña: 'x' })
+    fireEvent.click(screen.getByRole('button', { name: 'Comprobar conexión' }))
+    expect((await screen.findByRole('alert')).textContent).toContain('Servidor no encontrado')
   })
 })

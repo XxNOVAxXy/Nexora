@@ -26,6 +26,12 @@ export const puertoPara = (seguridad: SeguridadCorreo) => (seguridad === 'ssl' ?
 
 export const cuentaCorreoApi = {
   obtener: () => request<{ cuenta: CuentaCorreo | null; ayuda: AyudaCorreo }>('/correo/configuracion'),
+  /** «Comprobar conexión»: prueba lo escrito sin guardar. Si no conecta responde 422 con el motivo. */
+  probar: (solicitud: SolicitudCuentaCorreo) =>
+    request<{ ok: true; mensaje: string; mensajes: number }>('/correo/probar', {
+      method: 'POST',
+      body: JSON.stringify({ ...solicitud, contrasena: solicitud.contrasena || null }),
+    }),
   /** Prueba la conexión y, solo si conecta, guarda. Si falla responde 422 con el motivo (no guarda nada). */
   guardar: (solicitud: SolicitudCuentaCorreo) =>
     request<{ cuenta: CuentaCorreo; mensaje: string }>('/correo/configuracion', {

@@ -339,9 +339,12 @@ MENSAJES_ERROR = {
 }
 
 
-def motivo(error: Exception, puerto: int | None = None) -> tuple[str, str]:
+def motivo(error: Exception, puerto: int | None = None, servidor: str | None = None) -> tuple[str, str]:
     """(código, mensaje para la persona) de un error de conexión, sin contraseñas."""
     codigo = getattr(error, "codigo", "error") if isinstance(error, (ImapError, ImapSinConexion)) else "error"
+    host = str(servidor or "").strip().lower()
+    if codigo == "servidor_no_encontrado" and host and re.fullmatch(r"[a-z0-9.-]{1,253}", host):
+        return codigo, f"Servidor no encontrado: «{host}» no existe. Revisa el nombre del servidor (para Gmail, imap.gmail.com)."
     if codigo in MENSAJES_ERROR:
         return codigo, MENSAJES_ERROR[codigo]
     if codigo == "sin_conexion":

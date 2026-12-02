@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, Info, Loader2, Mail, Save, ShieldCheck } from 'lucide-react'
+import { CheckCircle2, CircleAlert, Info, Loader2, Mail, PlugZap, Save, ShieldCheck } from 'lucide-react'
 import { cuentaCorreoApi, puertoPara, type AyudaCorreo, type CuentaCorreo, type SeguridadCorreo, type SolicitudCuentaCorreo } from './services/cuentaCorreoApi'
 import { inboxStore } from './services/inboxStore'
 import { formatoMexico } from './services/fechas'
@@ -21,6 +21,7 @@ export function CuentaCorreoPage() {
   const [forma, setForma] = useState<SolicitudCuentaCorreo>(VACIA)
   const [cargando, setCargando] = useState(true)
   const [guardando, setGuardando] = useState(false)
+  const [probando, setProbando] = useState(false)
   const [aviso, setAviso] = useState<{ ok: boolean; texto: string } | null>(null)
 
   useEffect(() => {
@@ -37,12 +38,29 @@ export function CuentaCorreoPage() {
   const completa = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(forma.correo.trim()) && forma.servidor.trim() !== '' && forma.puerto >= 1 && forma.puerto <= 65535
     && (cuenta !== null || forma.contrasena !== '')
 
+  const limpia = () => ({ ...forma, correo: forma.correo.trim(), servidor: forma.servidor.trim() })
+
+  /** «Comprobar conexión»: prueba lo escrito sin guardar y dice si conecta o por qué no. */
+  const comprobar = async () => {
+    if (!completa || probando || guardando) return
+    setProbando(true)
+    setAviso(null)
+    try {
+      const respuesta = await cuentaCorreoApi.probar(limpia())
+      setAviso({ ok: true, texto: respuesta.mensaje || 'Conexión correcta' })
+    } catch (error) {
+      setAviso({ ok: false, texto: mensaje(error, 'No se pudo comprobar la conexión.') })
+    } finally {
+      setProbando(false)
+    }
+  }
+
   const guardar = async () => {
-    if (!completa || guardando) return
+    if (!completa || guardando || probando) return
     setGuardando(true)
     setAviso(null)
     try {
-      const respuesta = await cuentaCorreoApi.guardar({ ...forma, correo: forma.correo.trim(), servidor: forma.servidor.trim() })
+      const respuesta = await cuentaCorreoApi.guardar(limpia())
       setCuenta(respuesta.cuenta)
       setForma(desdeCuenta(respuesta.cuenta)) // la contraseña no se queda en pantalla
       setAviso({ ok: true, texto: respuesta.mensaje || 'Configuración guardada' })
@@ -106,7 +124,9 @@ export function CuentaCorreoPage() {
           <span className="mt-1 block font-normal text-slate-400">{cuenta ? 'Déjala vacía para conservar la guardada.' : 'Se guarda cifrada y nunca se vuelve a mostrar.'}</span>
         </label>
         <div className="flex flex-wrap items-center gap-3 sm:col-span-2">
-          <button type="submit" className="btn-primary" disabled={!completa || guardando || cargando}>{guardando ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{guardando ? 'Probando conexión…' : 'Guardar'}</button>
+          <button type="button" className="btn-soft disabled:cursor-not-allowed disabled:opacity-50" onClick={() => void comprobar()} disabled={!completa || probando || guardando || cargando}>
+            {probando ? <Loader2 size={14} className="animate-spin" /> : <PlugZap size={14} />}{probando ? 'Comprobando…' : 'Comprobar conexión'}</button>
+          <button type="submit" className="btn-primary" disabled={!completa || guardando || probando || cargando}>{guardando ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{guardando ? 'Probando conexión…' : 'Guardar'}</button>
           <span className="flex items-center gap-1.5 text-[11px] text-slate-400"><ShieldCheck size={13} className="text-emerald-600" />Antes de guardar se prueba la conexión con el servidor.</span>
         </div>
       </form>

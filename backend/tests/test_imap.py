@@ -561,6 +561,28 @@ class Api(unittest.TestCase):
         self.assertEqual((editado.json()["cuenta"]["seguridad"], editado.json()["cuenta"]["puerto"]), ("starttls", 143))
         self.assertEqual(self.repo.privada().contrasena, CONTRASENA)
 
+    def test_comprobar_conexion_sin_guardar(self) -> None:
+        probar = lambda **cambios: self.api.post("/api/correo/probar", json={**self.cuerpo, **cambios})  # noqa: E731
+        bien = probar()
+        self.assertEqual(bien.status_code, 200, bien.text)
+        self.assertEqual((bien.json()["ok"], bien.json()["mensaje"], bien.json()["mensajes"]), (True, "Conexión correcta", 2))
+        self.assertIsNone(self.api.get("/api/correo/configuracion").json()["cuenta"])  # no guardó nada
+        self.assertNotIn(CONTRASENA, bien.text)
+        malo = probar(contrasena="equivocada-ficticia")
+        self.assertEqual((malo.status_code, malo.json()["detail"]["code"]), (422, "credenciales"))
+        self.assertTrue(malo.json()["detail"]["message"].startswith("Usuario o contraseña incorrectos"))
+        self.assertNotIn("equivocada-ficticia", malo.text)
+
+        def sin_dns(host: str, _puerto: int) -> list[str]:
+            raise OSError("getaddrinfo failed")
+        with patch.object(ClienteImap.__init__, "__defaults__", (self.servidor.conectar, sin_dns)):
+            mal_escrito = probar(servidor="imap-gmail.com")
+        self.assertEqual((mal_escrito.status_code, mal_escrito.json()["detail"]["code"]), (422, "servidor_no_encontrado"))
+        self.assertTrue(mal_escrito.json()["detail"]["message"].startswith("Servidor no encontrado: «imap-gmail.com»"))
+        # Con la cuenta guardada, la contraseña vacía usa la guardada.
+        self.assertEqual(self.guardar().status_code, 200)
+        self.assertEqual(probar(contrasena="").json()["mensaje"], "Conexión correcta")
+
     def test_error_de_validacion_no_repite_la_contrasena(self) -> None:
         respuesta = self.guardar(puerto=0)
         self.assertEqual(respuesta.status_code, 422)
@@ -625,6 +647,7 @@ class Api(unittest.TestCase):
     def test_solo_administradores(self) -> None:
         for metodo in ("GET", "PUT"):
             self.assertEqual(acceso_http.nivel_de(metodo, "/api/correo/configuracion"), ("correo.cuenta",))
+        self.assertEqual(acceso_http.nivel_de("POST", "/api/correo/probar"), ("correo.cuenta",))
         self.assertIn("correo.cuenta", pestanas.SOLO_ADMIN)
         self.assertFalse(acceso_http.permitido(("correo.cuenta",), "operador", pestanas.ASIGNABLES))
         self.assertTrue(acceso_http.permitido(acceso_http.nivel_de("GET", "/api/correo/mensajes"), "operador", ["correos"]))

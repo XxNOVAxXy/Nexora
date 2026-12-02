@@ -830,6 +830,35 @@ def _al_cambiar_de_cuenta(anterior: str | None, nueva: str) -> None:
         logger.exception("No se pudo reiniciar el ciclo automatico con la cuenta nueva")
 
 
+def _probar_cuenta_correo(payload: CuentaCorreoRequest, guardada: Any, prefijo: str) -> tuple[str, bool, dict[str, Any]]:
+    """Prueba la conexión con lo escrito (contraseña vacía = la guardada). Devuelve (contraseña, si es nueva, resultado
+    de la prueba). Si no conecta: 422 con el motivo (servidor no encontrado, usuario o contraseña incorrectos…)."""
+    nueva_contrasena = bool(payload.contrasena and payload.contrasena.strip())
+    contrasena = payload.contrasena if nueva_contrasena else (guardada.contrasena if guardada is not None else "")
+    if not contrasena:
+        raise HTTPException(status_code=422, detail={"code": "falta_contrasena", "message": "Escribe la contraseña del correo (en Gmail, una contraseña de aplicación)."})
+    datos = DatosCuentaImap(id="0", correo=payload.correo, servidor=payload.servidor, puerto=payload.puerto, seguridad=payload.seguridad,
+                            usuario=payload.correo, contrasena=contrasena)
+    try:
+        resultado = ClienteImap(datos).probar()
+    except (ImapError, ImapSinConexion) as error:
+        codigo, mensaje = motivo_error_correo(error, payload.puerto, payload.servidor)
+        logger.info("Prueba de la cuenta de correo: no conecto (%s)", codigo)
+        raise HTTPException(status_code=422, detail={"code": codigo, "message": f"{prefijo}{mensaje}"}) from error
+    return contrasena, nueva_contrasena, resultado
+
+
+@app.post("/api/correo/probar")
+def probar_configuracion_correo(payload: CuentaCorreoRequest) -> dict[str, Any]:
+    """«Comprobar conexión»: prueba lo escrito sin guardar nada. 422 con el motivo si no conecta."""
+    try:
+        guardada = repositorios.cuenta_correo.privada() if repositorios.cuenta_correo.leer() is not None else None
+    except LlaveCifradoInvalida as error:
+        raise _error_llave(error) from error
+    _contrasena, _nueva, resultado = _probar_cuenta_correo(payload, guardada, "")
+    return {"ok": True, "mensaje": "Conexión correcta", "mensajes": int(resultado.get("mensajes") or 0)}
+
+
 @app.put("/api/correo/configuracion")
 def guardar_configuracion_correo(payload: CuentaCorreoRequest) -> dict[str, Any]:
     """«Guardar»: prueba la conexión con lo escrito y solo si conecta guarda (contraseña cifrada con Fernet).
@@ -843,18 +872,7 @@ def guardar_configuracion_correo(payload: CuentaCorreoRequest) -> dict[str, Any]
         principal = repo.principal_anterior()
     except LlaveCifradoInvalida as error:
         raise _error_llave(error) from error
-    nueva_contrasena = bool(payload.contrasena and payload.contrasena.strip())
-    contrasena = payload.contrasena if nueva_contrasena else (guardada.contrasena if guardada is not None else "")
-    if not contrasena:
-        raise HTTPException(status_code=422, detail={"code": "falta_contrasena", "message": "Escribe la contraseña del correo (en Gmail, una contraseña de aplicación)."})
-    datos = DatosCuentaImap(id="0", correo=payload.correo, servidor=payload.servidor, puerto=payload.puerto, seguridad=payload.seguridad,
-                            usuario=payload.correo, contrasena=contrasena)
-    try:
-        ClienteImap(datos).probar()
-    except (ImapError, ImapSinConexion) as error:
-        codigo, mensaje = motivo_error_correo(error, payload.puerto)
-        logger.info("Configuracion de correo no guardada: no conecto (%s)", codigo)
-        raise HTTPException(status_code=422, detail={"code": codigo, "message": f"No se guardó: {mensaje}"}) from error
+    contrasena, nueva_contrasena, _resultado = _probar_cuenta_correo(payload, guardada, "No se guardó: ")
     try:
         cuenta = repo.guardar(payload, contrasena)
     except LlaveCifradoInvalida as error:
