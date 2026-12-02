@@ -65,7 +65,7 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-const TEXTO_CONFIG = 'No necesitas hacer nada: cada 20 minutos Nexora revisa los correos nuevos, los extrae y los envía a SaveData. Si extraes o editas un documento a mano, ya no se enviará automáticamente.'
+const TEXTO_CONFIG = 'No necesitas hacer nada: cada 20 minutos Servicios revisa los correos nuevos, los extrae y los envía a SaveData. Si extraes o editas un documento a mano, ya no se enviará automáticamente.'
 
 describe('Configuración: aviso del envío automático', () => {
   it('se muestra con el envío automático encendido', async () => {

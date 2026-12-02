@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..contexto_usuario import USUARIO_SISTEMA, usuario_actual
+from ..marca import NOMBRE_PRODUCTO
 from ..db import CuentaCorreo, Documento, Envio, Evento, Sesion, Usuario, UsuarioPestana, a_iso, a_utc, ahora_utc
 from ..seguridad import Cifrador, hash_contrasena
 from .documentos import estado_y_motivo
@@ -143,7 +144,7 @@ class CuentasDb:
             return existente
         ahora = ahora_utc()
         # Inactivo y con una contraseña aleatoria que nadie conoce: no sirve para entrar.
-        usuario = Usuario(usuario=USUARIO_SISTEMA, nombre="Nexora (proceso automatico)", correo=None, hash_contrasena=hash_contrasena(secrets.token_urlsafe(32)),
+        usuario = Usuario(usuario=USUARIO_SISTEMA, nombre=f"{NOMBRE_PRODUCTO} (proceso automatico)", correo=None, hash_contrasena=hash_contrasena(secrets.token_urlsafe(32)),
                           rol="operador", activo=False, creado=ahora, actualizado=ahora)
         sesion.add(usuario)
         sesion.flush()

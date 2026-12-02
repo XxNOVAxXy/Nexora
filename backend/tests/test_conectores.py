@@ -239,7 +239,7 @@ class ApiTest(BaseConectores):
         self.assertEqual(datos["http_status"], 200)
         recibido = self.servidor.recibidos[-1]
         self.assertEqual(recibido["metodo"], "POST")
-        self.assertEqual(json.loads(json.loads(recibido["cuerpo"])["data"])["Id"], "prueba-nexora")
+        self.assertEqual(json.loads(json.loads(recibido["cuerpo"])["data"])["Id"], "prueba-conector")
         self.assertEqual(recibido["headers"]["Content-Type"], "application/json")
         self.assertEqual(datos["peticion"]["cuerpo"], recibido["cuerpo"])
 
@@ -252,7 +252,7 @@ class ApiTest(BaseConectores):
         recibido = self.servidor.recibidos[-1]
         self.assertEqual(recibido["metodo"], "PUT")
         self.assertEqual(recibido["headers"]["Authorization"], "Bearer abc")
-        self.assertIn("<Id>prueba-nexora</Id>", recibido["cuerpo"])
+        self.assertIn("<Id>prueba-conector</Id>", recibido["cuerpo"])
         self.assertEqual(datos["peticion"]["headers"]["Authorization"], "••••••")
         self.assertNotIn("Bearer abc", respuesta.text)
 

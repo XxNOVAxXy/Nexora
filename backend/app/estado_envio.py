@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .marca import NOMBRE_PRODUCTO
 from .savedata import estado_en_savedata
 
 ETIQUETA_ENVIADO = {"automatico": "Enviado automáticamente", "configurar": "Enviado al configurar", "manual": "Enviado a mano"}
@@ -72,7 +73,7 @@ def estado_envio(documento: dict[str, Any], entrada_auto: dict[str, Any] | None 
     estado_auto = auto.get("estado")
 
     if estado_en_savedata(documento) == "eliminado":
-        return _resultado("no_enviado", "No se envió: se eliminó de SaveData", "El documento se eliminó de SaveData desde Nexora.")
+        return _resultado("no_enviado", "No se envió: se eliminó de SaveData", f"El documento se eliminó de SaveData desde {NOMBRE_PRODUCTO}.")
     if documento.get("estado") == "enviado" or (ultimo is not None and ultimo.get("resultado") == "exito"):
         exito = next((intento for intento in reversed(envios) if intento.get("resultado") == "exito"), ultimo or {})
         origen = origen_de(exito)

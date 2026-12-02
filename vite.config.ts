@@ -29,6 +29,13 @@ function recursosPdfjs(): Plugin {
   }
 }
 
+/** Pone el nombre del producto (src/compartido/marca.json) en el <title> y los metadatos de index.html. */
+function nombreProducto(): Plugin {
+  const nombre = (JSON.parse(readFileSync(resolve('src/compartido/marca.json'), 'utf-8')) as { nombre_producto: string }).nombre_producto
+  const escapado = nombre.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+  return { name: 'nombre-producto', transformIndexHtml: (html) => html.replaceAll('%NOMBRE_PRODUCTO%', escapado) }
+}
+
 /**
  * VITE_API_URL solo puede ser una ruta relativa (ver src/services/apiBase.ts). Una URL absoluta (p. ej. la del puerto
  * del backend en un .env viejo) no se incrusta en el build: el frontend usa /api del mismo origen (Apache o Vite).
@@ -41,7 +48,7 @@ function apiUrlDelBuild(mode: string): string {
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), recursosPdfjs()],
+  plugins: [react(), recursosPdfjs(), nombreProducto()],
   define: {
     'import.meta.env.VITE_API_URL': JSON.stringify(apiUrlDelBuild(mode)),
   },

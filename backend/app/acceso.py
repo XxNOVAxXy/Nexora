@@ -33,6 +33,7 @@ import segno
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .contexto_usuario import USUARIO_SISTEMA
+from .marca import NOMBRE_PRODUCTO
 from .extracciones import escribir_atomico
 from . import pestanas as catalogo_pestanas
 from .repos.usuarios import PestanasMemoria, RepoPestanas, RepoSesiones, RepoUsuarios, UsuarioDuplicado
@@ -59,7 +60,9 @@ MENSAJE_SOLO_SUPERADMIN = "Solo el SuperAdmin puede crear, editar o eliminar adm
 POR_PAGINA, MAX_POR_PAGINA = 10, 100
 MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minutos e intenta de nuevo."
 # Doble factor: nombre que muestra la app autenticadora y códigos de respaldo (10, de un solo uso, "abcd-efgh").
-EMISOR_TOTP = "Nexora"
+# Nombre que muestra la app autenticadora. Cambiarlo no afecta a quien ya activó el doble factor (el código solo
+# depende del secreto); solo cambia la etiqueta de los que lo activen después.
+EMISOR_TOTP = NOMBRE_PRODUCTO
 CODIGOS_RESPALDO = 10
 ALFABETO_RESPALDO = "abcdefghjkmnpqrstuvwxyz23456789"
 

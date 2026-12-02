@@ -6,6 +6,7 @@
 import { API_URL } from './apiBase'
 import { errorDeRed } from './fallaRed'
 import { automatica } from './sesionFetch'
+import { NOMBRE_PRODUCTO } from '../compartido/marca'
 
 export type GmailAttachment = {
   id: string
@@ -84,13 +85,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (error) {
     if (init?.signal?.aborted) throw error
     const fallo = await errorDeRed('la consulta del correo', 'No se pudo contactar el backend FastAPI. Ejecuta npm run dev:all.')
-    console.error('[Nexora][Correo] Falló la petición sin respuesta', { url, error, mensaje: fallo.message })
+    console.error(`[${NOMBRE_PRODUCTO}][Correo] Falló la petición sin respuesta`, { url, error, mensaje: fallo.message })
     throw fallo
   }
   if (!response.ok) {
     const payload = await response.json().catch(() => null) as { detail?: string | { message?: string } } | null
     const detalle = typeof payload?.detail === 'string' ? payload.detail : payload?.detail?.message
-    console.error('[Nexora][Correo] Error de API', { url, status: response.status, detail: detalle })
+    console.error(`[${NOMBRE_PRODUCTO}][Correo] Error de API`, { url, status: response.status, detail: detalle })
     throw new Error(detalle ?? `La API respondió con ${response.status}.`)
   }
   return response.json() as Promise<T>

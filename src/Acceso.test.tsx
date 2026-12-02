@@ -25,19 +25,22 @@ beforeEach(() => { Object.values(api).forEach((simulado) => simulado.mockReset()
 afterEach(() => cleanup())
 
 describe('ProveedorAcceso', () => {
-  it('con el login apagado muestra Nexora sin pedir nada', async () => {
+  it('con el login apagado muestra la app sin pedir nada', async () => {
     api.estado.mockResolvedValue({ ...sinSesion, habilitado: false, autenticado: true })
-    render(<ProveedorAcceso><div>Pantalla de Nexora</div></ProveedorAcceso>)
-    expect(await screen.findByText('Pantalla de Nexora')).toBeTruthy()
+    render(<ProveedorAcceso><div>Pantalla de la app</div></ProveedorAcceso>)
+    expect(await screen.findByText('Pantalla de la app')).toBeTruthy()
     expect(screen.queryByRole('form', { name: 'Iniciar sesión' })).toBeNull()
   })
 
-  it('encendido y sin sesión: solo el login; el error es genérico y al entrar aparece Nexora', async () => {
+  it('encendido y sin sesión: solo el login; el error es genérico y al entrar aparece la app', async () => {
     api.estado.mockResolvedValue(sinSesion)
     api.entrar.mockRejectedValueOnce(new ErrorApi('Correo o contraseña incorrectos.', 401, 'credenciales_invalidas', null)).mockResolvedValueOnce(conSesion)
-    render(<ProveedorAcceso><div>Pantalla de Nexora</div></ProveedorAcceso>)
+    render(<ProveedorAcceso><div>Pantalla de la app</div></ProveedorAcceso>)
     await screen.findByRole('form', { name: 'Iniciar sesión' })
-    expect(screen.queryByText('Pantalla de Nexora')).toBeNull()
+    expect(screen.queryByText('Pantalla de la app')).toBeNull()
+    // La marca del login es «Servicios», sin «Nexora» ni el subtítulo en inglés.
+    expect(screen.getAllByText('Servicios').length).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(/nexora|transaction intelligence/i)
     fireEvent.change(screen.getByLabelText('Correo'), { target: { value: ' Admin@Empresa.com ' } })
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'equivocada' } })
     fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
@@ -45,14 +48,14 @@ describe('ProveedorAcceso', () => {
     expect((screen.getByLabelText('Contraseña') as HTMLInputElement).value).toBe('')
     fireEvent.change(screen.getByLabelText('Contraseña'), { target: { value: 'la-buena-123' } })
     fireEvent.click(screen.getByRole('button', { name: 'Entrar' }))
-    expect(await screen.findByText('Pantalla de Nexora')).toBeTruthy()
+    expect(await screen.findByText('Pantalla de la app')).toBeTruthy()
     expect(api.entrar).toHaveBeenLastCalledWith('admin@empresa.com', 'la-buena-123')
   })
 
   it('si la sesión vence (401 de sesión), vuelve al login', async () => {
     api.estado.mockResolvedValueOnce(conSesion).mockResolvedValueOnce(sinSesion)
-    render(<ProveedorAcceso><div>Pantalla de Nexora</div></ProveedorAcceso>)
-    await screen.findByText('Pantalla de Nexora')
+    render(<ProveedorAcceso><div>Pantalla de la app</div></ProveedorAcceso>)
+    await screen.findByText('Pantalla de la app')
     act(() => { window.dispatchEvent(new CustomEvent(EVENTO_SESION, { detail: 'requerida' })) })
     await screen.findByRole('form', { name: 'Iniciar sesión' })
   })

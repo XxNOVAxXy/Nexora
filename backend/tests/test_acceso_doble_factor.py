@@ -56,7 +56,7 @@ def activar(cliente: TestClient, reloj: Reloj) -> tuple[str, list[str]]:
 def test_activar_con_qr_y_el_secreto_se_guarda_cifrado(reloj: Reloj) -> None:
     ana, _ = login()
     datos = ana.post("/api/perfil/doble-factor/iniciar").json()
-    assert datos["qr"].startswith("data:image/svg+xml") and datos["uri"].startswith("otpauth://totp/Nexora:ana%40empresa.test?")  # la app autenticadora muestra el correo
+    assert datos["qr"].startswith("data:image/svg+xml") and datos["uri"].startswith("otpauth://totp/Servicios:ana%40empresa.test?")  # la app autenticadora muestra el correo
     guardado = (main.servicio_acceso.usuarios.ruta).read_text(encoding="utf-8")
     assert datos["secreto"] not in guardado  # cifrado con NEXORA_LLAVE_CIFRADO
     assert ana.post("/api/perfil/doble-factor/activar", json={"codigo": "000000"}).status_code == 422
@@ -164,3 +164,13 @@ def test_sin_llave_de_cifrado_no_se_activa(reloj: Reloj, _acceso_temporal: Servi
     ana, _ = login()
     respuesta = ana.post("/api/perfil/doble-factor/iniciar")
     assert respuesta.status_code == 503 and "NEXORA_LLAVE_CIFRADO" in respuesta.json()["detail"]["message"]
+
+
+
+
+def test_marca_unica_compartida_con_el_frontend() -> None:
+    """El issuer del TOTP sale del mismo ``marca.json`` que lee el frontend (un solo lugar para el nombre)."""
+    from backend.app import acceso, marca
+
+    assert marca.NOMBRE_PRODUCTO == json.loads(marca.RUTA_MARCA.read_text(encoding="utf-8"))["nombre_producto"] == "Servicios"
+    assert acceso.EMISOR_TOTP == "Servicios"

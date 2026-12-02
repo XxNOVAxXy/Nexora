@@ -1,6 +1,7 @@
 import type { AdjuntoAutomatico, AvisoAutomatico, EstadoAutomatico, UltimoCiclo } from './automaticoApi'
 import type { EntradaListado, EstadoExtraccion } from './extraccionesApi'
 import { formatoMexico } from './fechas'
+import { NOMBRE_PRODUCTO } from '../compartido/marca'
 
 /** Estado que muestra la bandeja por adjunto: el de la extracción guardada más los de la extracción automática. */
 export type EstadoDocumento = EstadoExtraccion | 'sin_extraer' | 'automatico' | 'error_auto' | 'enviado_auto' | 'requiere_revision' | 'error_envio' | 'incierto_envio'
@@ -121,7 +122,7 @@ export const intervaloConsulta = (estado: EstadoAutomatico | null) => (estado?.e
 export const envioAutomaticoEncendido = (estado: EstadoAutomatico | null): boolean => Boolean(estado?.activo && estado.envio_activo)
 
 /** Texto visible en Configuración cuando el envío automático está encendido. */
-export const TEXTO_ENVIO_AUTOMATICO_CONFIG = 'No necesitas hacer nada: cada 20 minutos Nexora revisa los correos nuevos, los extrae y los envía a SaveData. Si extraes o editas un documento a mano, ya no se enviará automáticamente.'
+export const TEXTO_ENVIO_AUTOMATICO_CONFIG = `No necesitas hacer nada: cada 20 minutos ${NOMBRE_PRODUCTO} revisa los correos nuevos, los extrae y los envía a SaveData. Si extraes o editas un documento a mano, ya no se enviará automáticamente.`
 
 /** Aviso de la bandeja (null si el envío automático está apagado). */
 export function textoAvisoEnvioAutomatico(estado: EstadoAutomatico | null): string | null {

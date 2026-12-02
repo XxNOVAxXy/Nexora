@@ -52,7 +52,7 @@ describe('Conectores', () => {
     expect(valor.type).toBe('password')
     expect(valor.placeholder).toContain('guardado')
     expect((within(dialogo).getByLabelText('Valor del header 2') as HTMLInputElement).value).toBe('nexora')
-    expect((within(dialogo).getByLabelText('Cuerpo de ejemplo') as HTMLTextAreaElement).value).toContain('<Id>prueba-nexora</Id>')
+    expect((within(dialogo).getByLabelText('Cuerpo de ejemplo') as HTMLTextAreaElement).value).toContain('<Id>prueba-conector</Id>')
     fireEvent.click(within(dialogo).getByRole('button', { name: 'Probar conector' }))
     await waitFor(() => expect(api.probar).toHaveBeenCalled())
     const [datos, id] = api.probar.mock.calls[0]

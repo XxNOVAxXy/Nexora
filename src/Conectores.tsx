@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { Check, Eye, EyeOff, Loader2, Pencil, Plug, Plus, RefreshCw, Send, Trash2, X, Zap, ZapOff } from 'lucide-react'
 import { conectoresApi, ejemploCuerpo, entradaDe, erroresConector, ETIQUETA_FORMATO, type Conector, type ConectorEntrada, type ResultadoPrueba } from './services/conectoresApi'
 import { ConfirmarSiNo } from './Usuarios'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 
@@ -111,7 +112,7 @@ function ModalConector({ conector, onCerrar, onGuardado }: { conector: Conector 
 
         <fieldset className="rounded-xl border border-slate-200 p-3.5">
           <legend className="px-1 text-[11px] font-bold text-slate-500">Headers</legend>
-          {forma.headers.length === 0 && <p className="text-[11px] text-slate-400">Sin headers adicionales. Nexora pone Content-Type y Accept según el formato.</p>}
+          {forma.headers.length === 0 && <p className="text-[11px] text-slate-400">Sin headers adicionales. {NOMBRE_PRODUCTO} pone Content-Type y Accept según el formato.</p>}
           <ul className="space-y-2">{forma.headers.map((header, indice) => {
             const previo = guardados.find((item) => item.clave.toLowerCase() === header.clave.trim().toLowerCase())
             const conservado = header.sensible && !header.valor && previo?.tiene_valor

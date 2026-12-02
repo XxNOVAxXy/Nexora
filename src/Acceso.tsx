@@ -4,6 +4,7 @@ import { KeyRound, Loader2, LogIn, LogOut, ShieldCheck, UserPlus, Zap } from 'lu
 import { accesoApi, correoValido, ESTADO_SIN_LOGIN, etiquetaRol, normalizarCorreo, type ConfigAcceso, type EstadoAcceso, type InicioDobleFactor, type UsuarioAcceso } from './services/accesoApi'
 import { EVENTO_GUARDAR_BORRADORES, EVENTO_SESION } from './services/sesionFetch'
 import { AvisoInactividad } from './Inactividad'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 type ContextoAcceso = {
   estado: EstadoAcceso
@@ -57,7 +58,7 @@ export function ProveedorAcceso({ children }: { children: ReactNode }) {
     return () => window.removeEventListener(EVENTO_SESION, alPerderSesion)
   }, [recargar, porInactividad])
 
-  if (estado === null) return <div className="flex min-h-screen items-center justify-center bg-paper text-sm text-slate-400"><Loader2 size={18} className="mr-2 animate-spin" />Cargando Nexora…</div>
+  if (estado === null) return <div className="flex min-h-screen items-center justify-center bg-paper text-sm text-slate-400"><Loader2 size={18} className="mr-2 animate-spin" />Cargando {NOMBRE_PRODUCTO}…</div>
   if (estado.habilitado && !estado.autenticado) {
     // Sesión a medias (doble factor): sin el código o sin activarlo no se ve nada más.
     if (estado.estado_sesion === 'falta_codigo') return <PantallaCodigo onListo={setEstado} onCancelar={() => void salir()} />
@@ -73,7 +74,7 @@ export function ProveedorAcceso({ children }: { children: ReactNode }) {
 function Marca() {
   return <div className="flex items-center gap-2.5">
     <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-coral text-white shadow-lg shadow-coral/20"><Zap size={21} fill="currentColor" /></div>
-    <div><div className="font-display text-[22px] font-extrabold tracking-tight text-white">nexora</div><div className="text-[9px] uppercase tracking-[0.2em] text-slate-500">transaction intelligence</div></div>
+    <div className="font-display text-[22px] font-extrabold tracking-tight text-white">{NOMBRE_PRODUCTO}</div>
   </div>
 }
 
@@ -110,7 +111,7 @@ export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: E
         </div>
         {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         <button type="submit" disabled={enviando} className="btn-primary mt-6 w-full">{enviando ? <Loader2 size={15} className="animate-spin" /> : <LogIn size={15} />}Entrar</button>
-        <p className="mt-4 text-[11px] leading-4 text-slate-400">¿Aún no tienes correo registrado en Nexora? Escribe tu usuario de siempre y pide al administrador que capture tu correo.</p>
+        <p className="mt-4 text-[11px] leading-4 text-slate-400">¿Aún no tienes correo registrado en {NOMBRE_PRODUCTO}? Escribe tu usuario de siempre y pide al administrador que capture tu correo.</p>
       </form>
   </MarcoAcceso>
 }
@@ -151,7 +152,7 @@ export function PantallaCodigo({ onListo, onCancelar }: { onListo: (estado: Esta
     <form onSubmit={(evento) => void enviar(evento)} aria-label="Código de verificación">
       <div className="eyebrow mb-2">Doble factor</div>
       <h1 className="font-display text-[28px] font-extrabold tracking-[-0.04em] text-ink">Escribe el código</h1>
-      <p className="mt-1.5 text-sm text-slate-500">{respaldo ? 'Escribe uno de tus códigos de respaldo (cada uno sirve una sola vez).' : 'Abre tu app autenticadora (Google Authenticator u otra) y escribe el código de 6 dígitos de Nexora.'}</p>
+      <p className="mt-1.5 text-sm text-slate-500">{respaldo ? 'Escribe uno de tus códigos de respaldo (cada uno sirve una sola vez).' : 'Abre tu app autenticadora (Google Authenticator u otra) y escribe el código de 6 dígitos de ' + NOMBRE_PRODUCTO + '.'}</p>
       <label className="mt-7 block"><span className="mb-1.5 block text-[11px] font-bold text-slate-500">{respaldo ? 'Código de respaldo' : 'Código de 6 dígitos'}</span>
         <input aria-label={respaldo ? 'Código de respaldo' : 'Código de 6 dígitos'} autoFocus autoComplete="one-time-code" inputMode={respaldo ? 'text' : 'numeric'} maxLength={respaldo ? 12 : 6} value={codigo} onChange={(e) => setCodigo(respaldo ? e.target.value : e.target.value.replace(/\D/g, ''))} className="input text-center font-mono text-lg tracking-[0.3em]" /></label>
       <AvisoError texto={error} />
@@ -290,7 +291,7 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
     if (!config) return
     if (config.habilitado) { setConfirmarApagar(true); return }
     if (!config.hay_admin) { setCrearAdmin(true); return }
-    void guardar({ habilitado: true }, 'Login habilitado: desde ahora Nexora pide correo y contraseña.')
+    void guardar({ habilitado: true }, `Login habilitado: desde ahora ${NOMBRE_PRODUCTO} pide correo y contraseña.`)
   }
   const crearYEncender = async (evento: FormEvent) => {
     evento.preventDefault()
@@ -314,13 +315,13 @@ export function SeccionAcceso({ onNotice, onError }: { onNotice: (texto: string)
   if (!config) return <div className="panel flex items-center gap-2 p-5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" />Consultando el acceso…</div>
   return <div className="space-y-5">
     <section className="panel p-5 sm:p-6" aria-labelledby="titulo-login">
-      <div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600"><KeyRound size={19} /></div><div><h3 id="titulo-login" className="font-display text-base font-bold text-ink">Login</h3><p className="mt-1 text-xs text-slate-500">Apagado, Nexora funciona como siempre y todo queda a nombre del usuario «sistema». Encendido, nadie ve ninguna pantalla sin iniciar sesión. El ciclo automático sigue corriendo aunque nadie haya entrado.</p></div></div>
+      <div className="mb-5 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600"><KeyRound size={19} /></div><div><h3 id="titulo-login" className="font-display text-base font-bold text-ink">Login</h3><p className="mt-1 text-xs text-slate-500">Apagado, {NOMBRE_PRODUCTO} funciona como siempre y todo queda a nombre del usuario «sistema». Encendido, nadie ve ninguna pantalla sin iniciar sesión. El ciclo automático sigue corriendo aunque nadie haya entrado.</p></div></div>
       <div className="flex items-start justify-between gap-4">
         <div><div className="text-xs font-bold text-ink">Habilitar login</div><p className="mt-0.5 text-[11px] leading-4 text-slate-500">{config.habilitado ? `Encendido${config.actualizado_por ? ` por ${config.actualizado_por}` : ''}.` : config.hay_admin ? 'Apagado. Ya hay un administrador: puedes encenderlo.' : 'Apagado. Para encenderlo, primero crea el administrador.'}</p></div>
         <button type="button" role="switch" aria-checked={config.habilitado} aria-label="Habilitar login" onClick={alternar} disabled={ocupado} className="flex shrink-0 items-center gap-2 text-xs font-semibold text-slate-500 disabled:opacity-50"><span className={`relative h-5 w-9 rounded-full transition ${config.habilitado ? 'bg-emerald-500' : 'bg-slate-200'}`}><span className={`absolute top-1 h-3 w-3 rounded-full bg-white shadow transition ${config.habilitado ? 'left-5' : 'left-1'}`} /></span>{config.habilitado ? 'Sí' : 'No'}</button>
       </div>
       {confirmarApagar && <div role="alertdialog" aria-label="Confirmar apagar login" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-        <div className="font-bold">¿Apagar el login?</div><p className="mt-1">Cualquiera que abra Nexora podrá usarlo sin contraseña. Queda registrado en la bitácora con tu usuario.</p>
+        <div className="font-bold">¿Apagar el login?</div><p className="mt-1">Cualquiera que abra {NOMBRE_PRODUCTO} podrá usarlo sin contraseña. Queda registrado en la bitácora con tu usuario.</p>
         <div className="mt-3 flex gap-2"><button type="button" className="btn-primary py-1.5 text-xs" disabled={ocupado} onClick={() => { setConfirmarApagar(false); void guardar({ habilitado: false }, 'Login apagado.') }}>Sí, apagar</button><button type="button" className="btn-soft py-1.5 text-xs" onClick={() => setConfirmarApagar(false)}>Cancelar</button></div>
       </div>}
       {crearAdmin && <form onSubmit={(evento) => void crearYEncender(evento)} aria-label="Crear administrador" className="mt-5 rounded-xl border border-slate-200 bg-slate-50/60 p-4">

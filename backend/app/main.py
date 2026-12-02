@@ -15,6 +15,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .adjuntos import content_disposition
+from .marca import NOMBRE_PRODUCTO
 from .acceso import ConfigAcceso, ServicioAcceso
 from .acceso_http import MiddlewareAcceso, crear_rutas as crear_rutas_acceso
 from .contexto_usuario import es_admin, usuario_actual
@@ -78,7 +79,7 @@ async def lifespan(_: FastAPI):
         automatico.detener()
 
 
-app = FastAPI(title="Nexora API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title=f"{NOMBRE_PRODUCTO} API", version="0.1.0", lifespan=lifespan)
 # Login: exige sesión (y rol) cuando está encendido. Va antes de CORS para que CORS quede por fuera y los 401 lleven
 # sus cabeceras.
 app.add_middleware(MiddlewareAcceso, servicio=lambda: servicio_acceso, rutas=lambda: app.router.routes)

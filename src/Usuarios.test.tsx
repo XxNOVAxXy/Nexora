@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CuentaCorreo, EstadoAcceso, UsuarioAcceso } from './services/accesoApi'
 import { ErrorApi } from './services/extraccionesApi'
 import { IDS_PESTANAS, PESTANAS_PREDETERMINADAS } from './compartido/pestanas'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 const { api } = vi.hoisted(() => ({
   api: {
@@ -79,7 +80,7 @@ describe('Menú y pantallas según el rol', () => {
     expect(screen.queryByText('JD')).toBeNull()
     expect(screen.queryByText(/^Workspace \//)).toBeNull()
     expect(screen.getByRole('link', { name: 'Mi perfil (Ana)' }).getAttribute('href')).toBe('/perfil')
-    // Sin el buscador «Buscar en Nexora» (⌘K): solo avisos y avatar.
+    // Sin el buscador «Buscar en …» (⌘K): solo avisos y avatar.
     expect(screen.queryByText('Buscar en Nexora')).toBeNull()
     expect(screen.queryByText('⌘ K')).toBeNull()
   })
@@ -100,7 +101,20 @@ describe('Menú y pantallas según el rol', () => {
     expect(iniciales(null, null)).toBe('?')
   })
 
-  it('barra lateral: sin «Nexora / Espacio de trabajo»; abajo solo nombre, rol y «Cerrar sesión»', async () => {
+  it('marca: la barra lateral dice «Servicios» (sin subtítulo) y ninguna pantalla dice «Nexora»', async () => {
+    api.usuarios.mockResolvedValue({ usuarios: [], total: 0, pagina: 1, por_pagina: 10 })
+    api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
+    pintarApp('admin', '/usuarios')
+    const menu = await screen.findByRole('navigation')
+    const barra = menu.closest('aside') as HTMLElement
+    expect(NOMBRE_PRODUCTO).toBe('Servicios')
+    expect(within(barra).getByText('Servicios')).toBeTruthy()
+    expect(within(barra).queryByText(/transaction intelligence/i)).toBeNull()
+    await screen.findByText(/Quién puede entrar a Servicios/)
+    expect(document.body.textContent).not.toMatch(/nexora/i)
+  })
+
+  it('barra lateral: sin «Espacio de trabajo»; abajo solo nombre, rol y «Cerrar sesión»', async () => {
     api.usuarios.mockResolvedValue({ usuarios: [], total: 0, pagina: 1, por_pagina: 10 })
     api.cuentas.mockResolvedValue({ cuentas: [], usuarios: [] })
     pintarApp('admin', '/usuarios')

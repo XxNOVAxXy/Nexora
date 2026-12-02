@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Loader2, Mail, Pencil, RefreshCw, Search, Sh
 import { accesoApi, correoValido, etiquetaRol, MAX_CORREO, normalizarCorreo, type CuentaCorreo, type OpcionUsuario, type PaginaUsuarios, type Rol, type UsuarioAcceso } from './services/accesoApi'
 import { SeccionDobleFactor, useAcceso } from './Acceso'
 import { CATALOGO_PESTANAS, PESTANAS_ASIGNABLES, PESTANAS_PREDETERMINADAS, type Pestana } from './compartido/pestanas'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 const MIN_CONTRASENA = 8
@@ -311,13 +312,13 @@ export function UsuariosPage() {
   }
 
   return <div className="space-y-5">
-    <Encabezado titulo="Usuarios" descripcion="Quién puede entrar a Nexora (con su correo), con qué rol y si está vigente. El SuperAdmin es el primer administrador: solo él crea, edita o elimina administradores.">
+    <Encabezado titulo="Usuarios" descripcion={`Quién puede entrar a ${NOMBRE_PRODUCTO} (con su correo), con qué rol y si está vigente. El SuperAdmin es el primer administrador: solo él crea, edita o elimina administradores.`}>
       <div className="flex shrink-0 flex-wrap gap-2">
         <button type="button" onClick={recargar} className="btn-soft"><RefreshCw size={15} />Actualizar</button>
         <button type="button" onClick={() => { setAviso(null); setModal({ usuario: null }) }} className="btn-primary"><UserPlus size={15} />Agregar usuario</button>
       </div>
     </Encabezado>
-    {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero Nexora no los pide hasta que se encienda con scripts/acceso_emergencia.py encender.</div>}
+    {!estado.habilitado && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">El login está apagado: los usuarios se pueden preparar aquí, pero {NOMBRE_PRODUCTO} no los pide hasta que se encienda con scripts/acceso_emergencia.py encender.</div>}
     {sinCorreo > 0 && <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{sinCorreo === 1 ? 'Un usuario de esta página no tiene' : `${sinCorreo} usuarios de esta página no tienen`} correo: mientras tanto entra{sinCorreo === 1 ? '' : 'n'} con su usuario de antes. Captúralo con «Editar».</div>}
     <Avisos error={error} aviso={aviso} />
 

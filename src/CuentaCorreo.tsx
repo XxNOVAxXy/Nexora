@@ -3,6 +3,7 @@ import { CheckCircle2, CircleAlert, Info, Loader2, Mail, PlugZap, Save, ShieldCh
 import { cuentaCorreoApi, puertoPara, type AyudaCorreo, type CuentaCorreo, type SeguridadCorreo, type SolicitudCuentaCorreo } from './services/cuentaCorreoApi'
 import { inboxStore } from './services/inboxStore'
 import { formatoMexico } from './services/fechas'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 const VACIA: SolicitudCuentaCorreo = { correo: '', servidor: '', seguridad: 'ssl', puerto: 993, contrasena: '' }
 const AYUDA_PREDETERMINADA = 'Para Gmail: servidor imap.gmail.com, SSL/TLS, puerto 993 y una contraseña de aplicación (Cuenta de Google → Seguridad → Verificación en 2 pasos → Contraseñas de aplicaciones). La contraseña normal de la cuenta no funciona.'
@@ -81,7 +82,7 @@ export function CuentaCorreoPage() {
     <section className="panel p-5 sm:p-6">
       <div className="eyebrow mb-2">Correos</div>
       <h1 className="font-display text-2xl font-extrabold tracking-tight text-ink">Configuración de cuenta de correo</h1>
-      <p className="mt-1.5 max-w-2xl text-sm text-slate-500">La cuenta de la que Nexora lee los estados de cuenta y las pólizas. Se conecta por IMAP; al guardar se prueba la conexión y solo se guarda si conecta.</p>
+      <p className="mt-1.5 max-w-2xl text-sm text-slate-500">La cuenta de la que {NOMBRE_PRODUCTO} lee los estados de cuenta y las pólizas. Se conecta por IMAP; al guardar se prueba la conexión y solo se guarda si conecta.</p>
     </section>
 
     {aviso && <div role={aviso.ok ? 'status' : 'alert'} className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ${aviso.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : 'border-red-200 bg-red-50 text-red-700'}`}>

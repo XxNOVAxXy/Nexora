@@ -4,6 +4,7 @@
  */
 import { API_URL } from './apiBase'
 import { ErrorApi } from './extraccionesApi'
+import { NOMBRE_PRODUCTO } from '../compartido/marca'
 
 export type MetodoConector = 'POST' | 'GET' | 'PUT'
 export type FormatoConector = 'json' | 'xml'
@@ -136,6 +137,6 @@ export function entradaDe(conector: Conector | null): ConectorEntrada {
 /** Cómo se verá el cuerpo de ejemplo (sin envolver) en el formato elegido. */
 export function ejemploCuerpo(formato: FormatoConector): string {
   const fecha = new Date().toISOString().slice(0, 19) + '+00:00'
-  if (formato === 'xml') return `<?xml version="1.0" encoding="UTF-8"?>\n<Documento>\n  <Id>prueba-nexora</Id>\n  <Prueba>true</Prueba>\n  <Fecha>${fecha}</Fecha>\n  <Mensaje>Prueba de conector desde Nexora</Mensaje>\n</Documento>`
-  return JSON.stringify({ Id: 'prueba-nexora', Prueba: true, Fecha: fecha, Mensaje: 'Prueba de conector desde Nexora' }, null, 2)
+  if (formato === 'xml') return `<?xml version="1.0" encoding="UTF-8"?>\n<Documento>\n  <Id>prueba-conector</Id>\n  <Prueba>true</Prueba>\n  <Fecha>${fecha}</Fecha>\n  <Mensaje>Prueba de conector desde ${NOMBRE_PRODUCTO}</Mensaje>\n</Documento>`
+  return JSON.stringify({ Id: 'prueba-conector', Prueba: true, Fecha: fecha, Mensaje: `Prueba de conector desde ${NOMBRE_PRODUCTO}` }, null, 2)
 }

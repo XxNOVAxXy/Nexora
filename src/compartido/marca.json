@@ -1,0 +1,4 @@
+{
+  "descripcion": "Nombre del producto que ve el usuario. Es el ÚNICO lugar donde se escribe: lo leen el frontend (src/compartido/marca.ts), index.html (vite.config.ts lo pone en <title>) y el backend (backend/app/marca.py: issuer del doble factor y mensajes de error). Los nombres internos (tablas nexora_, variables NEXORA_*, cookie, claves de localStorage) NO dependen de esto.",
+  "nombre_producto": "Servicios"
+}

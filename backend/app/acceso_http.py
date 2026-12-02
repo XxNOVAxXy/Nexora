@@ -30,6 +30,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from . import contexto_usuario
 from . import pestanas as catalogo_pestanas
+from .marca import NOMBRE_PRODUCTO
 from pydantic import BaseModel, ConfigDict, Field
 
 from .acceso import (MAX_POR_PAGINA, POR_PAGINA, CambioContrasenaRequest, CodigoRequest, ConfigAccesoRequest, ContrasenaRequest, ErrorAcceso, LoginRequest, PerfilRequest, ServicioAcceso,
@@ -363,7 +364,7 @@ def crear_rutas(servicio: Callable[[], ServicioAcceso], propietarios: Callable[[
     @rutas.post("/api/acceso/login")
     def iniciar_sesion(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
         if not servicio().config.leer()["habilitado"]:
-            raise HTTPException(status_code=409, detail={"code": "login_apagado", "message": "El login está apagado: Nexora no pide usuario y contraseña."})
+            raise HTTPException(status_code=409, detail={"code": "login_apagado", "message": f"El login está apagado: {NOMBRE_PRODUCTO} no pide usuario y contraseña."})
         try:
             token, usuario, estado = servicio().iniciar_sesion(payload, ip=_ip(request), agente=request.headers.get("user-agent"))
         except ErrorAcceso as error:

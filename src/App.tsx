@@ -83,6 +83,7 @@ import {
 } from 'lucide-react'
 import { formatoMexico } from './services/fechas'
 import { claseEstado } from './services/colorEstado'
+import { NOMBRE_PRODUCTO } from './compartido/marca'
 
 type Icon = typeof Inbox
 type ExtractionMode = 'manual' | 'gemini'
@@ -203,7 +204,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
         <div className="flex items-center justify-between px-3">
           <Link to="/emails" className="flex items-center gap-2.5" onClick={onClose}>
             <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-coral text-white shadow-lg shadow-coral/20"><Zap size={19} fill="currentColor" /></div>
-            <div><div className="font-display text-[19px] font-extrabold tracking-tight text-white">nexora</div><div className="text-[9px] uppercase tracking-[0.2em] text-slate-500">transaction intelligence</div></div>
+            <div className="font-display text-[19px] font-extrabold tracking-tight text-white">{NOMBRE_PRODUCTO}</div>
           </Link>
           <button className="rounded-md p-1 text-slate-500 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose}><X size={17} /></button>
         </div>
@@ -222,7 +223,7 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
   const { estado } = useAcceso()
   const usuario = estado.usuario
   const titles: Record<string, string> = { '/': 'Correos', '/emails': 'Correos', '/extraction': 'Extracción', '/usuarios': 'Usuarios', '/conectores': 'Conectores', '/perfil': 'Mi perfil' }
-  return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : 'Nexora')}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" />{usuario && <Link to="/perfil" title={`${usuario.nombre} · Mi perfil`} aria-label={`Mi perfil (${usuario.nombre})`} className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span data-testid="iniciales-usuario" className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">{iniciales(usuario.nombre, usuario.correo)}</span></Link>}</div></header>
+  return <header className="flex h-[76px] items-center justify-between border-b border-slate-200/70 bg-paper px-5 sm:px-8 lg:px-10"><div className="flex items-center gap-3"><button onClick={onMenu} className="rounded-lg p-2 text-slate-500 hover:bg-white lg:hidden"><Menu size={21} /></button><div><h1 className="font-display text-xl font-extrabold tracking-tight text-ink sm:text-[22px]">{titles[location.pathname] ?? (location.pathname.startsWith('/configuracion') ? 'Configuración' : NOMBRE_PRODUCTO)}</h1></div></div><div className="flex items-center gap-2 sm:gap-4"><CampanaAvisos /><div className="hidden h-7 w-px bg-slate-200 sm:block" />{usuario && <Link to="/perfil" title={`${usuario.nombre} · Mi perfil`} aria-label={`Mi perfil (${usuario.nombre})`} className="flex items-center gap-2 text-sm font-semibold text-slate-600"><span data-testid="iniciales-usuario" className="flex h-8 w-8 items-center justify-center rounded-full bg-coral/10 text-xs font-bold text-coral">{iniciales(usuario.nombre, usuario.correo)}</span></Link>}</div></header>
 }
 
 function PageHeading({ eyebrow, title, description, children }: { eyebrow: string; title: string; description: string; children?: React.ReactNode }) {
@@ -395,7 +396,7 @@ export function FilteredGmailInboxPage() {
 
   return (
     <>
-      <PageHeading eyebrow="Centro de comunicaciones" title="Correos" description="Los estados de cuenta y pólizas que llegan a la cuenta de correo, de cualquier banco o aseguradora. Nexora no modifica tus correos." />
+      <PageHeading eyebrow="Centro de comunicaciones" title="Correos" description={`Los estados de cuenta y pólizas que llegan a la cuenta de correo, de cualquier banco o aseguradora. ${NOMBRE_PRODUCTO} no modifica tus correos.`} />
       {error && <ErrorNotice text={error} onClose={() => setError(null)} />}
       {status && !conectado && !error && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"><div className="flex items-center gap-2"><CircleHelp size={17} /><span>{status.sinAcceso ? 'La cuenta de correo no está asignada a tu usuario: pide a un administrador que te la asigne.' : 'No hay una cuenta de correo configurada. Un administrador la configura en Correos → Correo.'}</span></div></div>}
       <div className="mb-6 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -1565,7 +1566,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
         <button type="button" onClick={solicitarEnvio} disabled={!puedeEnviar} className="btn-primary mt-4 w-full justify-center"><Send size={15} />{enviando ? 'Enviando a SaveData…' : vista?.eliminado_de_savedata ? 'Enviar de nuevo a SaveData' : vista?.borrado_en_savedata ? 'Agregar de nuevo a SaveData' : vista?.requiere_confirmar_reenvio ? 'Actualizar en SaveData' : 'Enviar a SaveData'}</button>
         {vista?.eliminado_de_savedata && <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">Este documento se eliminó de SaveData. Si lo envías otra vez, se agrega como nuevo con el mismo Id ({vista.interno.Id ?? '—'}).</div>}
         {vista?.puede_eliminar && !confirmandoEliminar && <button type="button" onClick={() => setConfirmandoEliminar(true)} disabled={enviando || eliminando} className="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{eliminando ? 'Eliminando de SaveData…' : 'Eliminar de SaveData'}</button>}
-        {confirmandoEliminar && <div role="alertdialog" aria-labelledby="confirmar-eliminar" className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id="confirmar-eliminar" className="font-bold">¿Eliminar este documento de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {vista?.interno.Id ?? '—'}. En Nexora el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar()} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmandoEliminar(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
+        {confirmandoEliminar && <div role="alertdialog" aria-labelledby="confirmar-eliminar" className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id="confirmar-eliminar" className="font-bold">¿Eliminar este documento de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {vista?.interno.Id ?? '—'}. En {NOMBRE_PRODUCTO} el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar()} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmandoEliminar(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
       </div>
       <div className="min-w-0">
         <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold text-ink">Vista previa del cuerpo exacto</h3><Code2 size={17} className="text-slate-400" /></div>
@@ -1924,7 +1925,7 @@ export function SettingsPageV3() {
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
     ia: <SeccionConfiguracionIA onNotice={avisar} onError={setError} onEstado={setGeminiStatus} />,
   }
-  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description="Administra SaveData, los tipos de documento, la automatización y la IA desde Nexora sin editar el archivo .env."><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
+  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description={`Administra SaveData, los tipos de documento, la automatización y la IA desde ${NOMBRE_PRODUCTO} sin editar el archivo .env.`}><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
     <MenuSeccionesConfig indicadores={indicadores} />
     <div className="min-w-0">{SECCIONES_CONFIG.map((item) => (
       // Las secciones no se desmontan al cambiar: se ocultan, para conservar lo escrito y las consultas de cada tarjeta.

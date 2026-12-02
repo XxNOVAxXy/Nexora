@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Literal
 from xml.sax.saxutils import escape
 
+from .marca import NOMBRE_PRODUCTO
 from .repos.conectores import FaltaMigracion, conector_savedata  # noqa: F401  (conector_savedata: el SaveData de siempre)
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -92,7 +93,7 @@ class HeaderRequest(BaseModel):
         if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,100}", clave):
             raise ValueError(f"«{valor}» no es un nombre de header válido (letras, números y - _ . sin espacios).")
         if clave.lower() in HEADERS_RESERVADOS:
-            raise ValueError(f"El header {clave} lo pone Nexora; no se puede configurar.")
+            raise ValueError(f"El header {clave} lo pone {NOMBRE_PRODUCTO}; no se puede configurar.")
         return clave
 
     @field_validator("valor")
@@ -229,7 +230,7 @@ def cuerpo_final(valor: Any, conector: dict[str, Any], raiz: str = "Documento") 
 
 def muestra_prueba() -> dict[str, Any]:
     """Cuerpo de ejemplo de «Probar conector»: no corresponde a ningún documento."""
-    return {"Id": "prueba-nexora", "Prueba": True, "Fecha": _ahora(), "Mensaje": "Prueba de conector desde Nexora"}
+    return {"Id": "prueba-conector", "Prueba": True, "Fecha": _ahora(), "Mensaje": f"Prueba de conector desde {NOMBRE_PRODUCTO}"}
 
 
 # --- Cliente HTTP ---------------------------------------------------------------------------------
