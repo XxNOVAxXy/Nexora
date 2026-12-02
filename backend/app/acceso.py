@@ -64,6 +64,29 @@ MENSAJE_BLOQUEO = f"Demasiados intentos fallidos. Espera {MINUTOS_BLOQUEO} minut
 # depende del secreto); solo cambia la etiqueta de los que lo activen después.
 EMISOR_TOTP = NOMBRE_PRODUCTO
 CODIGOS_RESPALDO = 10
+# QR del doble factor: PNG en blanco y negro, margen de 4 módulos (el mínimo del estándar) y al menos 240 px, con un
+# número entero de píxeles por módulo. El frontend lo pinta a su tamaño natural (sin escalar): un SVG sin viewBox
+# mostrado más chico se recortaba y Google Authenticator no lo leía.
+QR_MARGEN_MODULOS = 4
+QR_LADO_MINIMO_PX = 240
+
+
+def uri_totp(secreto: str, cuenta: str) -> str:
+    """``otpauth://totp/Emisor:cuenta?secret=…&issuer=Emisor&algorithm=SHA1&digits=6&period=30`` (todo con %20, no +).
+
+    algorithm/digits/period son los valores por omisión; se escriben explícitos para que ninguna app adivine."""
+    base = pyotp.TOTP(secreto).provisioning_uri(name=cuenta, issuer_name=EMISOR_TOTP)
+    return f"{base}&algorithm=SHA1&digits=6&period=30"
+
+
+def qr_png(uri: str) -> str:
+    """El QR de la URI como ``data:image/png;base64,…``."""
+    qr = segno.make(uri, error="m", micro=False)
+    lado_modulos = qr.symbol_size(scale=1, border=QR_MARGEN_MODULOS)[0]
+    escala = -(-QR_LADO_MINIMO_PX // lado_modulos)
+    return qr.png_data_uri(scale=escala, border=QR_MARGEN_MODULOS, dark="#000000", light="#ffffff")
+
+
 ALFABETO_RESPALDO = "abcdefghjkmnpqrstuvwxyz23456789"
 
 EstadoSesion = Literal["activa", "falta_codigo", "falta_configurar"]
@@ -755,8 +778,8 @@ class ServicioAcceso:
             raise ErrorAcceso("El doble factor ya está activo. Quítalo primero si cambiaste de teléfono.", codigo="ya_activo", estado_http=409)
         secreto = pyotp.random_base32()
         self.usuarios.actualizar(usuario["id"], {"totp_secreto": self._cifrador().cifrar(secreto), "totp_activo": False, "totp_ultimo_paso": None})
-        uri = pyotp.TOTP(secreto).provisioning_uri(name=usuario.get("correo") or usuario["usuario"], issuer_name=EMISOR_TOTP)
-        return {"secreto": secreto, "uri": uri, "qr": segno.make(uri, error="m").svg_data_uri(scale=5, border=2)}
+        uri = uri_totp(secreto, usuario.get("correo") or usuario["usuario"])
+        return {"secreto": secreto, "uri": uri, "qr": qr_png(uri)}
 
     def activar_doble_factor(self, actor: dict[str, Any], codigo: str) -> tuple[dict[str, Any], list[str]]:
         """Paso 2: con el primer código correcto queda activo. Devuelve los códigos de respaldo (se muestran una sola vez)."""

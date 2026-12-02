@@ -48,11 +48,15 @@ describe('login con doble factor', () => {
 
   it('si el admin lo exige y no lo tiene, lo activa con el QR antes de entrar', async () => {
     api.estado.mockResolvedValueOnce(estado({ estado_sesion: 'falta_configurar', exigir_doble_factor: true })).mockResolvedValueOnce(dentro)
-    api.iniciarDobleFactor.mockResolvedValue({ secreto: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Servicios:ana', qr: 'data:image/svg+xml;charset=utf-8,%3Csvg%3E' })
+    api.iniciarDobleFactor.mockResolvedValue({ secreto: 'JBSWY3DPEHPK3PXP', uri: 'otpauth://totp/Servicios:ana', qr: 'data:image/png;base64,iVBORw0KGgo=' })
     api.activarDobleFactor.mockResolvedValue({ usuario: { ...ana, doble_factor: true }, codigos_respaldo: CODIGOS })
     render(<ProveedorAcceso><div>Pantalla de la app</div></ProveedorAcceso>)
     fireEvent.click(await screen.findByRole('button', { name: 'Activar doble factor' }))
-    expect((await screen.findByRole('img', { name: 'Código QR para la app autenticadora' })).getAttribute('src')).toContain('data:image/svg+xml')
+    const qr = await screen.findByRole('img', { name: 'Código QR para la app autenticadora' })
+    expect(qr.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=')
+    // A su tamaño natural: sin ancho/alto por CSS (antes h-44 w-44 recortaba el SVG), sin relleno y nítido.
+    expect(qr.className.split(' ').filter((clase) => /^(h|w|p|max-w)-/.test(clase) && clase !== 'max-w-none')).toEqual([])
+    expect(qr.style.imageRendering).toBe('pixelated')
     expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeTruthy()
     fireEvent.change(screen.getByLabelText('Código para activar'), { target: { value: '654321' } })
     fireEvent.click(screen.getByRole('button', { name: 'Activar' }))

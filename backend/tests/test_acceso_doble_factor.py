@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlsplit
 
 import pyotp
 import pytest
@@ -14,6 +17,8 @@ from backend.app import main
 from backend.app.acceso import CODIGOS_RESPALDO, MAX_INTENTOS, ServicioAcceso
 from backend.app.acceso_http import CABECERA_SESION
 from backend.app.seguridad import Cifrador
+
+from backend.tests.lector_qr import leer_png
 
 CONTRASENA = "clave-de-prueba-123"
 
@@ -56,7 +61,7 @@ def activar(cliente: TestClient, reloj: Reloj) -> tuple[str, list[str]]:
 def test_activar_con_qr_y_el_secreto_se_guarda_cifrado(reloj: Reloj) -> None:
     ana, _ = login()
     datos = ana.post("/api/perfil/doble-factor/iniciar").json()
-    assert datos["qr"].startswith("data:image/svg+xml") and datos["uri"].startswith("otpauth://totp/Servicios:ana%40empresa.test?")  # la app autenticadora muestra el correo
+    assert datos["qr"].startswith("data:image/png;base64,") and datos["uri"].startswith("otpauth://totp/Servicios:ana%40empresa.test?")  # la app autenticadora muestra el correo
     guardado = (main.servicio_acceso.usuarios.ruta).read_text(encoding="utf-8")
     assert datos["secreto"] not in guardado  # cifrado con NEXORA_LLAVE_CIFRADO
     assert ana.post("/api/perfil/doble-factor/activar", json={"codigo": "000000"}).status_code == 422
@@ -174,3 +179,46 @@ def test_marca_unica_compartida_con_el_frontend() -> None:
 
     assert marca.NOMBRE_PRODUCTO == json.loads(marca.RUTA_MARCA.read_text(encoding="utf-8"))["nombre_producto"] == "Servicios"
     assert acceso.EMISOR_TOTP == "Servicios"
+
+
+def test_el_qr_se_lee_y_su_codigo_activa_el_doble_factor(reloj: Reloj) -> None:
+    """Lo que escanea Google Authenticator: se decodifica el PNG, la URI es la esperada y su secreto da códigos válidos."""
+    ana, _ = login()
+    datos = ana.post("/api/perfil/doble-factor/iniciar").json()
+    leido = leer_png(base64.b64decode(datos["qr"].removeprefix("data:image/png;base64,")))
+    secreto = datos["secreto"]
+    esperado = f"otpauth://totp/Servicios:ana%40empresa.test?secret={secreto}&issuer=Servicios&algorithm=SHA1&digits=6&period=30"
+    assert leido.texto == datos["uri"] == esperado
+    # Imagen: ≥ 220 px, margen blanco ≥ 4 módulos, píxeles enteros por módulo (nítido al pintarlo a tamaño natural).
+    assert leido.ancho_px >= 220 and leido.margen_modulos >= 4 and leido.modulo_px >= 4
+    # Secreto base32 válido de 160 bits (lo que espera la app) y la clave manual es la misma que va en el QR.
+    assert re.fullmatch(r"[A-Z2-7]{32}", secreto) and len(base64.b32decode(secreto)) == 20
+    parametros = parse_qs(urlsplit(leido.texto).query)
+    assert parametros["secret"] == [secreto]
+    totp = pyotp.parse_uri(leido.texto)
+    assert totp.issuer == "Servicios" and totp.name == "ana@empresa.test" and totp.digits == 6 and totp.interval == 30
+    respuesta = ana.post("/api/perfil/doble-factor/activar", json={"codigo": totp.at(reloj.ahora)})
+    assert respuesta.status_code == 200, respuesta.text
+
+
+def test_uri_con_espacios_usa_por_ciento_20(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.app import acceso
+
+    monkeypatch.setattr(acceso, "EMISOR_TOTP", "Mis Servicios")
+    uri = acceso.uri_totp("JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "ana perez")
+    assert uri.startswith("otpauth://totp/Mis%20Servicios:ana%20perez?") and "issuer=Mis%20Servicios" in uri and "+" not in uri
+    assert leer_png(base64.b64decode(acceso.qr_png(uri).split(",", 1)[1])).texto == uri
+
+
+def test_cuentas_activadas_con_el_nombre_anterior_siguen_entrando(reloj: Reloj, monkeypatch: pytest.MonkeyPatch) -> None:
+    """La etiqueta del QR no se guarda: quien lo activó cuando se llamaba «Nexora» sigue entrando con su código."""
+    from backend.app import acceso
+
+    ana, _ = login()
+    monkeypatch.setattr(acceso, "EMISOR_TOTP", "Nexora")
+    secreto, _codigos = activar(ana, reloj)
+    monkeypatch.undo()
+    reloj.ahora += timedelta(seconds=30)
+    cliente, estado = login()
+    assert estado["estado_sesion"] == "falta_codigo"
+    assert cliente.post("/api/acceso/login/codigo", json={"codigo": pyotp.TOTP(secreto).at(reloj.ahora)}).status_code == 200
