@@ -1312,7 +1312,7 @@ def eliminar_envio(message_id: str, part_id: str, payload: EliminarRequest) -> d
     except NoSePuedeEnviar as error:
         raise _error_envio(error) from error
     except EnvioEnCurso as error:
-        raise HTTPException(status_code=409, detail={"code": "envio_en_curso", "message": "Ya hay un envio a SaveData en curso para este documento."}) from error
+        raise HTTPException(status_code=409, detail={"code": "envio_en_curso", "message": "Ya hay un envio al servicio en curso para este documento."}) from error
     except ExtraccionDanada as error:
         raise HTTPException(status_code=500, detail=str(error)) from error
     except OSError as error:
@@ -1360,7 +1360,7 @@ def enviar_extraccion(message_id: str, part_id: str, payload: EnvioRequest) -> d
     except NoSePuedeEnviar as error:
         raise _error_envio(error) from error
     except EnvioEnCurso as error:
-        raise HTTPException(status_code=409, detail={"code": "envio_en_curso", "message": "Ya hay un envio a SaveData en curso para este documento."}) from error
+        raise HTTPException(status_code=409, detail={"code": "envio_en_curso", "message": "Ya hay un envio al servicio en curso para este documento."}) from error
     except ConflictoVersion as conflicto:
         actual = conflicto.actual
         raise HTTPException(status_code=409, detail={
@@ -1386,6 +1386,55 @@ def enviar_extraccion(message_id: str, part_id: str, payload: EnvioRequest) -> d
         })
     return {"resultado": "exito", "mensaje": respuesta.mensaje, "intento": intento, "extraccion": documento}
 
+
+
+class ReenvioRequest(BaseModel):
+    intento_id: str = Field(min_length=1, max_length=64)
+    # tal_cual: la llamada como fue creada; regenerar: los mismos datos con la configuración actual del conector.
+    modo: Literal["tal_cual", "regenerar"] = "tal_cual"
+    # Confirmación explícita: repetir un envío puede duplicar el registro en el servicio.
+    confirmar: bool = False
+
+
+@app.get("/api/extracciones/{message_id}/{part_id}/reenvio/{intento_id}")
+def vista_reenvio(message_id: str, part_id: str, intento_id: str) -> dict[str, Any]:
+    """Qué llamada se repetiría y si el conector cambió desde entonces. No contacta al servicio."""
+    _ids_validos(message_id, part_id)
+    email = _email_de(message_id, part_id)
+    try:
+        return envios.vista_reenvio(email, message_id, part_id, intento_id)
+    except NoSePuedeEnviar as error:
+        raise _error_envio(error) from error
+    except ExtraccionDanada as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/extracciones/{message_id}/{part_id}/reenviar")
+def reenviar_envio(message_id: str, part_id: str, payload: ReenvioRequest) -> dict[str, Any]:
+    """Repite la llamada guardada de un envío (mismo método, URL, formato y cuerpo) o la regenera con el conector actual."""
+    _ids_validos(message_id, part_id)
+    if not payload.confirmar:
+        raise HTTPException(status_code=400, detail={"code": "requiere_confirmar", "message": "Confirma que quieres reenviar la llamada al servicio."})
+    email = _email_de(message_id, part_id)
+    try:
+        respuesta, intento, documento = envios.reenviar(email, message_id, part_id, payload.intento_id, payload.modo)
+    except NoSePuedeEnviar as error:
+        raise _error_envio(error) from error
+    except EnvioEnCurso as error:
+        raise HTTPException(status_code=409, detail={"code": "envio_en_curso", "message": "Ya hay un envio al servicio en curso para este documento."}) from error
+    except ExtraccionDanada as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+    except OSError as error:
+        logger.exception("No se pudo registrar el reenvio")
+        raise HTTPException(status_code=500, detail=f"No se pudo registrar el reenvio en disco: {error}") from error
+    if respuesta.resultado != "exito":
+        raise HTTPException(status_code=502, detail={
+            "code": "savedata_incierto" if respuesta.resultado == "incierto" else "savedata_no_existe" if respuesta.resultado == "no_existe" else "savedata_error",
+            "message": respuesta.mensaje,
+            "intento": intento,
+            "extraccion": documento,
+        })
+    return {"resultado": "exito", "mensaje": respuesta.mensaje, "intento": intento, "extraccion": documento}
 
 
 # --- Remitentes y clasificaciones manuales (por cuenta, en el backend) ---------------------------

@@ -903,7 +903,7 @@ class ExtractorAutomatico:
             avisos.append(self._aviso("enviado" if claves["enviado"] else "requiere_revision", f"{resumen_envios}.", [*claves["enviado"], *claves["requiere_revision"]]))
         if claves["incierto"]:
             n = len(claves["incierto"])
-            avisos.append(self._aviso("incierto", f"{n} envío{'' if n == 1 else 's'} incierto{'' if n == 1 else 's'} ({self._por_tipo(claves['incierto'], tipo_de)}): verifica en SaveData si {'llegó' if n == 1 else 'llegaron'}.", claves["incierto"]))
+            avisos.append(self._aviso("incierto", f"{n} envío{'' if n == 1 else 's'} incierto{'' if n == 1 else 's'} ({self._por_tipo(claves['incierto'], tipo_de)}): verifica en el servicio si {'llegó' if n == 1 else 'llegaron'}.", claves["incierto"]))
         if claves.get("bandeja"):
             n = len(claves["bandeja"])
             avisos.append(self._aviso("bandeja", f"{n} documento{'' if n == 1 else 's'} {'pasó' if n == 1 else 'pasaron'} a la bandeja de captura manual (contraseña, dañado, escaneado o formato no soportado).", claves["bandeja"]))
@@ -1780,7 +1780,7 @@ class ExtractorAutomatico:
                     return self._terminar_envio(email, message_id, part_id, "enviado", error=None, intentos_ids=ids, intento_id=ultimo.get("id"))
                 if ultimo.get("resultado") == "error":
                     return self._terminar_envio(email, message_id, part_id, "error" if intentos >= MAX_INTENTOS else "pendiente", error=ultimo.get("error"), intentos_ids=ids, intento_id=ultimo.get("id"))
-                return self._terminar_envio(email, message_id, part_id, "incierto", error="El backend se detuvo durante el envio; verifica en SaveData si llego.", intentos_ids=ids, intento_id=ultimo.get("id"))
+                return self._terminar_envio(email, message_id, part_id, "incierto", error="El backend se detuvo durante el envio; verifica en el servicio si llego.", intentos_ids=ids, intento_id=ultimo.get("id"))
             # SaveData nunca se contactó: se puede intentar de nuevo (el intento ya quedó contado).
 
         if intentos >= MAX_INTENTOS:
@@ -1896,11 +1896,13 @@ class ExtractorAutomatico:
             return {**salida, "documento": revisado, "envio": "error", "mensaje": str(error)}
         estado = {"exito": "enviado", "incierto": "incierto"}.get(respuesta.resultado, "error")
         # "No se pudo conectar": no se envió nada; el proceso automático lo reintenta en las siguientes revisiones.
-        reintentar = respuesta.resultado == "error" and respuesta.mensaje == MENSAJE_SIN_CONEXION
+        reintentar = respuesta.resultado == "error" and (getattr(respuesta, "no_conecto", False) or respuesta.mensaje == MENSAJE_SIN_CONEXION)
         if reintentar:
             estado = "pendiente"
         self._anotar_pedido_al_configurar(email, message_id, part_id, revisado.get("version"), estado, intento=intento, error=None if estado == "enviado" else respuesta.mensaje)
-        code, _ = _code_de(respuesta.respuesta or "")
+        # El "code" de la respuesta solo significa algo si el conector lo valida (sin conector: SaveData, que sí).
+        llamada = (intento or {}).get("llamada") or {}
+        code, _ = _code_de(respuesta.respuesta or "") if llamada.get("validar_code", True) else (None, None)
         return {**salida, "documento": self.almacen.obtener(email, message_id, part_id) or enviado, "envio": estado, "mensaje": respuesta.mensaje,
                 "code": code if isinstance(code, int) and not isinstance(code, bool) else None, "reintentara": reintentar}
 
@@ -1938,8 +1940,18 @@ class ExtractorAutomatico:
 
         solicitud = EnvioRequest.model_construct(version_base=version, sucursal=None, articulo=None, carga_inicial=False, confirmar_reenvio=False, agregar_de_nuevo=False)
         origen = "configurar" if (self._leer(email)["adjuntos"].get(f"{message_id}__{part_id}") or {}).get("origen_envio") == "configurar" else "automatico"
+        # Un reintento repite la llamada del intento anterior tal como fue creada (mismo método, URL, formato y cuerpo).
+        previo = self._intento_a_repetir(email, message_id, part_id, propios) if intentos > 1 and hasattr(self.envios, "reenviar") else None
         try:
-            respuesta, intento, _documento = self.envios.enviar(email, message_id, part_id, solicitud, origen=origen)
+            if previo is not None:
+                try:
+                    respuesta, intento, _documento = self.envios.reenviar(email, message_id, part_id, previo, "tal_cual", origen=origen)
+                except NoSePuedeEnviar as error:
+                    if error.code not in {"sin_llamada", "no_reenviable", "sin_intento"}:
+                        raise
+                    respuesta, intento, _documento = self.envios.enviar(email, message_id, part_id, solicitud, origen=origen)
+            else:
+                respuesta, intento, _documento = self.envios.enviar(email, message_id, part_id, solicitud, origen=origen)
         except (ConflictoVersion, EnvioEnCurso):
             return self._terminar_envio(email, message_id, part_id, "omitido", error="El usuario edito o esta enviando el documento.")
         except NoSePuedeEnviar as error:
@@ -1948,7 +1960,7 @@ class ExtractorAutomatico:
                 return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[str(error)], problemas=[str(error)])
             if error.code == "savedata_sin_configurar":
                 return self._terminar_envio(email, message_id, part_id, "sin_savedata", error=str(error))
-            if error.code == "savedata_url_invalida":
+            if error.code in {"savedata_url_invalida", "header_sensible_faltante"}:
                 return self._terminar_envio(email, message_id, part_id, "error", error=str(error))
             return self._terminar_envio(email, message_id, part_id, "omitido", error=str(error))
         except Exception as error:
@@ -1966,6 +1978,16 @@ class ExtractorAutomatico:
             return self._terminar_envio(email, message_id, part_id, "incierto", error=respuesta.mensaje, intentos_ids=ids, intento_id=intento["id"])
         estado = "error" if intentos >= MAX_INTENTOS else "pendiente"
         return self._terminar_envio(email, message_id, part_id, estado, error=respuesta.mensaje, intentos_ids=ids, intento_id=intento["id"])
+
+    def _intento_a_repetir(self, email: str, message_id: str, part_id: str, propios: list[str]) -> str | None:
+        """Id del último intento propio que terminó en error (no se mandó o el servicio lo rechazó), para repetirlo."""
+        documento = self.almacen.leer_completo(email, message_id, part_id) or {}
+        intentos = {item.get("id"): item for item in documento.get("envios") or []}
+        for intento_id in reversed(propios):
+            intento = intentos.get(intento_id)
+            if intento is not None and intento.get("accion", "enviar") == "enviar":
+                return intento_id if intento.get("resultado") == "error" else None
+        return None
 
     # --- Hilo programado ----------------------------------------------------------------------
 

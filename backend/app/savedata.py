@@ -129,6 +129,8 @@ class RespuestaSaveData:
     http_status: int | None
     respuesta: str
     mensaje: str
+    # La conexión nunca se abrió: no se mandó nada, se puede reintentar sin riesgo de duplicar.
+    no_conecto: bool = False
 
 
 class _SinRedirecciones(urllib.request.HTTPRedirectHandler):
@@ -224,7 +226,7 @@ def enviar_a_savedata(url: str, cuerpo: str, timeout: float = SAVEDATA_TIMEOUT_S
     except OSError as error:
         # URLError, TimeoutError y cortes de conexión. HTTPError (SaveData sí respondió) ya se atendió arriba.
         if _sin_conexion(error):
-            return RespuestaSaveData("error", None, "", MENSAJE_SIN_CONEXION)
+            return RespuestaSaveData("error", None, "", MENSAJE_SIN_CONEXION, no_conecto=True)
         motivo = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(motivo, TimeoutError):
             return RespuestaSaveData("incierto", None, "", f"SaveData no respondio en {timeout:g} s; no se sabe si recibio el envio.")
@@ -541,16 +543,18 @@ class ServicioEnvio:
         if destino.conector is None:
             return self.cliente(destino.url, preparado["cuerpo"], self.timeout)
         respuesta = self.cliente_conector(preparado["peticion"], nombre=destino.conector.get("nombre") or "el conector", conector=destino.conector, timeout=self.timeout)
-        return RespuestaSaveData(respuesta.resultado, respuesta.http_status, respuesta.respuesta, respuesta.mensaje)
+        return RespuestaSaveData(respuesta.resultado, respuesta.http_status, respuesta.respuesta, respuesta.mensaje, getattr(respuesta, "no_conecto", False))
 
     @staticmethod
     def _datos_de_peticion(destino: Destino, preparado: dict[str, Any]) -> dict[str, Any]:
         """Lo que se guarda en el intento además del cuerpo: el conector, la petición (sensibles ocultos) y la estructura."""
+        from .conectores import registro_llamada
+
         if destino.conector is None:
             return {}
         return {"conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
                 "peticion": preparado["peticion"].publica(), "version_cuerpo": destino.version_cuerpo, "interno": preparado["interno"],
-                "vacios": preparado.get("vacios")}
+                "vacios": preparado.get("vacios"), "llamada": registro_llamada(destino.conector, destino.url, preparado["peticion"], destino.raiz_xml)}
 
     def _armado(self, email: str, documento: dict[str, Any]) -> dict[str, Any]:
         """Campos configurados y tipo con que se arma el JSON: los del estado de cuenta, o los del tipo del documento."""
@@ -623,7 +627,7 @@ class ServicioEnvio:
                 if agregar and not borrado:
                     raise NoSePuedeEnviar("agregar_no_permitido", "Solo se puede agregar de nuevo un documento que SaveData reporto como borrado.")
                 if borrado and not agregar:
-                    raise NoSePuedeEnviar("savedata_no_existe", "SaveData ya no tiene este documento (lo borraron). Confirma si quieres agregarlo de nuevo.", 409, {"envio_previo": documento["envios"][-1]})
+                    raise NoSePuedeEnviar("savedata_no_existe", "El servicio ya no tiene este documento (lo borraron). Confirma si quieres agregarlo de nuevo.", 409, {"envio_previo": documento["envios"][-1]})
                 if previo is not None and not solicitud.confirmar_reenvio and not agregar:
                     raise NoSePuedeEnviar("requiere_confirmar_reenvio", "Este documento ya se envio (o su resultado es incierto). Confirma explicitamente para reenviarlo.", 409, {"envio_previo": previo})
                 preparado.update(self._preparar(email, documento, destino, actualizacion=False if agregar else None))
@@ -663,32 +667,167 @@ class ServicioEnvio:
             # 2) Envío.
             respuesta = self._mandar(destino, preparado)
             if respuesta.resultado == "no_existe" and not preparado["actualizacion"]:
-                # Un alta nueva no puede "no existir": es un error de SaveData, no un registro borrado.
-                respuesta = RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, f"SaveData respondio code=404 a un alta nueva: {respuesta.mensaje}")
+                # Un alta nueva no puede "no existir": es un error del servicio, no un registro borrado.
+                nombre = (destino.conector or {}).get("nombre") or "SaveData"
+                respuesta = RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, f"{nombre} respondio code=404 a un alta nueva: {respuesta.mensaje}")
             logger.info("SaveData message_id=%s part_id=%s resultado=%s http=%s", message_id, part_id, respuesta.resultado, respuesta.http_status)
 
             # 3) Resultado auditado; solo un éxito cambia el estado a "enviado".
-            def registrar_fin(documento: dict[str, Any] | None) -> dict[str, Any]:
-                assert documento is not None
-                terminado = _ahora()
-                envios = []
-                for intento in documento.get("envios", []):
-                    if intento.get("id") == intento_id:
-                        intento = {**intento, "terminado_en": terminado, "resultado": respuesta.resultado, "http_status": respuesta.http_status,
-                                   "respuesta": respuesta.respuesta, "error": None if respuesta.resultado == "exito" else respuesta.mensaje}
-                    envios.append(intento)
-                actualizado = {**documento, "envios": envios}
-                if respuesta.resultado == "exito":
-                    actualizado["estado"] = "enviado"
-                    actualizado["enviado_en"] = terminado
-                elif respuesta.resultado == "no_existe" and actualizado.get("estado") == "enviado":
-                    # Ya no está en SaveData: vuelve a revisado hasta que se agregue de nuevo.
-                    actualizado["estado"] = "revisado"
-                return actualizado
-
-            documento = self.almacen.actualizar(email, message_id, part_id, registrar_fin)
+            documento = self.almacen.actualizar(email, message_id, part_id, _cerrar_envio(intento_id, respuesta))
             intento = next(item for item in documento["envios"] if item["id"] == intento_id)
             self.evento_envio(email, message_id, part_id, "enviar", respuesta, origen, intento_id, destino.conector)
+            return respuesta, intento, documento
+        finally:
+            self.almacen.liberar_envio(reserva)
+
+    # --- Reenviar: repetir la llamada guardada de un intento ------------------------------------------
+
+    @staticmethod
+    def _intento_y_llamada(documento: dict[str, Any], intento_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        from .conectores import llamada_de_intento
+
+        intento = next((item for item in documento.get("envios") or [] if item.get("id") == intento_id), None)
+        if intento is None:
+            raise NoSePuedeEnviar("sin_intento", "Ese envío no está en el historial de este documento.", 404)
+        if intento.get("accion", "enviar") != "enviar":
+            raise NoSePuedeEnviar("no_reenviable", "Solo se pueden reenviar envíos, no eliminaciones.", 422)
+        if intento.get("resultado") == "en_curso":
+            raise NoSePuedeEnviar("envio_en_curso", "Ese envío sigue en curso.", 409)
+        llamada = llamada_de_intento(intento)
+        if llamada is None:
+            raise NoSePuedeEnviar("sin_llamada", "Ese envío no guardó la llamada; usa «Enviar» para generarla de nuevo.", 422)
+        return intento, llamada
+
+    def _destino_de_llamada(self, email: str, documento: dict[str, Any], llamada: dict[str, Any]) -> Destino:
+        """El conector con que se creó la llamada, tal como está configurado ahora (headers sensibles descifrados)."""
+        destino = None
+        if self.destino_por_conector is not None and llamada.get("conector_id"):
+            destino = self.destino_por_conector(llamada["conector_id"], documento)
+        if destino is None:
+            destino = self._destino(email, documento)
+        if destino.motivo:
+            raise NoSePuedeEnviar("savedata_sin_configurar", destino.motivo, 503)
+        return destino
+
+    @staticmethod
+    def _cambios(llamada: dict[str, Any], destino: Destino) -> list[str]:
+        from .conectores import cambios_conector
+
+        return [] if destino.conector is None else cambios_conector(llamada, destino.conector, destino.url)
+
+    def _peticion_reenvio(self, intento: dict[str, Any], llamada: dict[str, Any], destino: Destino, modo: str) -> tuple[Any, dict[str, Any], dict[str, Any], str | None]:
+        """(petición, llamada que queda registrada, conector con que se interpreta la respuesta, texto del cuerpo)."""
+        from .conectores import armar_peticion, cuerpo_final, peticion_de_llamada, registro_llamada, ConectorInvalido
+
+        conector = destino.conector or {"nombre": "SaveData", "validar_code": True}
+        if modo == "regenerar":
+            if destino.conector is None or intento.get("interno") is None:
+                raise NoSePuedeEnviar("no_regenerable", "Ese envío no guardó sus datos internos: solo se puede repetir tal como fue creado.", 422)
+            texto = cuerpo_final(intento["interno"], destino.conector, llamada.get("raiz_xml") or destino.raiz_xml)
+            peticion = armar_peticion(destino.conector, destino.url, texto, destino.headers)
+            return peticion, registro_llamada(destino.conector, destino.url, peticion, llamada.get("raiz_xml") or destino.raiz_xml), destino.conector, texto
+        try:
+            peticion = peticion_de_llamada(llamada, destino.headers)
+        except ConectorInvalido as error:
+            raise NoSePuedeEnviar(error.code, str(error), 409) from error
+        # El "code" de la respuesta se valida como estaba al crear la llamada (si no se sabe, como está ahora).
+        validar = llamada.get("validar_code")
+        interpretar_con = {**conector, "validar_code": conector.get("validar_code") if validar is None else validar}
+        return peticion, llamada, interpretar_con, intento.get("cuerpo")
+
+    def vista_reenvio(self, email: str, message_id: str, part_id: str, intento_id: str) -> dict[str, Any]:
+        """Lo que se repetiría al reenviar ese intento, y si el conector cambió desde entonces. No contacta al servicio."""
+        documento = self.almacen.leer_completo(email, message_id, part_id)
+        if documento is None:
+            raise NoSePuedeEnviar("sin_extraccion", "Este documento no tiene una extraccion guardada.", 404)
+        intento, llamada = self._intento_y_llamada(documento, intento_id)
+        destino = self._destino_de_llamada(email, documento, llamada)
+        cambios = self._cambios(llamada, destino)
+        tal_cual: dict[str, Any] | None
+        motivo_tal_cual = None
+        try:
+            tal_cual = self._peticion_reenvio(intento, llamada, destino, "tal_cual")[0].publica()
+        except NoSePuedeEnviar as error:
+            tal_cual, motivo_tal_cual = None, str(error)
+        regenerada: dict[str, Any] | None = None
+        motivo_regenerar = None
+        try:
+            regenerada = self._peticion_reenvio(intento, llamada, destino, "regenerar")[0].publica()
+        except NoSePuedeEnviar as error:
+            motivo_regenerar = str(error)
+        nombre = (destino.conector or {}).get("nombre") or llamada.get("conector_nombre") or "el servicio"
+        return {"intento_id": intento_id, "conector": {"id": (destino.conector or {}).get("id"), "nombre": nombre},
+                "llamada": tal_cual, "motivo_tal_cual": motivo_tal_cual, "conector_cambio": bool(cambios), "cambios": cambios,
+                "regenerada": regenerada, "motivo_regenerar": motivo_regenerar, "modo_predeterminado": "tal_cual",
+                "resultado_original": intento.get("resultado")}
+
+    def reenviar(self, email: str, message_id: str, part_id: str, intento_id: str, modo: str = "tal_cual",
+                 origen: str = "manual") -> tuple[RespuestaSaveData, dict[str, Any], dict[str, Any]]:
+        """Repite la llamada de un intento: ``tal_cual`` (mismo método, URL, headers no sensibles y cuerpo; los sensibles
+        del conector actual) o ``regenerar`` (los mismos datos con la configuración actual del conector)."""
+        if modo not in {"tal_cual", "regenerar"}:
+            raise NoSePuedeEnviar("modo_invalido", "El modo de reenvío debe ser tal_cual o regenerar.", 422)
+        actual = self.almacen.leer_completo(email, message_id, part_id)
+        if actual is None:
+            raise NoSePuedeEnviar("sin_extraccion", "Este documento no tiene una extraccion guardada.", 404)
+        original, llamada = self._intento_y_llamada(actual, intento_id)
+        destino = self._destino_de_llamada(email, actual, llamada)
+        cambios = self._cambios(llamada, destino)
+        peticion, llamada_usada, interpretar_con, texto = self._peticion_reenvio(original, llamada, destino, modo)
+        if not peticion.url.lower().startswith(("http://", "https://")):
+            raise NoSePuedeEnviar("savedata_url_invalida", "La URL del conector debe empezar con http:// o https://.", 503)
+        nombre = (destino.conector or {}).get("nombre") or llamada.get("conector_nombre") or "SaveData"
+
+        reserva = self.almacen.reservar_envio(email, message_id, part_id)
+        try:
+            nuevo_id = uuid.uuid4().hex
+
+            def registrar_inicio(documento: dict[str, Any] | None) -> dict[str, Any]:
+                if documento is None:
+                    raise NoSePuedeEnviar("sin_extraccion", "Este documento no tiene una extraccion guardada.", 404)
+                if documento.get("estado") not in {"revisado", "enviado"}:
+                    raise NoSePuedeEnviar("no_revisado", "Solo se pueden reenviar documentos revisados.")
+                conector = destino.conector or {}
+                intento = {
+                    **{clave: original.get(clave) for clave in ("sucursal", "articulo", "carga_inicial", "totales", "version_extraccion", "interno", "vacios", "version_cuerpo")},
+                    "id": nuevo_id,
+                    "accion": "enviar",
+                    "iniciado_en": _ahora(),
+                    "terminado_en": None,
+                    "resultado": "en_curso",
+                    "url": peticion.url,
+                    "cuerpo": texto if texto is not None else peticion.cuerpo,
+                    "http_status": None,
+                    "respuesta": None,
+                    "error": None,
+                    "conector": {"id": conector.get("id", llamada.get("conector_id")), "nombre": nombre, "formato": llamada_usada.get("formato", "json")},
+                    "peticion": peticion.publica(),
+                    "llamada": llamada_usada,
+                    "reenvio": True,
+                    "reenvio_de": intento_id,
+                    "modo_reenvio": modo,
+                    "conector_cambio": cambios,
+                    "actualizacion": bool(original.get("actualizacion")),
+                    "agregado_de_nuevo": False,
+                    "origen": origen,
+                }
+                return {**documento, "envios": [*documento.get("envios", []), intento]}
+
+            self.almacen.actualizar(email, message_id, part_id, registrar_inicio)
+            if destino.conector is None:
+                # Sin conectores (SAVEDATA_URL de siempre): el mismo cliente del envío.
+                respuesta_conector = self.cliente(peticion.url, peticion.cuerpo or "", self.timeout)
+            else:
+                respuesta_conector = self.cliente_conector(peticion, nombre=nombre, conector=interpretar_con, timeout=self.timeout)
+            respuesta = RespuestaSaveData(respuesta_conector.resultado, respuesta_conector.http_status, respuesta_conector.respuesta, respuesta_conector.mensaje,
+                                          getattr(respuesta_conector, "no_conecto", False))
+            if respuesta.resultado == "no_existe" and not original.get("actualizacion"):
+                respuesta = RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, f"{nombre} respondio code=404 a un alta nueva: {respuesta.mensaje}")
+            logger.info("Reenvio message_id=%s part_id=%s modo=%s metodo=%s resultado=%s http=%s", message_id, part_id, modo, peticion.metodo, respuesta.resultado,
+                        respuesta.http_status)
+            documento = self.almacen.actualizar(email, message_id, part_id, _cerrar_envio(nuevo_id, respuesta))
+            intento = next(item for item in documento["envios"] if item["id"] == nuevo_id)
+            self.evento_envio(email, message_id, part_id, "reenviar", respuesta, origen, nuevo_id, destino.conector)
             return respuesta, intento, documento
         finally:
             self.almacen.liberar_envio(reserva)
@@ -709,6 +848,30 @@ class ServicioEnvio:
             logger.exception("No se pudo registrar el evento de envio")
 
 
+def _cerrar_envio(intento_id: str, respuesta: RespuestaSaveData) -> Callable[[dict[str, Any] | None], dict[str, Any]]:
+    """Cierra el intento con la respuesta; solo un éxito cambia el estado a "enviado"."""
+
+    def registrar_fin(documento: dict[str, Any] | None) -> dict[str, Any]:
+        assert documento is not None
+        terminado = _ahora()
+        envios = []
+        for intento in documento.get("envios", []):
+            if intento.get("id") == intento_id:
+                intento = {**intento, "terminado_en": terminado, "resultado": respuesta.resultado, "http_status": respuesta.http_status,
+                           "respuesta": respuesta.respuesta, "error": None if respuesta.resultado == "exito" else respuesta.mensaje}
+            envios.append(intento)
+        actualizado = {**documento, "envios": envios}
+        if respuesta.resultado == "exito":
+            actualizado["estado"] = "enviado"
+            actualizado["enviado_en"] = terminado
+        elif respuesta.resultado == "no_existe" and actualizado.get("estado") == "enviado":
+            # Ya no está en el servicio: vuelve a revisado hasta que se agregue de nuevo.
+            actualizado["estado"] = "revisado"
+        return actualizado
+
+    return registrar_fin
+
+
 # --- Eliminar de SaveData --------------------------------------------------------------------------
 
 def cuerpo_eliminar(documento: dict[str, Any]) -> str:
@@ -722,7 +885,7 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
     code 200 (lo borró) o 404 (ya no existía) cuentan como eliminado; cualquier otro resultado queda auditado y no
     cambia nada. El documento sigue en Nexora: vuelve a "revisado" y el siguiente envío es un alta nueva.
     """
-    from .conectores import armar_peticion, cuerpo_final
+    from .conectores import armar_peticion, cuerpo_final, registro_llamada
 
     actual = servicio.almacen.leer_completo(email, message_id, part_id)
     if actual is None:
@@ -757,7 +920,7 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
             if destino.conector is not None:
                 peticion["valor"] = armar_peticion(destino.conector, url, cuerpo["valor"], destino.headers)
                 extra = {"conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
-                         "peticion": peticion["valor"].publica()}
+                         "peticion": peticion["valor"].publica(), "llamada": registro_llamada(destino.conector, url, peticion["valor"], destino.raiz_xml)}
             intento = {
                 "id": intento_id,
                 "accion": "eliminar",

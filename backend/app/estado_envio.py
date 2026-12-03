@@ -36,7 +36,9 @@ def origen_de(intento: dict[str, Any]) -> str:
 
 
 def _respuesta(intento: dict[str, Any]) -> tuple[int | None, str | None]:
-    """(code, texto) de la respuesta de SaveData guardada en el intento."""
+    """(code, texto) de la respuesta guardada en el intento. El "code" solo cuenta si el conector lo valida."""
+    if ((intento.get("llamada") or {}).get("validar_code", True)) is False:
+        return None, None
     try:
         datos = json.loads(intento.get("respuesta") or "")
     except (TypeError, ValueError):
@@ -80,7 +82,7 @@ def estado_envio(documento: dict[str, Any], entrada_auto: dict[str, Any] | None 
         code, respuesta = _respuesta(exito)
         return _resultado("enviado", ETIQUETA_ENVIADO[origen], respuesta, fecha=exito.get("terminado_en") or documento.get("enviado_en"), code=code, respuesta=respuesta, origen=origen)
     if ultimo is not None and ultimo.get("resultado") == "en_curso" or estado_auto == "en_curso":
-        return _resultado("en_curso", "Enviando a SaveData…", None, fecha=(ultimo or {}).get("iniciado_en"))
+        return _resultado("en_curso", "Enviando al servicio…", None, fecha=(ultimo or {}).get("iniciado_en"))
     if estado_auto == "pendiente":
         error = auto.get("error") or "El envío anterior no se completó."
         etiqueta = PENDIENTE_CONFIGURAR if origen_auto == "configurar" else PENDIENTE

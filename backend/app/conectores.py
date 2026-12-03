@@ -261,6 +261,7 @@ class RespuestaConector:
     mensaje: str
     duracion_ms: int | None = None
     sin_respuesta: bool = False  # se agotó el tiempo (al conectar o esperando la respuesta)
+    no_conecto: bool = False  # la conexión nunca se abrió: no se mandó nada y se puede reintentar
 
 
 def _url_get(url: str, texto: str, conector: dict[str, Any]) -> str:
@@ -299,6 +300,118 @@ def armar_peticion(conector: dict[str, Any], url: str, texto: str, headers: list
     if metodo == "GET":
         return Peticion(metodo, _url_get(url, texto, conector), finales, None, frozenset(sensibles))
     return Peticion(metodo, url, finales, texto, frozenset(sensibles))
+
+
+# --- Registro de la llamada (para reenviar tal como fue creada) -----------------------------------
+
+def config_llamada(conector: dict[str, Any], url: str) -> dict[str, Any]:
+    """La configuración del conector que define la llamada (sin valores de headers sensibles)."""
+    return {
+        "metodo": conector.get("metodo", "POST"),
+        "url": (url or "").strip(),
+        "formato": conector.get("formato", "json"),
+        "envolver": bool(conector.get("envolver")),
+        "campo_envoltura": conector.get("campo_envoltura") or "data",
+        "validar_code": bool(conector.get("validar_code")),
+        "headers": [{"clave": header["clave"], "sensible": bool(header.get("sensible")), **({} if header.get("sensible") else {"valor": header.get("valor", "")})}
+                    for header in conector.get("headers") or []],
+    }
+
+
+def registro_llamada(conector: dict[str, Any], url: str, peticion: Peticion, raiz_xml: str = "Documento") -> dict[str, Any]:
+    """Lo que se guarda de cada envío para poder repetirlo: conector, método, URL final, formato, headers NO sensibles
+    (con su valor), los nombres de los sensibles (su valor nunca se guarda: al reenviar se toma cifrado del conector)
+    y el cuerpo exacto (None con GET: los datos viajan en la URL)."""
+    return {
+        "conector_id": conector.get("id"),
+        "conector_nombre": conector.get("nombre"),
+        "metodo": peticion.metodo,
+        "url": peticion.url,
+        "formato": conector.get("formato", "json"),
+        "headers": {clave: valor for clave, valor in peticion.headers.items() if clave.lower() not in peticion.sensibles},
+        "headers_sensibles": [clave for clave in peticion.headers if clave.lower() in peticion.sensibles],
+        "cuerpo": peticion.cuerpo,
+        "validar_code": bool(conector.get("validar_code")),
+        "raiz_xml": raiz_xml or "Documento",
+        "config": config_llamada(conector, url),
+    }
+
+
+def llamada_de_intento(intento: dict[str, Any]) -> dict[str, Any] | None:
+    """La llamada guardada de un intento. Los intentos anteriores a este registro se reconstruyen con su petición
+    pública (los headers ocultos eran los sensibles) o, sin conector, con el POST JSON de SaveData de siempre."""
+    if isinstance(intento.get("llamada"), dict):
+        return intento["llamada"]
+    conector = intento.get("conector") or {}
+    peticion = intento.get("peticion")
+    if isinstance(peticion, dict) and peticion.get("metodo") and peticion.get("url"):
+        headers = peticion.get("headers") or {}
+        return {"conector_id": conector.get("id"), "conector_nombre": conector.get("nombre"), "metodo": peticion["metodo"], "url": peticion["url"],
+                "formato": conector.get("formato", "json"), "headers": {clave: valor for clave, valor in headers.items() if valor != OCULTO},
+                "headers_sensibles": [clave for clave, valor in headers.items() if valor == OCULTO], "cuerpo": peticion.get("cuerpo"),
+                "validar_code": None, "raiz_xml": "Documento", "config": None}
+    if intento.get("url") and intento.get("cuerpo") is not None and not conector:
+        return {"conector_id": CONECTOR_SAVEDATA_ID, "conector_nombre": None, "metodo": "POST", "url": intento["url"], "formato": "json",
+                "headers": {"Content-Type": "application/json", "Accept": "application/json"}, "headers_sensibles": [], "cuerpo": intento["cuerpo"],
+                "validar_code": True, "raiz_xml": "Documento", "config": None}
+    return None
+
+
+_ETIQUETAS_CONFIG = {"metodo": "Método", "url": "URL", "formato": "Formato", "envolver": "Cuerpo como texto en un campo", "campo_envoltura": "Campo de envoltura",
+                     "validar_code": "Validar \"code\" en la respuesta"}
+
+
+def _texto_config(valor: Any) -> str:
+    if isinstance(valor, bool):
+        return "sí" if valor else "no"
+    return str(valor).upper() if valor in FORMATOS else str(valor)
+
+
+def cambios_conector(llamada: dict[str, Any], conector: dict[str, Any], url: str) -> list[str]:
+    """Qué cambió en el conector desde que se creó la llamada (vacío si nada). Los valores de los headers sensibles
+    no cuentan: en los dos modos se usan los actuales."""
+    antes = llamada.get("config")
+    ahora = config_llamada(conector, url)
+    cambios: list[str] = []
+    if antes is None:
+        # Intento anterior al registro de la llamada: se compara lo que se sabe.
+        antes = {"metodo": llamada.get("metodo"), "formato": llamada.get("formato")}
+        if llamada.get("metodo") != "GET":
+            antes["url"] = llamada.get("url")
+    for clave, etiqueta in _ETIQUETAS_CONFIG.items():
+        if clave in antes and antes[clave] != ahora[clave]:
+            if clave == "campo_envoltura" and not (antes.get("envolver") or ahora["envolver"]):
+                continue
+            cambios.append(f"{etiqueta}: {_texto_config(antes[clave])} → {_texto_config(ahora[clave])}")
+    if "headers" in antes:
+        previos = {header["clave"].lower(): header for header in antes["headers"]}
+        actuales = {header["clave"].lower(): header for header in ahora["headers"]}
+        for clave in previos.keys() - actuales.keys():
+            cambios.append(f"Header {previos[clave]['clave']}: se quitó")
+        for clave in actuales.keys() - previos.keys():
+            cambios.append(f"Header {actuales[clave]['clave']}: se agregó")
+        for clave in previos.keys() & actuales.keys():
+            if previos[clave] != actuales[clave]:
+                cambios.append(f"Header {actuales[clave]['clave']}: cambió")
+    if (llamada.get("conector_nombre") or None) not in (None, conector.get("nombre")):
+        cambios.append(f"Nombre: {llamada['conector_nombre']} → {conector.get('nombre')}")
+    return cambios
+
+
+def peticion_de_llamada(llamada: dict[str, Any], headers_actuales: list[dict[str, Any]]) -> Peticion:
+    """La petición tal como fue creada: mismo método, URL, headers no sensibles y cuerpo. Los sensibles salen del
+    conector actual (descifrados); si el conector ya no tiene alguno, no se puede repetir tal cual."""
+    headers = dict(llamada.get("headers") or {})
+    sensibles = set()
+    actuales = {header["clave"].lower(): header for header in headers_actuales if header.get("sensible")}
+    for clave in llamada.get("headers_sensibles") or []:
+        actual = actuales.get(clave.lower())
+        if actual is None:
+            raise ConectorInvalido(f"El conector ya no tiene el header sensible {clave}: no se puede repetir tal cual; regenera con la configuración actual.", 409,
+                                   "header_sensible_faltante")
+        headers[clave] = actual.get("valor") or ""
+        sensibles.add(clave.lower())
+    return Peticion(llamada["metodo"], llamada["url"], headers, llamada.get("cuerpo"), frozenset(sensibles))
 
 
 def _code_de(texto: str) -> tuple[Any, Any, bool]:
@@ -364,7 +477,7 @@ def ejecutar(peticion: Peticion, *, nombre: str, conector: dict[str, Any], timeo
         return RespuestaConector(resultado.resultado, resultado.http_status, resultado.respuesta, resultado.mensaje, _ms())
     except OSError as error:
         if _sin_conexion(error):
-            return RespuestaConector("error", None, "", f"No se pudo conectar con {nombre}; no se envió nada.", _ms(), sin_respuesta=_hubo_timeout(error))
+            return RespuestaConector("error", None, "", f"No se pudo conectar con {nombre}; no se envió nada.", _ms(), sin_respuesta=_hubo_timeout(error), no_conecto=True)
         motivo = error.reason if isinstance(error, urllib.error.URLError) else error
         if isinstance(motivo, TimeoutError):
             return RespuestaConector("incierto", None, "", f"{nombre} no respondio en {timeout:g} s; no se sabe si recibio el envio.", _ms(), sin_respuesta=True)

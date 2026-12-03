@@ -79,7 +79,7 @@ export function mensajeConfigurar(resultado: ResultadoConfigurar): { texto: stri
   if (resultado.envio === 'enviado') return { texto: `Tipo guardado y documento enviado a SaveData${resultado.code !== null && resultado.code !== undefined ? ` (code ${resultado.code})` : ''}.`, error: false }
   if (resultado.envio === 'requiere_revision') return { texto: `Tipo guardado; no se envió: ${resultado.motivos.join(' ')}`, error: false }
   if (resultado.envio === 'pendiente') return { texto: `Tipo guardado; no se pudo enviar: ${(resultado.mensaje ?? 'sin detalle').replace(/\.$/, '')}. Se reintentará en la próxima revisión.`, error: true }
-  if (resultado.envio === 'incierto') return { texto: `Tipo guardado; el envío quedó incierto: ${resultado.mensaje ?? 'sin detalle'} Verifica en SaveData si llegó; no se reintentará solo.`, error: true }
+  if (resultado.envio === 'incierto') return { texto: `Tipo guardado; el envío quedó incierto: ${resultado.mensaje ?? 'sin detalle'} Verifica en el servicio si llegó; no se reintentará solo.`, error: true }
   if (resultado.envio) return { texto: `Tipo guardado; no se pudo enviar: ${resultado.mensaje ?? 'sin detalle'}`, error: true }
   return { texto: `${base}. La próxima vez se reconocerá con las reglas elegidas.`, error: false }
 }

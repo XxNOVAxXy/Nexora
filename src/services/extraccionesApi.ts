@@ -83,6 +83,13 @@ export type IntentoEnvio = {
   version_cuerpo?: number | null
   /** Petición enviada: método, URL y headers (los sensibles ocultos). */
   peticion?: { metodo: string; url: string; headers: Record<string, string>; cuerpo: string | null } | null
+  /** Llamada guardada para reenviarla tal como fue creada (sin los valores de los headers sensibles). */
+  llamada?: { conector_id: string | null; metodo: string; url: string; formato: 'json' | 'xml'; headers: Record<string, string>; headers_sensibles: string[]; cuerpo: string | null } | null
+  /** Es un reenvío de este intento. */
+  reenvio_de?: string | null
+  modo_reenvio?: 'tal_cual' | 'regenerar' | null
+  /** Qué había cambiado en el conector al reenviar. */
+  conector_cambio?: string[] | null
 }
 
 export type EntradaListado = {

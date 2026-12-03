@@ -101,6 +101,28 @@ export type DocumentoEnviado = {
 
 type RespuestaEnvio = { resultado: 'exito'; mensaje: string; intento: IntentoEnvio; extraccion: ExtraccionGuardada }
 
+/** Petición tal como se ve (headers sensibles ocultos). */
+export type PeticionPublica = { metodo: string; url: string; headers: Record<string, string>; cuerpo: string | null }
+
+/** Lo que se repetiría al reenviar un intento y si su conector cambió desde entonces. */
+export type VistaReenvio = {
+  intento_id: string
+  conector: { id: string | null; nombre: string }
+  /** La llamada tal como fue creada (null si ya no se puede repetir así; ver motivo_tal_cual). */
+  llamada: PeticionPublica | null
+  motivo_tal_cual: string | null
+  conector_cambio: boolean
+  /** Qué cambió en el conector ("Método: PUT → POST"). */
+  cambios: string[]
+  /** La misma llamada regenerada con la configuración actual del conector. */
+  regenerada: PeticionPublica | null
+  motivo_regenerar: string | null
+  modo_predeterminado: 'tal_cual'
+  resultado_original: ResultadoIntento
+}
+
+export type ModoReenvio = 'tal_cual' | 'regenerar'
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
@@ -133,6 +155,12 @@ export const savedataApi = {
     request<{ resultado: 'eliminado'; mensaje: string; intento: IntentoEnvio; extraccion: ExtraccionGuardada }>(`/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/eliminar`, { method: 'POST', body: JSON.stringify({ confirmar: true }) }),
   enviar: (messageId: string, partId: string, datos: DatosEnvio & { version_base: number; confirmar_reenvio: boolean; agregar_de_nuevo?: boolean }) =>
     request<RespuestaEnvio>(ruta(messageId, partId), { method: 'POST', body: JSON.stringify(datos) }),
+  /** Qué llamada se repetiría al reenviar ese intento. No contacta al servicio. */
+  vistaReenvio: (messageId: string, partId: string, intentoId: string) =>
+    request<VistaReenvio>(`/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/reenvio/${encodeURIComponent(intentoId)}`),
+  /** Repite la llamada guardada (tal_cual) o la regenera con la configuración actual del conector. */
+  reenviar: (messageId: string, partId: string, intentoId: string, modo: ModoReenvio) =>
+    request<RespuestaEnvio>(`/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/reenviar`, { method: 'POST', body: JSON.stringify({ intento_id: intentoId, modo, confirmar: true }) }),
 }
 
 export type ResultadoEnvio =
@@ -151,7 +179,7 @@ export async function ejecutarEnvio(enviar: () => Promise<RespuestaEnvio>): Prom
       const tipo = error.code === 'requiere_confirmar_reenvio' ? 'requiere_confirmar_reenvio' : error.code === 'savedata_no_existe' ? 'no_existe' : error.code === 'savedata_incierto' ? 'incierto' : error.code === 'conflicto_version' ? 'conflicto' : 'error'
       return { ok: false, tipo, mensaje: error.message, intento: detalle.intento, extraccion: detalle.extraccion }
     }
-    return { ok: false, tipo: 'error', mensaje: error instanceof Error ? error.message : 'No se pudo enviar a SaveData.' }
+    return { ok: false, tipo: 'error', mensaje: error instanceof Error ? error.message : 'No se pudo enviar al servicio.' }
   }
 }
 

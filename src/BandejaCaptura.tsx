@@ -34,7 +34,7 @@ export function textoMotivoError(documento: DocumentoBandeja): string {
   const http = /^gemini_http_(\d{3})$/.exec(motivo)
   if (http) return http[1] === '429' ? 'IA: límite de uso (429)' : `IA no disponible (${http[1]})`
   if (motivo === 'servicio_no_disponible') return 'Servicio no disponible'
-  if (motivo === 'envio_error') return 'Error al enviar a SaveData'
+  if (motivo === 'envio_error') return 'Error al enviar al servicio'
   if (motivo === 'proceso_interrumpido' || motivo === 'sin_estado_final') return 'Proceso interrumpido'
   return motivo ? motivo.replace(/_/g, ' ') : 'Error'
 }

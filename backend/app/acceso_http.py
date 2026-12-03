@@ -171,6 +171,8 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("POST", "/api/extracciones/{message_id}/{part_id}/eliminar"): EXTRACCION + CAPTURA,
     ("POST", "/api/extracciones/{message_id}/{part_id}/enviar/vista-previa"): EXTRACCION + CAPTURA,
     ("POST", "/api/extracciones/{message_id}/{part_id}/enviar"): EXTRACCION + CAPTURA,
+    ("GET", "/api/extracciones/{message_id}/{part_id}/reenvio/{intento_id}"): EXTRACCION + CAPTURA,
+    ("POST", "/api/extracciones/{message_id}/{part_id}/reenviar"): EXTRACCION + CAPTURA,
     # --- Captura manual (bandeja) ---
     ("GET", "/api/bandeja"): CAPTURA,
     ("POST", "/api/documentos/{message_id}/{part_id}/reintentar"): CAPTURA,
