@@ -112,7 +112,6 @@ export function PantallaLogin({ onEntrar, aviso = null }: { onEntrar: (estado: E
         </div>
         {error && <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
         <button type="submit" disabled={enviando} className="btn-primary mt-6 w-full">{enviando ? <Loader2 size={15} className="animate-spin" /> : <LogIn size={15} />}Entrar</button>
-        <p className="mt-4 text-[11px] leading-4 text-slate-400">¿Aún no tienes correo registrado en {NOMBRE_PRODUCTO}? Escribe tu usuario de siempre y pide al administrador que capture tu correo.</p>
       </form>
   </MarcoAcceso>
 }
@@ -124,7 +123,6 @@ function MarcoAcceso({ children }: { children: ReactNode }) {
     <div className="grid w-full max-w-[1040px] rounded-2xl border border-slate-200/80 bg-white shadow-[0_10px_30px_rgba(29,38,53,0.08)] md:grid-cols-[1fr_1.4fr]">
       <div className="hidden flex-col justify-between rounded-l-2xl bg-ink p-8 text-slate-300 md:flex">
         <Marca />
-        <div><div className="font-display text-2xl font-extrabold leading-tight tracking-tight text-white">Estados de cuenta y pólizas, del correo a SaveData.</div><p className="mt-3 text-xs leading-5 text-slate-400">Inicia sesión para ver los correos, revisar las extracciones y enviar a SaveData.</p></div>
         <div className="flex items-center gap-2 text-[11px] text-slate-500"><ShieldCheck size={14} className="text-emerald-400" />Sesión protegida: cookie HttpOnly y cierre por inactividad.</div>
       </div>
       <div className="p-7 sm:p-10">
