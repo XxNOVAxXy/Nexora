@@ -41,6 +41,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .siniestros import usa_catalogo
 from . import estructura_sugerida, filtro_estados, plantillas_tipos
 from .comparaciones import SI_DIFIERE, SI_DIFIERE_PREDETERMINADO
 from .extracciones import MAX_CAMPOS_EXTRA, TIPO_EC_ID as TIPO_EC_ID_EXTRACCIONES, cuenta_id, escribir_atomico
@@ -296,8 +297,10 @@ class AlmacenTipos:
             # Sin campos, la IA arma la estructura (v1) con las etiquetas del primer documento (Aviso de siniestro).
             "estructura_automatica": bool(tipo.get("estructura_automatica")),
             "cuerpo_solo_texto": bool(tipo.get("cuerpo_solo_texto")),
-            # Estado de cuenta funciona aunque no tenga campos adicionales (como siempre).
-            "configurado": ec or bool(campos),
+            # Estado de cuenta funciona aunque no tenga campos adicionales (como siempre). El Aviso de siniestro toma sus
+            # campos de la plantilla de cada tipo de siniestro (catálogo).
+            "configurado": ec or bool(campos) or usa_catalogo(tipo),
+            "catalogo_siniestros": usa_catalogo(tipo),
             # Tipos precargados: su plantilla, la descripción para clasificar y los campos que le faltan.
             "plantilla": None if base is None else {"codigo": base["codigo"], "version": (tipo.get("plantilla") or {}).get("version")},
             "descripcion": None if base is None else base["descripcion"],
@@ -822,8 +825,9 @@ def es_adjunto_ignorado(nombre: str, ignorados: list[str]) -> str | None:
 
 def necesita_estructura_inicial(tipo: dict[str, Any] | None) -> bool:
     """Tipo en modo IA, marcado para armar su estructura con la IA y todavía sin campos."""
+    # El Aviso de siniestro arma su plantilla por tipo de siniestro (siniestros.py), no en el tipo de documento.
     return bool(tipo and not tipo.get("contable") and tipo.get("estructura_automatica") and (tipo.get("modo") or modo_predeterminado()) == "ia"
-                and not tipo.get("campos"))
+                and not tipo.get("campos") and not usa_catalogo(tipo))
 
 
 def huella_documento(data: bytes) -> str:

@@ -170,6 +170,16 @@ class ResumenGuardado(BaseModel):
 TIPO_EC_ID = "tipo-ec"
 
 
+class SiniestroGuardado(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    id: str = Field(max_length=40)
+    nombre: str = Field(max_length=80)
+    metodo: Literal["palabras", "sin_coincidencia", "ia", "manual"] = "palabras"
+    regla: str | None = Field(default=None, max_length=254)
+    version: int | None = None
+
+
 class TipoDocumentoGuardado(BaseModel):
     """Tipo detectado (o elegido) para el documento. Sin él, el documento es un estado de cuenta (como siempre)."""
 
@@ -199,6 +209,8 @@ class TipoDocumentoGuardado(BaseModel):
     requiere_revision: bool = False
     motivo: str | None = Field(default=None, max_length=300)
     detectado_en: str | None = Field(default=None, max_length=40)
+    # Aviso de siniestro: el tipo de siniestro del catálogo, cómo se detectó y la versión de su plantilla con que se llenó.
+    siniestro: SiniestroGuardado | None = None
 
 
 def es_contable(tipo_documento: dict[str, Any] | None) -> bool:

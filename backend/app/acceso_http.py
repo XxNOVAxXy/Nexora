@@ -134,6 +134,12 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("POST", "/api/tipos/sugerir"): TIPOS,
     ("POST", "/api/tipos/configurar-documento"): TIPOS,
     # Mapeo manual = estructura del cuerpo de cada tipo (conector, árbol de propiedades y versiones).
+    # Catálogo de tipos de siniestro del Aviso de siniestro (nombre, palabras clave, activo y plantilla): solo administradores.
+    ("GET", "/api/siniestros"): "admin",
+    ("POST", "/api/siniestros"): "admin",
+    ("PUT", "/api/siniestros/{clave}"): "admin",
+    ("POST", "/api/siniestros/{clave}/versiones"): "admin",
+    ("PUT", "/api/siniestros/{clave}/version-activa"): "admin",
     ("GET", "/api/tipos/{tipo_id}/cuerpo"): TIPOS,
     ("PUT", "/api/tipos/{tipo_id}/cuerpo"): TIPOS,
     ("GET", "/api/tipos/{tipo_id}/cuerpo/versiones/{numero}"): TIPOS,

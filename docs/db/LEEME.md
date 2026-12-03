@@ -1,7 +1,7 @@
 # Base de datos de Nexora (MySQL)
 
 Todas las tablas de Nexora llevan el prefijo `nexora_` para distinguirse de las del cliente (su base tiene unas 400 tablas propias):
-`nexora_usuarios`, `nexora_cuentas_correo`, `nexora_documentos`, `nexora_envios`, `nexora_eventos`, `nexora_sesiones`, `nexora_usuario_pestanas`, `nexora_conectores`, `nexora_cuerpos`, `nexora_cuerpo_versiones` y la tabla de versiones `nexora_alembic_version`.
+`nexora_usuarios`, `nexora_cuentas_correo`, `nexora_documentos`, `nexora_envios`, `nexora_eventos`, `nexora_sesiones`, `nexora_usuario_pestanas`, `nexora_conectores`, `nexora_cuerpos`, `nexora_cuerpo_versiones`, `nexora_tipos_siniestro`, `nexora_tipo_siniestro_versiones` y la tabla de versiones `nexora_alembic_version`.
 El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defecto `nexora_`). También llevan el prefijo los índices, las restricciones únicas y las llaves foráneas (`nexora_ix_…`, `nexora_uq_…`, `nexora_fk_…`): en MySQL el nombre de una llave foránea es único en toda la base, así que no puede chocar con las del cliente.
 
 ## Qué hay en esta carpeta
@@ -9,7 +9,7 @@ El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defec
 | Archivo | Para qué |
 |---|---|
 | `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
-| `actualizaciones/0001_baseline.sql` … `0009_cuerpos.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+| `actualizaciones/0001_baseline.sql` … `0010_tipos_siniestro.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
 
 > **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
 > 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
@@ -35,7 +35,8 @@ Se corre **dentro de la base del cliente**: no crea ni cambia la base, ni toca n
    ```sql
    GRANT SELECT, INSERT, UPDATE, DELETE ON <base>.nexora_usuarios TO 'nexora_app'@'localhost';
    -- … lo mismo para nexora_cuentas_correo, nexora_documentos, nexora_envios, nexora_eventos, nexora_sesiones,
-   --   nexora_usuario_pestanas, nexora_conectores, nexora_cuerpos y nexora_cuerpo_versiones
+   --   nexora_usuario_pestanas, nexora_conectores, nexora_cuerpos, nexora_cuerpo_versiones, nexora_tipos_siniestro
+   --   y nexora_tipo_siniestro_versiones
    GRANT SELECT ON <base>.nexora_alembic_version TO 'nexora_app'@'localhost';
    ```
 4. Verifica la versión (sección C).
@@ -102,8 +103,8 @@ Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los
 ## C. Verificar la versión instalada
 
 ```sql
-SELECT version_num FROM nexora_alembic_version;           -- hoy: 0009_cuerpos
-SHOW TABLES LIKE 'nexora\_%';                             -- las 10 tablas + nexora_alembic_version
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0010_tipos_siniestro
+SHOW TABLES LIKE 'nexora\_%';                             -- las 12 tablas + nexora_alembic_version
 ```
 
 O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_alembic`, los registros por tabla y si falta alguna.
@@ -119,6 +120,7 @@ O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_a
 | `0007_usuarios_correo` | Login con correo (único), SuperAdmin y borrado lógico de usuarios. |
 | `0008_conectores` | La tabla `nexora_conectores` (Configuración → Conectores) con el conector «SaveData» de siempre (POST, JSON dentro de `data`, URL de `SAVEDATA_URL`). Los headers sensibles van cifrados con `NEXORA_LLAVE_CIFRADO`. Si existía `backend/data/conectores.json`, Nexora lo importa a la tabla la primera vez que arranca con `NEXORA_ALMACEN=db` y lo renombra a `conectores.json.importado`. |
 | `0009_cuerpos` | Las tablas `nexora_cuerpos` (por cada tipo de documento: su conector, la etiqueta raíz para XML y la versión activa) y `nexora_cuerpo_versiones` (cada versión de la estructura del cuerpo: propiedades, objetos, listas y de dónde sale cada valor). |
+| `0010_tipos_siniestro` | Las tablas `nexora_tipos_siniestro` (catálogo de tipos de siniestro del «Aviso de siniestro»: nombre, palabras clave, activo y la versión activa de su plantilla) y `nexora_tipo_siniestro_versiones` (cada versión de la plantilla: los campos que se llenan). El catálogo inicial («Colisión» y «Sin clasificar») lo crea Nexora por cuenta la primera vez; si ya existía la estructura v1 del primer aviso, queda vinculada a «Colisión». Respaldo antes: `mysqldump -u <usuario_dba> -p --single-transaction --default-character-set=utf8mb4 <base> nexora_usuarios nexora_cuentas_correo nexora_documentos nexora_envios nexora_eventos nexora_sesiones nexora_usuario_pestanas nexora_conectores nexora_cuerpos nexora_cuerpo_versiones nexora_alembic_version > respaldo_antes_0010.sql` (o la base completa). |
 
 ## D. Cambiar el prefijo (cuando haya nombre final del producto)
 

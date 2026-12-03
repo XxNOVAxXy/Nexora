@@ -78,7 +78,8 @@ class ConfiguracionVacia(Base):
             self.assertEqual(_nombres(tipo), [campo["nombre"] for campo in base["campos"]])
             self.assertEqual((tipo["seccion"] or {}).get("nombre"), base["seccion"])
             # Aviso de siniestro nace sin campos: la IA arma su v1 con el primer correo.
-            self.assertEqual(tipo["configurado"], bool(base["campos"]))
+            # El Aviso de siniestro toma sus campos de la plantilla de cada tipo de siniestro (catálogo).
+            self.assertEqual(tipo["configurado"], bool(base["campos"]) or base["codigo"] == "AS")
             self.assertEqual(tipo["plantilla"]["codigo"], base["codigo"])
             self.assertEqual(tipo["plantilla_faltantes"], [])
         self.assertEqual(_nombres(self.por_codigo("A"), "movimiento"), ["Cobertura", "Suma asegurada", "Deducible"])

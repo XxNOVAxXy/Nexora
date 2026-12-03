@@ -22,6 +22,8 @@ import {
 } from './services/tiposDocumentoApi'
 import { formatoMexico } from './services/fechas'
 import { EditorCuerpo } from './EditorCuerpo'
+import { CatalogoSiniestros } from './CatalogoSiniestros'
+import { esAdmin, useAcceso } from './Acceso'
 import { claseEstado } from './services/colorEstado'
 
 type Avisos = { onNotice: (texto: string) => void; onError: (texto: string) => void }
@@ -119,7 +121,7 @@ function DocumentosRecibidos({ documentos, onConfigurar, filtro, onFiltro, tipo,
             <div className="truncate text-xs font-bold text-ink" title={documento.filename}>{documento.filename || 'Documento sin nombre'}</div>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
               <EtiquetaTipo nombre={tipo.nombre ?? 'Sin configurar'} codigo={tipo.codigo} color={tipo.color} />
-              <span>{textoDeteccion(tipo)}</span>
+              <span>{textoDeteccion(tipo)}{tipo.siniestro ? ` · Siniestro: ${tipo.siniestro.nombre}${tipo.siniestro.version ? ` (v${tipo.siniestro.version})` : ''}` : ''}</span>
               {tipo.aseguradora && <span>· {tipo.aseguradora}</span>}
               <span>· {fecha(documento.creado ?? documento.actualizado)}</span>
             </div>
@@ -361,6 +363,7 @@ function TiposYReglas({ tipos, onTipos, onNotice, onError, editorEstadoDeCuenta,
 }
 
 function DetalleTipo({ tipo, tipos, onTipos, onNotice, onError, editorEstadoDeCuenta, onVerDocumentos }: Avisos & { tipo: TipoDocumento; tipos: TipoDocumento[]; onTipos: (tipos: TipoDocumento[]) => void; editorEstadoDeCuenta?: ReactNode; onVerDocumentos?: (tipoId: string) => void }) {
+  const { estado } = useAcceso()
   return <div className="space-y-4">
     <div role="status" data-testid="tipo-configurando" className="rounded-xl border-l-4 px-4 py-3 text-sm font-bold" style={{ borderColor: tipo.color, backgroundColor: `${tipo.color}14`, color: tipo.color }}>
       Estás configurando el tipo {tipo.nombre} · código {tipo.codigo}
@@ -375,7 +378,12 @@ function DetalleTipo({ tipo, tipos, onTipos, onNotice, onError, editorEstadoDeCu
     {!tipo.contable && <AvisosEstructura tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />}
     {!tipo.contable && <FormularioTipo tipo={tipo} tipos={tipos} onGuardado={(lista) => { onTipos(lista); onNotice(`Tipo «${tipo.nombre}» guardado.`) }} onError={onError} />}
     <Estructuras tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />
-    {tipo.contable ? editorEstadoDeCuenta ?? null : <EditorCamposTipo tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />}
+    {tipo.contable ? editorEstadoDeCuenta ?? null
+      : tipo.catalogo_siniestros
+        // Aviso de siniestro: los campos son la plantilla de cada tipo de siniestro (catálogo, solo administradores).
+        ? esAdmin(estado) ? <CatalogoSiniestros onNotice={onNotice} onError={onError} />
+          : <section className="panel p-5 text-xs text-slate-500" aria-label="Tipos de siniestro">Los campos del aviso dependen del tipo de siniestro. Solo un administrador edita el catálogo de tipos de siniestro.</section>
+        : <EditorCamposTipo tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />}
     <EditorCuerpo key={`cuerpo-${tipo.id}`} tipo={tipo} onNotice={onNotice} onError={onError} />
   </div>
 }

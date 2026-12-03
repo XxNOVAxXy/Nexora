@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0009_cuerpos
+-- Versión de la estructura: 0010_tipos_siniestro
 --
--- Crea las 10 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 12 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -207,9 +207,39 @@ CREATE TABLE `nexora_cuerpo_versiones` (
   CONSTRAINT `nexora_fk_cuerpo_versiones_cuerpo` FOREIGN KEY (`cuerpo_id`) REFERENCES `nexora_cuerpos`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versiones de la estructura del cuerpo (propiedades, objetos, listas y de dónde sale cada valor)';
 
--- 10. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
+-- 10. CATÁLOGO DE TIPOS DE SINIESTRO (Aviso de siniestro) y la plantilla versionada de cada uno ------------------------
+-- El catálogo inicial («Colisión» y «Sin clasificar») lo crea Nexora por cuenta la primera vez que lo lee.
+CREATE TABLE `nexora_tipos_siniestro` (
+  `id`             BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `cuenta`         VARCHAR(191) NOT NULL COMMENT 'Correo de la cuenta dueña del catálogo',
+  `clave`          VARCHAR(40)  NOT NULL COMMENT 'Id público del tipo de siniestro (sin-colision, sin-…)',
+  `nombre`         VARCHAR(80)  NOT NULL COMMENT 'Nombre del tipo de siniestro (Colisión, Robo…)',
+  `palabras_clave` LONGTEXT     NOT NULL COMMENT 'JSON (texto): palabras que lo detectan en el asunto o el cuerpo del correo',
+  `activo`         BOOLEAN      NOT NULL DEFAULT TRUE COMMENT 'Si se usa para detectar (1) o está desactivado (0)',
+  `sistema`        BOOLEAN      NOT NULL DEFAULT FALSE COMMENT '1 = «Sin clasificar»: el que recibe los avisos sin tipo; no se desactiva',
+  `orden`          INT          NOT NULL DEFAULT 0 COMMENT 'Orden en pantalla',
+  `version_activa` INT          NULL COMMENT 'Versión de la plantilla que se llena (v1, v2…); NULL = sin plantilla todavía',
+  `creado`         DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
+  `actualizado`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
+  CONSTRAINT `nexora_uq_tipos_siniestro_clave`  UNIQUE (`cuenta`, `clave`),
+  CONSTRAINT `nexora_uq_tipos_siniestro_nombre` UNIQUE (`cuenta`, `nombre`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: catálogo de tipos de siniestro del Aviso de siniestro (palabras clave y plantilla vinculada)';
+
+CREATE TABLE `nexora_tipo_siniestro_versiones` (
+  `id`                BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `tipo_siniestro_id` BIGINT       NOT NULL COMMENT 'Tipo de siniestro al que pertenece (nexora_tipos_siniestro.id)',
+  `numero`            INT          NOT NULL COMMENT 'Número de versión: 1, 2, 3…',
+  `campos`            LONGTEXT     NOT NULL COMMENT 'JSON (texto): campos de la plantilla [{id, nombre, alcance, origen}]',
+  `origen`            VARCHAR(20)  NOT NULL DEFAULT 'manual' COMMENT 'Quién la creó: ia (primer correo), manual o migrado',
+  `nota`              VARCHAR(300) NULL COMMENT 'Qué cambió en esta versión',
+  `creado`            DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo se guardó (UTC)',
+  CONSTRAINT `nexora_uq_tipo_siniestro_versiones` UNIQUE (`tipo_siniestro_id`, `numero`),
+  CONSTRAINT `nexora_fk_tipo_siniestro_versiones` FOREIGN KEY (`tipo_siniestro_id`) REFERENCES `nexora_tipos_siniestro`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versiones de la plantilla de cada tipo de siniestro (los campos que se llenan)';
+
+-- 11. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0009_cuerpos');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0010_tipos_siniestro');

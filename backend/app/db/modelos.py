@@ -1,4 +1,4 @@
-"""Modelos de las 7 tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
+"""Modelos de las tablas, idénticos a ``docs/db/instalacion_completa.sql`` (nombres, tipos, nulos, índices y llaves).
 
 Todas las tablas llevan el prefijo de ``NEXORA_PREFIJO_TABLAS`` (por defecto ``nexora_``: ``nexora_usuarios``...),
 que sale de ``prefijo.py``; aquí solo se usa ``tabla("usuarios")``. Índices, restricciones únicas y llaves
@@ -14,7 +14,8 @@ y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, `
 ``eventos.detalle``; la ``0003`` agrega el login (bloqueo y doble factor en ``usuarios`` y la tabla ``sesiones``);
 la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña); la ``0008``
 agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerpos`` y ``cuerpo_versiones`` (la estructura
-del cuerpo que se manda por cada tipo de documento, con sus versiones).
+del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
+``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -287,5 +288,47 @@ class CuerpoVersion(Base):
                                            comment="Estructura a la que pertenece (nexora_cuerpos.id)")
     numero: Mapped[int] = mapped_column(Integer, nullable=False, comment="Número de versión: 1, 2, 3…")
     estructura: Mapped[Any] = mapped_column(JSONNexora(), nullable=False, comment="JSON (texto): árbol de propiedades y el origen de cada valor (campo, fijo o dato del sistema)")
+    nota: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Qué cambió en esta versión")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se guardó (UTC)")
+
+
+class TipoSiniestro(Base):
+    """Alembic 0010: catálogo de tipos de siniestro (Colisión, Sin clasificar…) de una cuenta, con su plantilla activa."""
+
+    __tablename__ = tabla("tipos_siniestro")
+    __table_args__ = (
+        UniqueConstraint("cuenta", "clave", name=nombre("uq_tipos_siniestro_clave")),
+        UniqueConstraint("cuenta", "nombre", name=nombre("uq_tipos_siniestro_nombre")),
+        {"comment": "Nexora: catálogo de tipos de siniestro del Aviso de siniestro (palabras clave y plantilla vinculada)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    cuenta: Mapped[str] = mapped_column(String(191), nullable=False, comment="Correo de la cuenta dueña del catálogo")
+    clave: Mapped[str] = mapped_column(String(40), nullable=False, comment="Id público del tipo de siniestro (sin-colision, sin-…)")
+    nombre: Mapped[str] = mapped_column(String(80), nullable=False, comment="Nombre del tipo de siniestro (Colisión, Robo…)")
+    palabras_clave: Mapped[Any] = mapped_column(JSONNexora(), nullable=False, comment="JSON (texto): palabras que lo detectan en el asunto o el cuerpo del correo")
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true(), comment="Si se usa para detectar (1) o está desactivado (0)")
+    sistema: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="1 = «Sin clasificar»: el que recibe los avisos sin tipo; no se desactiva")
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"), comment="Orden en pantalla")
+    version_activa: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="Versión de la plantilla que se llena (v1, v2…); NULL = sin plantilla todavía")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Fecha de alta (UTC)")
+    actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now(), comment="Último cambio del renglón (UTC)")
+
+
+class TipoSiniestroVersion(Base):
+    """Alembic 0010: cada versión de la plantilla (campos) de un tipo de siniestro; una versión guardada no cambia."""
+
+    __tablename__ = tabla("tipo_siniestro_versiones")
+    __table_args__ = (
+        UniqueConstraint("tipo_siniestro_id", "numero", name=nombre("uq_tipo_siniestro_versiones")),
+        {"comment": "Nexora: versiones de la plantilla de cada tipo de siniestro (los campos que se llenan)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    tipo_siniestro_id: Mapped[int] = mapped_column(IdGrande, ForeignKey(f"{tabla('tipos_siniestro')}.id", name=nombre("fk_tipo_siniestro_versiones"), ondelete="CASCADE"),
+                                                   nullable=False, comment="Tipo de siniestro al que pertenece (nexora_tipos_siniestro.id)")
+    numero: Mapped[int] = mapped_column(Integer, nullable=False, comment="Número de versión: 1, 2, 3…")
+    campos: Mapped[Any] = mapped_column(JSONNexora(), nullable=False, comment="JSON (texto): campos de la plantilla [{id, nombre, alcance, origen}]")
+    origen: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'manual'"), comment="Quién la creó: ia (primer correo), manual o migrado")
     nota: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Qué cambió en esta versión")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se guardó (UTC)")

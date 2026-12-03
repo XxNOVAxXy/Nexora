@@ -70,6 +70,8 @@ from .plantilla_campos import AlmacenPlantillas, deducir_campos
 from .recepcion import ServicioRecepcion
 from .reglas_extraccion import extraer_por_reglas, leer_documento, ocr_disponible, texto_de
 from .tiempos import medir_extraccion
+from .repos.siniestros import SiniestrosJson
+from .siniestros import CatalogoSiniestros, extraer_aviso, usa_catalogo
 from .tipos_documento import (AlmacenTipos, aplicar_estructura_inicial, campos_version, detectar_por_palabras_cuerpo, detectar_por_reglas, detectar_por_texto,
                               deteccion_manual, direccion, finalizar_deteccion, huella_documento, modo_predeterminado, para_clasificar,
                               resolver_clasificacion, tipo_para_extraer)
@@ -436,6 +438,7 @@ class ExtractorAutomatico:
         recepcion: ServicioRecepcion | None = None,
         programacion: ProgramacionAutomatico | None = None,
         comparaciones: AlmacenComparaciones | None = None,
+        siniestros: CatalogoSiniestros | None = None,
     ) -> None:
         self.raiz = raiz
         # Comparación manual vs IA más reciente de cada documento (la automática y la de «Comparar con IA»).
@@ -453,6 +456,8 @@ class ExtractorAutomatico:
         self.plantillas = plantillas or AlmacenPlantillas(raiz / "_sin_configuracion", lambda email: deducir_campos(almacen, email))
         # Tipos de documento: detección del tipo de cada adjunto y campos que se piden según el tipo.
         self.tipos = tipos or AlmacenTipos(raiz / "_sin_tipos", self.plantillas)
+        # Catálogo de tipos de siniestro: la plantilla con que se llena cada aviso de siniestro.
+        self.siniestros = siniestros or CatalogoSiniestros(SiniestrosJson(raiz / "_siniestros.json"), self.tipos)
         self.gmail = gmail
         self.gemini = gemini
         self.almacen = almacen
@@ -1312,7 +1317,16 @@ class ExtractorAutomatico:
             # Los campos de la versión activa de la estructura (o la versión pedida al reprocesar).
             campos, numero_version = campos_version(tipo, deteccion.get("estructura_id"), version) if tipo is not None else ([], None)
         modo = modo_forzado or (tipo or {}).get("modo") or modo_predeterminado()
-        if modo == "ia":
+        if modo == "ia" and usa_catalogo(tipo):
+            # Aviso de siniestro: la plantilla es la del tipo de siniestro (catálogo), no la del tipo de documento.
+            if not self.gemini.status().get("enabled"):
+                raise GeminiUnavailableError("Gemini no esta configurado y el tipo esta en modo IA.")
+            assert tipo is not None
+            deteccion, campos, numero_version, resultado = extraer_aviso(
+                self.siniestros, email, tipo, deteccion, asunto=str(mensaje.get("subject") or ""), cuerpo=str(mensaje.get("body") or "") or texto_de(lectura),
+                extraer=lambda nombres, para: self.gemini.extract_document(data, media_type, filename, campos_solicitados=nombres, tipo=para), version=version)
+            resultado = {**resultado, "faltantes": []}
+        elif modo == "ia":
             extraer = tipo_para_extraer(tipo)
             if not self.gemini.status().get("enabled"):
                 raise GeminiUnavailableError("Gemini no esta configurado y el tipo esta en modo IA.")

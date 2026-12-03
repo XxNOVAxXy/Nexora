@@ -34,6 +34,8 @@ export type TipoDocumento = {
   adjuntos_ignorados?: string[]
   /** Sin campos, la IA arma la primera estructura (v1) con las etiquetas del primer documento. */
   estructura_automatica?: boolean
+  /** Aviso de siniestro: sus campos son la plantilla de cada tipo de siniestro del catálogo (no los del tipo). */
+  catalogo_siniestros?: boolean
   /** Solo Estado de cuenta: columnas fijas y validación contable. */
   contable: boolean
   configurado: boolean
@@ -113,6 +115,8 @@ export type TipoDocumentoDetectado = {
   requiere_revision: boolean
   motivo: string | null
   detectado_en?: string | null
+  /** Aviso de siniestro: el tipo de siniestro del catálogo y la versión de su plantilla con que se llenó. */
+  siniestro?: { id: string; nombre: string; metodo: 'palabras' | 'sin_coincidencia' | 'ia' | 'manual'; regla: string | null; version: number | null } | null
 }
 
 export type DocumentoRecibido = EntradaListado & {
@@ -242,4 +246,19 @@ export function deteccionManual(tipo: TipoDocumento, anterior?: TipoDocumentoDet
     motivo: sinCampos ? `El tipo «${tipo.nombre}» todavía no tiene campos configurados.` : null,
     detectado_en: new Date().toISOString(),
   }
+}
+
+/** Versión de la plantilla de un tipo de siniestro (v1, v2…): las guardadas no cambian. */
+export type VersionSiniestro = { numero: number; origen: string; nota: string | null; creado: string | null; campos: CampoPlantilla[] }
+/** Tipo de siniestro del catálogo del Aviso de siniestro (Colisión, Sin clasificar…). */
+export type TipoSiniestro = { id: string; nombre: string; palabras_clave: string[]; activo: boolean; sistema: boolean; orden: number; version_activa: number | null; campos: CampoPlantilla[]; versiones: VersionSiniestro[] }
+type ListaSiniestros = { tipos_siniestro: TipoSiniestro[]; tipo_siniestro?: TipoSiniestro }
+
+/** Catálogo de tipos de siniestro: solo administradores. */
+export const siniestrosApi = {
+  listar: () => request<ListaSiniestros>('/siniestros'),
+  crear: (datos: { nombre: string; palabras_clave: string[]; activo: boolean }) => request<ListaSiniestros>('/siniestros', { method: 'POST', body: json(datos) }),
+  editar: (id: string, datos: { nombre: string; palabras_clave: string[]; activo: boolean }) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}`, { method: 'PUT', body: json(datos) }),
+  nuevaVersion: (id: string, campos: string[], nota: string | null) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}/versiones`, { method: 'POST', body: json({ campos, nota }) }),
+  activarVersion: (id: string, version: number) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}/version-activa`, { method: 'PUT', body: json({ version }) }),
 }

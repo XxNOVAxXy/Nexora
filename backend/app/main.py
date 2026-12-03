@@ -36,6 +36,8 @@ from .preferencias import AlmacenClasificaciones, ClasificacionRequest, Configur
 from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
 from .conectores import CONECTOR_SAVEDATA_ID, AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
+from .repos.siniestros import FaltaMigracionSiniestros
+from .siniestros import CatalogoSiniestros, PlantillaSiniestroRequest, SiniestroInvalido, TipoSiniestroRequest, extraer_aviso, usa_catalogo
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
 from .savedata import Destino, EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
@@ -211,8 +213,10 @@ envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lamb
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
 # Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).
 comparaciones = AlmacenComparaciones(settings.comparaciones_path)
+# Catálogo de tipos de siniestro (Aviso de siniestro): la plantilla de cada tipo, en json o en las tablas de la 0010.
+siniestros = CatalogoSiniestros(repositorios.siniestros, tipos)
 automatico = ExtractorAutomatico(settings.automatico_path, correo, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
-                                 recepcion=recepcion, programacion=programacion, comparaciones=comparaciones)
+                                 recepcion=recepcion, programacion=programacion, comparaciones=comparaciones, siniestros=siniestros)
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
                                  registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs),
@@ -510,6 +514,15 @@ def _extraer_con_tipo(payload: GeminiExtractionRequest, data: bytes, media_type:
     contable = tipo is not None and tipo.get("contable")
     campos = list(payload.campos_solicitados) if contable else [campo["nombre"] for campo in (tipo or {}).get("campos") or []]
     extraer = tipo_para_extraer(tipo)
+    if usa_catalogo(tipo):
+        # Aviso de siniestro: tipo de siniestro del catálogo y su plantilla (llenada por significado o creada como v1).
+        assert tipo is not None
+        deteccion, campos_plantilla, numero, result = extraer_aviso(
+            siniestros, email, tipo, deteccion, asunto=str(mensaje.get("subject") or ""), cuerpo=str(mensaje.get("body") or ""),
+            extraer=lambda nombres, para: gemini.extract_document(data, media_type, filename, forzar=payload.forzar, campos_solicitados=nombres, tipo=para))
+        if not deteccion.get("aseguradora") and result.get("aseguradora"):
+            deteccion["aseguradora"] = result["aseguradora"]
+        return {**result, "tipo_documento": deteccion, "campos_tipo": campos_plantilla}
     result = gemini.extract_document(data, media_type, filename, forzar=payload.forzar, campos_solicitados=campos, **({} if extraer is None else {"tipo": extraer}))
     if tipo is not None and (extraer or {}).get("descubrir"):
         # Tipo sin campos (Aviso de siniestro): las etiquetas que leyó la IA se guardan como v1 del tipo.
@@ -1869,6 +1882,51 @@ def _documentos_del_tipo(email: str, tipo_id: str, limite: int = 30) -> list[dic
     lista.sort(key=lambda entrada: entrada.get("actualizado") or entrada.get("creado") or "", reverse=True)
     return [{"messageId": entrada["messageId"], "partId": entrada["partId"], "filename": entrada.get("filename", ""), "estado": entrada.get("estado"),
              "actualizado": entrada.get("actualizado")} for entrada in lista[:limite]]
+
+
+# --- Catálogo de tipos de siniestro (Aviso de siniestro). Solo administradores ---------------------------------------
+
+def _error_siniestros(error: Exception) -> HTTPException:
+    if isinstance(error, KeyError):
+        return HTTPException(status_code=404, detail="El tipo de siniestro o la versión no existe.")
+    if isinstance(error, FaltaMigracionSiniestros):
+        return HTTPException(status_code=503, detail={"code": "falta_migracion", "message": str(error)})
+    return HTTPException(status_code=409, detail={"code": "conflicto_siniestros", "message": str(error)})
+
+
+def _catalogo(trabajo: Any) -> dict[str, Any]:
+    email = _cuenta_actual()
+    try:
+        resultado = trabajo(email)
+        return {**({"tipo_siniestro": resultado} if resultado is not None else {}), "tipos_siniestro": siniestros.listar(email)}
+    except (KeyError, SiniestroInvalido, FaltaMigracionSiniestros) as error:
+        raise _error_siniestros(error) from error
+
+
+@app.get("/api/siniestros")
+def listar_siniestros() -> dict[str, Any]:
+    return _catalogo(lambda email: None)
+
+
+@app.post("/api/siniestros")
+def crear_siniestro(payload: TipoSiniestroRequest) -> dict[str, Any]:
+    return _catalogo(lambda email: siniestros.guardar(email, payload))
+
+
+@app.put("/api/siniestros/{clave}")
+def editar_siniestro(clave: str, payload: TipoSiniestroRequest) -> dict[str, Any]:
+    return _catalogo(lambda email: siniestros.guardar(email, payload, clave))
+
+
+@app.post("/api/siniestros/{clave}/versiones")
+def version_siniestro(clave: str, payload: PlantillaSiniestroRequest) -> dict[str, Any]:
+    """Guarda la plantilla del tipo de siniestro como la versión siguiente (v1 → v2) y la deja activa."""
+    return _catalogo(lambda email: siniestros.nueva_version(email, clave, payload.campos, nota=payload.nota))
+
+
+@app.put("/api/siniestros/{clave}/version-activa")
+def activar_version_siniestro(clave: str, payload: VersionActivaRequest) -> dict[str, Any]:
+    return _catalogo(lambda email: siniestros.activar_version(email, clave, payload.version))
 
 
 @app.get("/api/tipos/{tipo_id}/cuerpo")

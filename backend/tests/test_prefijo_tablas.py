@@ -42,7 +42,7 @@ def tablas(conexion: sa.Connection) -> set[str]:
 class Prefijo(unittest.TestCase):
     def test_por_defecto_nexora(self) -> None:
         self.assertEqual(PREFIJO_TABLAS, "nexora_")
-        self.assertEqual(NOMBRES_TABLAS, ("nexora_usuarios", "nexora_cuentas_correo", "nexora_documentos", "nexora_envios", "nexora_eventos", "nexora_sesiones", "nexora_usuario_pestanas", "nexora_conectores", "nexora_cuerpos", "nexora_cuerpo_versiones"))
+        self.assertEqual(NOMBRES_TABLAS, ("nexora_usuarios", "nexora_cuentas_correo", "nexora_documentos", "nexora_envios", "nexora_eventos", "nexora_sesiones", "nexora_usuario_pestanas", "nexora_conectores", "nexora_cuerpos", "nexora_cuerpo_versiones", "nexora_tipos_siniestro", "nexora_tipo_siniestro_versiones"))
         self.assertEqual(TABLA_VERSIONES, "nexora_alembic_version")
 
     def test_todos_los_modelos_llaves_indices_y_unicas_usan_el_prefijo(self) -> None:

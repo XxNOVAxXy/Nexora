@@ -56,7 +56,8 @@ def test_cada_endpoint_declara_pestanas_del_catalogo_y_cada_pestana_se_usa() -> 
             assert set(permiso) <= set(catalogo.IDS), (metodo, ruta, permiso)
             usadas |= set(permiso)
         else:
-            assert permiso in {"publico", "parcial", "sesion"}, (metodo, ruta, permiso)
+            # "admin": solo administradores sin pestaña propia (catálogo de tipos de siniestro).
+            assert permiso in {"publico", "parcial", "sesion", "admin"}, (metodo, ruta, permiso)
     assert usadas == set(catalogo.IDS)
 
 

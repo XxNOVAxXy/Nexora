@@ -1,8 +1,9 @@
 """Aviso de siniestro: correos con los datos en el cuerpo HTML (sin PDF), con correos sintéticos.
 
 Cubre: el tipo precargado (modo IA, sin campos), la detección por palabras clave configurables (asunto y cuerpo), los
-PDF informativos que se ignoran por nombre, el PDF de aviso que gana al cuerpo, la estructura v1 que arma la IA con las
-etiquetas del correo, que a Gemini solo le llega el texto del cuerpo, el cuerpo cifrado en disco y el único conector.
+PDF informativos que se ignoran por nombre, el PDF de aviso que gana al cuerpo, que a Gemini solo le llega el texto del
+cuerpo, el cuerpo cifrado en disco y el único conector. El catálogo de tipos de siniestro (plantilla por TIPO DE
+SINIESTRO, llenado por significado y v1 por tipo) está en ``test_catalogo_siniestros.py``.
 Todos los datos son ficticios.
 """
 
@@ -159,7 +160,8 @@ class Base(unittest.TestCase):
 class TipoPrecargado(Base):
     def test_aviso_de_siniestro_nace_en_modo_ia_sin_campos_y_con_palabras_clave(self) -> None:
         tipo = self.aviso()
-        self.assertEqual((tipo["nombre"], tipo["modo"], tipo["campos"], tipo["configurado"]), ("Aviso de siniestro", "ia", [], False))
+        # Sus campos están en la plantilla de cada tipo de siniestro (catálogo): el tipo de documento ya está listo.
+        self.assertEqual((tipo["nombre"], tipo["modo"], tipo["campos"], tipo["configurado"], tipo["catalogo_siniestros"]), ("Aviso de siniestro", "ia", [], True, True))
         self.assertEqual(tipo["palabras_clave"], ["siniestro", "aviso de reporte", "alerta siniestro"])
         self.assertIn("Que sigue despues de tu siniestro", tipo["adjuntos_ignorados"])
         self.assertTrue(tipo["estructura_automatica"])
@@ -206,7 +208,10 @@ class Deteccion(Base):
 
 
 class CicloConCuerpo(Base):
-    def test_cuerpo_sin_pdf_crea_la_v1_con_las_etiquetas_y_el_borrador(self) -> None:
+    def colision(self) -> dict[str, Any]:
+        return next(item for item in self.extractor.siniestros.listar(EMAIL) if item["id"] == "sin-colision")
+
+    def test_cuerpo_sin_pdf_crea_la_v1_del_tipo_de_siniestro_y_el_borrador(self) -> None:
         self.correo.agregar("m1", "Aviso de Reporte de Siniestro 0000000001", AVISO_HTML)
         resumen = self.extractor.ejecutar_ciclo()
         self.assertEqual(resumen["extraidos"], 1)
@@ -214,18 +219,19 @@ class CicloConCuerpo(Base):
         self.assertEqual(len(self.gemini.llamadas), 1)
         llamada = self.gemini.llamadas[0]
         self.assertEqual((llamada["campos"], llamada["tipo"].get("descubrir"), llamada["tipo"].get("solo_texto")), ([], True, True))
-        # La estructura usa la etiqueta del correo como nombre de cada campo y queda como v1 editable.
-        tipo = self.aviso()
-        self.assertEqual([campo["nombre"] for campo in tipo["campos"]], list(ETIQUETAS))
-        self.assertTrue(tipo["configurado"])
-        estructura = next(item for item in tipo["estructuras"] if item["nombre"] == "Predeterminada")
-        self.assertEqual((estructura["version_activa"], [v["numero"] for v in estructura["versiones"]], estructura["versiones"][0]["origen"]), (1, [1], "ia"))
+        # «COLISION» en el cuerpo: tipo de siniestro Colisión; su plantilla v1 usa las etiquetas del correo, editable.
+        colision = self.colision()
+        self.assertEqual([campo["nombre"] for campo in colision["campos"]], list(ETIQUETAS))
+        self.assertEqual((colision["version_activa"], [v["numero"] for v in colision["versiones"]], colision["versiones"][0]["origen"]), (1, [1], "ia"))
+        # El tipo de documento no cambia: la estructura es por tipo de siniestro, no del Aviso de siniestro.
+        self.assertEqual(self.aviso()["campos"], [])
         # Borrador: los campos con sus valores, tipo detectado por palabra clave y sin «requiere revisión».
         documento = self.guardado("m1")
         valores = {campo["nombre"]: campo.get("valor") for campo in documento["campos_extra"]}
         self.assertEqual(valores, ETIQUETAS)
         detectado = documento["tipo_documento"]
         self.assertEqual((detectado["codigo"], detectado["metodo"], detectado["requiere_revision"], detectado["version_campos"]), ("AS", "palabras", False, 1))
+        self.assertEqual(detectado["siniestro"], {"id": "sin-colision", "nombre": "Colisión", "metodo": "palabras", "regla": "colisión (cuerpo)", "version": 1})
         # El original (el cuerpo) está cifrado en disco.
         registro = self.recepcion.documentos.obtener(EMAIL, "m1", ID_CUERPO)
         self.assertTrue(registro["ruta"].endswith(".enc"))
@@ -243,27 +249,39 @@ class CicloConCuerpo(Base):
                 self.assertNotIn(valor, salida)
         self.assertNotIn("Estimado Agente", salida)
 
-    def test_el_segundo_correo_usa_la_estructura_que_ya_existe(self) -> None:
+    def test_el_segundo_aviso_del_mismo_tipo_llena_la_plantilla_por_significado(self) -> None:
+        self.correo.agregar("m1", "Aviso de Reporte de Siniestro 1", AVISO_HTML)
+        self.extractor.ejecutar_ciclo()
+        self.correo.agregar("m2", "Aviso de Reporte de Siniestro 2", AVISO_HTML)
+        self.extractor.ejecutar_ciclo()
+        segunda = self.gemini.llamadas[-1]
+        self.assertEqual(segunda["campos"], list(ETIQUETAS))
+        self.assertEqual((segunda["tipo"].get("descubrir"), segunda["tipo"].get("por_significado"), segunda["tipo"].get("solo_texto")), (None, True, True))
+        self.assertEqual([v["numero"] for v in self.colision()["versiones"]], [1])
+        self.assertEqual(self.guardado("m2")["tipo_documento"]["requiere_revision"], False)
+
+    def test_sin_tipo_de_siniestro_va_a_sin_clasificar_con_su_propia_v1(self) -> None:
         self.correo.agregar("m1", "Aviso de Reporte de Siniestro 1", AVISO_HTML)
         self.extractor.ejecutar_ciclo()
         self.correo.agregar("m2", "Aviso de Reporte de Siniestro 2", AVISO_HTML.replace("COLISION", "ROBO"))
         self.extractor.ejecutar_ciclo()
-        segunda = self.gemini.llamadas[-1]
-        self.assertEqual(segunda["campos"], list(ETIQUETAS))
-        self.assertFalse(segunda["tipo"].get("descubrir"))
-        estructura = next(item for item in self.aviso()["estructuras"] if item["nombre"] == "Predeterminada")
-        self.assertEqual([v["numero"] for v in estructura["versiones"]], [1])
-        self.assertEqual(self.guardado("m2")["tipo_documento"]["requiere_revision"], False)
+        self.assertTrue(self.gemini.llamadas[-1]["tipo"].get("descubrir"))
+        detectado = self.guardado("m2")["tipo_documento"]["siniestro"]
+        self.assertEqual((detectado["id"], detectado["metodo"], detectado["version"]), ("sin-sin-clasificar", "sin_coincidencia", 1))
+        catalogo = {item["id"]: item for item in self.extractor.siniestros.listar(EMAIL)}
+        self.assertEqual(len(catalogo["sin-sin-clasificar"]["versiones"]), 1)
+        self.assertEqual(len(catalogo["sin-colision"]["versiones"]), 1)
 
-    def test_estructura_configurada_se_respeta(self) -> None:
-        tipo = self.aviso()
-        campos = [{"id": "pl-reporte", "nombre": "Número de Reporte asignado", "origen": "manual", "alcance": "documento"}]
-        self.tipos.guardar_tipo(EMAIL, TipoRequest.model_validate({**tipo, "campos": campos}), tipo["id"])
+    def test_plantilla_configurada_se_respeta_y_no_entran_campos_de_fuera(self) -> None:
+        self.extractor.siniestros.nueva_version(EMAIL, "sin-colision", ["Número de Reporte asignado", "Dato que el correo no trae"])
         self.correo.agregar("m1", "Aviso de Reporte de Siniestro 1", AVISO_HTML)
         self.extractor.ejecutar_ciclo()
-        self.assertEqual(self.gemini.llamadas[0]["campos"], ["Número de Reporte asignado"])
-        self.assertFalse(self.gemini.llamadas[0]["tipo"].get("descubrir"))
-        self.assertEqual([campo["nombre"] for campo in self.aviso()["campos"]], ["Número de Reporte asignado"])
+        self.assertEqual(self.gemini.llamadas[0]["campos"], ["Número de Reporte asignado", "Dato que el correo no trae"])
+        documento = self.guardado("m1")
+        self.assertEqual({campo["nombre"]: campo.get("valor") or "" for campo in documento["campos_extra"]},
+                         {"Número de Reporte asignado": "0000000001", "Dato que el correo no trae": ""})
+        self.assertEqual((documento["tipo_documento"]["encontrados"], documento["tipo_documento"]["total_campos"]), (1, 2))
+        self.assertEqual(self.aviso()["campos"], [])
 
     def test_palabra_solo_en_el_cuerpo(self) -> None:
         self.correo.agregar("m1", "Nuestro ajustador está en camino para asistirle", ALERTA_HTML)
@@ -320,6 +338,12 @@ class SoloTexto(unittest.TestCase):
         self.assertEqual(len(solo_texto), 2)  # texto + prompt
         self.assertIn("Alerta siniestro", solo_texto[0].text)
         self.assertEqual(len(con_imagenes), 3)  # los demás tipos siguen mandando las imágenes
+
+    def test_el_prompt_por_significado_solo_con_plantilla(self) -> None:
+        con = modulo_gemini._prompt_generico("Cuerpo del correo.html", "Aviso", "", ["Número de siniestro"], por_significado=True)
+        self.assertIn("por su SIGNIFICADO", con)
+        self.assertIn("nunca lo adivines", con)
+        self.assertNotIn("SIGNIFICADO", modulo_gemini._prompt_generico("x.pdf", "Aviso", "", ["Número de siniestro"]))
 
     def test_el_prompt_pide_las_etiquetas_tal_cual(self) -> None:
         prompt = modulo_gemini._prompt_generico("Cuerpo del correo.html", "Aviso de siniestro", "", [], descubrir=True)

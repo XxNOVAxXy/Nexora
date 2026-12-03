@@ -325,11 +325,12 @@ class GeminiSettings:
             nombre_tipo = _limpiar_texto(str(tipo.get("nombre") or "Documento"), 80)
             solo_texto = bool(tipo.get("solo_texto")) and es_cuerpo(data)
             descubrir = bool(tipo.get("descubrir")) and not campos
+            significado = bool(tipo.get("por_significado")) and bool(campos)
             clave = (f"gen:{_cache_key(data, model, campos)}:{clave_campo(nombre_tipo)}:{clave_campo(seccion)}"
-                     f"{':txt' if solo_texto else ''}{':descubrir' if descubrir else ''}")
+                     f"{':txt' if solo_texto else ''}{':descubrir' if descubrir else ''}{':significado' if significado else ''}")
 
             def producir() -> dict[str, Any]:
-                prompt = _prompt_generico(filename, nombre_tipo, seccion, campos, descubrir=descubrir)
+                prompt = _prompt_generico(filename, nombre_tipo, seccion, campos, descubrir=descubrir, por_significado=significado)
                 extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico,
                                                                                                              **({"solo_texto": True} if solo_texto else {}))))
                 return _build_result_generico(filename, extraido, usado, campos, seccion, descubrir=descubrir)
@@ -859,7 +860,18 @@ INSTRUCCION_DESCUBRIR = (
 )
 
 
-def _prompt_generico(filename: str, nombre_tipo: str, seccion: str, campos: list[str], *, descubrir: bool = False) -> str:
+INSTRUCCION_SIGNIFICADO = (
+    "Los campos pedidos son la PLANTILLA de este tipo de siniestro. Cada aseguradora (GNP, Qualitas, Capital, El Potosi y otras) "
+    "usa etiquetas distintas para el mismo dato: busca cada campo por su SIGNIFICADO, no por la etiqueta exacta. Por ejemplo "
+    "`Numero de reporte`, `No. Siniestro`, `Folio` o `Reporte` pueden ser el mismo dato; `Conductor` y `Nombre del conductor` "
+    "tambien; `Ubicacion`, `Lugar del siniestro` o `Direccion del accidente` tambien. Usa cada dato del documento para UN solo "
+    "campo, el que mejor le corresponda. Si ningun dato del documento corresponde a un campo, pon `encontrado` = false y deja el "
+    "valor vacio: nunca lo adivines ni lo completes con otro dato parecido. No agregues a `campos_solicitados` nombres que no "
+    "esten en la lista y no los renombres."
+)
+
+
+def _prompt_generico(filename: str, nombre_tipo: str, seccion: str, campos: list[str], *, descubrir: bool = False, por_significado: bool = False) -> str:
     pedidos = "\n".join(f"- {json.dumps(nombre, ensure_ascii=False)}" for nombre in campos) or "- (ninguno: el tipo aun no tiene campos configurados)"
     if seccion:
         filas = (f"Seccion repetible `{seccion}`: el documento puede listar varias filas de {seccion!r} (por ejemplo cada vehiculo, persona o "
@@ -883,7 +895,7 @@ Para cada uno agrega un elemento en `campos_solicitados` con `nombre` (exactamen
 
 `datos`: ademas, agrega cada dato que el documento muestra una sola vez y que no este en la lista (por ejemplo numero de poliza, vigencia, contratante, prima total), con `nombre` y `valor` tal como estan impresos. En las filas incluye tambien las columnas visibles que no esten en la lista. Nunca inventes nombres ni valores.
 
-{INSTRUCCION_DESCUBRIR + chr(10) + chr(10) if descubrir else ""}Lee todas las paginas necesarias: algunos PDF empiezan con un aviso de cobro, una carta o una hoja de asistencia, y la caratula o la tabla vienen en paginas posteriores. No te detengas en la primera pagina si los datos pedidos no estan ahi. Cuenta cada fila una sola vez aunque la tabla continue en otra pagina. Incluye en `notas` cualquier advertencia de lectura."""
+{INSTRUCCION_SIGNIFICADO + chr(10) + chr(10) if por_significado else ""}{INSTRUCCION_DESCUBRIR + chr(10) + chr(10) if descubrir else ""}Lee todas las paginas necesarias: algunos PDF empiezan con un aviso de cobro, una carta o una hoja de asistencia, y la caratula o la tabla vienen en paginas posteriores. No te detengas en la primera pagina si los datos pedidos no estan ahi. Cuenta cada fila una sola vez aunque la tabla continue en otra pagina. Incluye en `notas` cualquier advertencia de lectura."""
 
 
 def _parse_generico(value: str) -> DocumentoGenerico:
