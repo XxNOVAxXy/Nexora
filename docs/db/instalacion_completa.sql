@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0012_ia_llamadas
+-- Versión de la estructura: 0013_ia_modelos_descartados
 --
--- Crea las 13 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 14 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -257,9 +257,21 @@ CREATE TABLE `nexora_ia_llamadas` (
 CREATE INDEX `nexora_ix_ia_llamadas_fecha` ON `nexora_ia_llamadas` (`fecha`);
 CREATE INDEX `nexora_ix_ia_llamadas_modelo` ON `nexora_ia_llamadas` (`proveedor`, `modelo`, `fecha`);
 
--- 12. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
+-- 12. MODELOS DE IA DESCARTADOS (Alembic 0013) -----------------------------------------------------------------------
+-- Modelos que respondieron 404 o ya no están en la lista del proveedor: no se intentan en cada documento.
+CREATE TABLE `nexora_ia_modelos_descartados` (
+  `id`        BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `proveedor` VARCHAR(20)  NOT NULL COMMENT 'Proveedor de IA: gemini',
+  `modelo`    VARCHAR(100) NOT NULL COMMENT 'Modelo que ya no se intenta (gemini-2.5-flash-lite…)',
+  `codigo`    VARCHAR(40)  NOT NULL DEFAULT 'model_unavailable' COMMENT 'Por qué: model_unavailable (respondió 404) o retirado (ya no está en la lista del proveedor)',
+  `motivo`    VARCHAR(300) NULL COMMENT 'Mensaje del error, sin la API key',
+  `creado`    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo se descartó (UTC)',
+  CONSTRAINT `nexora_uq_ia_modelos_descartados` UNIQUE (`proveedor`, `modelo`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: modelos de IA no disponibles (404 o retirados), se limpia al cambiar de llave o de proveedor';
+
+-- 13. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0012_ia_llamadas');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0013_ia_modelos_descartados');

@@ -12,7 +12,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from backend.app import main
-from backend.app.gemini import GeminiSettings
+from backend.app.gemini import GeminiSettings, rehabilitar_modelo
 from backend.app.seguridad import Cifrador
 
 
@@ -29,9 +29,12 @@ class _Base(unittest.TestCase):
         # Sin archivo, GeminiSettings lee la key del entorno: se aísla para que la prueba no dependa del .env.
         self.entorno = patch.dict(os.environ, {"GOOGLE_GEMINI_API_KEY": "", "GEMINI_API_KEY": ""})
         self.entorno.start()
+        # Los modelos descartados ahora persisten: cada prueba empieza y termina sin ninguno.
+        rehabilitar_modelo()
         self.cliente = TestClient(main.app)
 
     def tearDown(self) -> None:
+        rehabilitar_modelo()
         self.entorno.stop()
         self.parche.stop()
         self.directorio.cleanup()

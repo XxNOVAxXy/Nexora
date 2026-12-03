@@ -46,11 +46,12 @@ def upgrade() -> None:
         sa.Column("codigo", sa.String(40), nullable=True, comment="Código del error: authentication, model_unavailable, unavailable, quota, timeout…"),
         sa.Column("estado_http", sa.Integer(), nullable=True, comment="Estado HTTP que respondió el proveedor (401, 404, 429, 503…), si lo hubo"),
         sa.Column("detalle", JSONNexora(), nullable=True, comment="JSON (texto): tokens de entrada, salida y razonamiento. Nunca contenido ni la API key"),
-        sa.Index(con_prefijo("ix_ia_llamadas_fecha"), "fecha"),
-        sa.Index(con_prefijo("ix_ia_llamadas_modelo"), "proveedor", "modelo", "fecha"),
         comment="Nexora: registro de llamadas a la IA (un renglón por intento, sin contenido de documentos ni llaves)",
         **OPCIONES,
     )
+    # Fuera de create_table: así el orden del script SQL generado es siempre el mismo.
+    op.create_index(con_prefijo("ix_ia_llamadas_fecha"), LLAMADAS, ["fecha"])
+    op.create_index(con_prefijo("ix_ia_llamadas_modelo"), LLAMADAS, ["proveedor", "modelo", "fecha"])
 
 
 def downgrade() -> None:

@@ -64,7 +64,7 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
-from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_registro
+from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_descartados, configurar_registro
 from .multipart import archivo_multipart
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
@@ -142,6 +142,8 @@ repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_
                                   imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
 # Registro de cada llamada a la IA (tabla ia_llamadas; en modo json, ia_llamadas.json): sin contenido ni llaves.
 configurar_registro(repositorios.ia_llamadas)
+# Modelos que respondieron 404 o están retirados: no se intentan en cada documento, tampoco tras reiniciar.
+configurar_descartados(repositorios.ia_descartados)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.

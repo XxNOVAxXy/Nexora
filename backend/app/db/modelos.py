@@ -16,7 +16,8 @@ la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`
 agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerpos`` y ``cuerpo_versiones`` (la estructura
 del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
 ``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno); la
-``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA).
+``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA); la ``0013``, ``ia_modelos_descartados`` (modelos que
+respondieron 404 o están retirados).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -52,7 +53,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -359,3 +360,22 @@ class IaLlamada(Base):
     codigo: Mapped[str | None] = mapped_column(String(40), nullable=True, comment="Código del error: authentication, model_unavailable, unavailable, quota, timeout…")
     estado_http: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="Estado HTTP que respondió el proveedor (401, 404, 429, 503…), si lo hubo")
     detalle: Mapped[Any] = mapped_column(JSONNexora(), nullable=True, comment="JSON (texto): tokens de entrada, salida y razonamiento. Nunca contenido ni la API key")
+
+
+class IaModeloDescartado(Base):
+    """Alembic 0013: modelos de IA que respondieron 404 o ya no están en la lista del proveedor: no se intentan en cada
+    documento. Se borran al cambiar de API key o de proveedor; una prueba de conexión correcta quita el modelo."""
+
+    __tablename__ = tabla("ia_modelos_descartados")
+    __table_args__ = (
+        UniqueConstraint("proveedor", "modelo", name=nombre("uq_ia_modelos_descartados")),
+        {"comment": "Nexora: modelos de IA no disponibles (404 o retirados), se limpia al cambiar de llave o de proveedor"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    modelo: Mapped[str] = mapped_column(String(100), nullable=False, comment="Modelo que ya no se intenta (gemini-2.5-flash-lite…)")
+    codigo: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("'model_unavailable'"),
+                                        comment="Por qué: model_unavailable (respondió 404) o retirado (ya no está en la lista del proveedor)")
+    motivo: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Mensaje del error, sin la API key")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se descartó (UTC)")

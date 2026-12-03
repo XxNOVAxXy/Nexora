@@ -220,7 +220,7 @@ class SaludDb(unittest.TestCase):
         finally:
             motor.dispose()
         self.assertTrue(salud["conectado"])
-        self.assertEqual(salud["tablas"], {"nexora_usuarios": 1, "nexora_cuentas_correo": 0, "nexora_documentos": 0, "nexora_envios": 0, "nexora_eventos": 0, "nexora_sesiones": 0, "nexora_usuario_pestanas": 0, "nexora_conectores": 0, "nexora_cuerpos": 0, "nexora_cuerpo_versiones": 0, "nexora_tipos_siniestro": 0, "nexora_tipo_siniestro_versiones": 0, "nexora_ia_llamadas": 0})
+        self.assertEqual(salud["tablas"], {"nexora_usuarios": 1, "nexora_cuentas_correo": 0, "nexora_documentos": 0, "nexora_envios": 0, "nexora_eventos": 0, "nexora_sesiones": 0, "nexora_usuario_pestanas": 0, "nexora_conectores": 0, "nexora_cuerpos": 0, "nexora_cuerpo_versiones": 0, "nexora_tipos_siniestro": 0, "nexora_tipo_siniestro_versiones": 0, "nexora_ia_llamadas": 0, "nexora_ia_modelos_descartados": 0})
         self.assertEqual(salud["faltan_tablas"], [])
         self.assertTrue(salud["hora_base_utc"].endswith("+00:00"))
 

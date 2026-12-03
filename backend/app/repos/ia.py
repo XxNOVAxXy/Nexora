@@ -7,6 +7,11 @@
 
 ``LlamadasIaDb``: tabla ``<prefijo>ia_llamadas`` (Alembic 0012). ``LlamadasIaJson``: ``<datos>/ia_llamadas.json`` (modo
 json, pruebas), con las últimas ``MAX_JSON`` llamadas.
+
+Modelos descartados (404 o retirados), persistentes: ``todos(proveedor)`` → ``{modelo: motivo}``, ``descartar(proveedor,
+modelo, motivo, codigo)`` y ``rehabilitar(proveedor, modelo | None)`` (sin modelo, todos los del proveedor).
+``DescartadosIaDb``: tabla ``<prefijo>ia_modelos_descartados`` (Alembic 0013). ``DescartadosIaJson``:
+``<datos>/ia_descartados.json``.
 """
 
 from __future__ import annotations
@@ -18,10 +23,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..db import IaLlamada, a_iso, a_utc, ahora_utc
+from ..db import IaLlamada, IaModeloDescartado, a_iso, a_utc, ahora_utc
 
 logger = logging.getLogger("nexora.repos.ia")
 
@@ -129,3 +134,67 @@ class LlamadasIaDb:
             consulta = consulta.where(IaLlamada.fecha >= a_utc(desde))
         with self.sesiones.begin() as sesion:
             return resumir([self._dict(fila) for fila in sesion.scalars(consulta)])
+
+
+class DescartadosIaJson:
+    def __init__(self, ruta: Path) -> None:
+        self.ruta = ruta
+        self._lock = threading.Lock()
+
+    def _leer(self) -> dict[str, dict[str, Any]]:
+        try:
+            datos = json.loads(self.ruta.read_text(encoding="utf-8")) if self.ruta.exists() else {}
+        except (OSError, ValueError) as error:
+            logger.warning("ia_descartados.json dañado (%s): se ignora", error)
+            datos = {}
+        valor = datos.get("descartados") if isinstance(datos, dict) else None
+        return valor if isinstance(valor, dict) else {}
+
+    def _escribir(self, descartados: dict[str, dict[str, Any]]) -> None:
+        from ..extracciones import escribir_atomico
+
+        escribir_atomico(self.ruta, {"schema": 1, "descartados": descartados})
+
+    def todos(self, proveedor: str) -> dict[str, str]:
+        with self._lock:
+            return {valor["modelo"]: valor.get("motivo") or "" for valor in self._leer().values() if valor.get("proveedor") == proveedor}
+
+    def descartar(self, proveedor: str, modelo: str, motivo: str, codigo: str = "model_unavailable") -> None:
+        with self._lock:
+            datos = self._leer()
+            datos[f"{proveedor}|{modelo}"] = {"proveedor": proveedor, "modelo": modelo[:100], "codigo": codigo[:40], "motivo": motivo[:300],
+                                             "creado": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            self._escribir(datos)
+
+    def rehabilitar(self, proveedor: str, modelo: str | None = None) -> None:
+        with self._lock:
+            datos = self._leer()
+            quedan = {clave: valor for clave, valor in datos.items()
+                      if not (valor.get("proveedor") == proveedor and (modelo is None or valor.get("modelo") == modelo))}
+            if quedan != datos:
+                self._escribir(quedan)
+
+
+class DescartadosIaDb:
+    def __init__(self, sesiones: sessionmaker[Session]) -> None:
+        self.sesiones = sesiones
+
+    def todos(self, proveedor: str) -> dict[str, str]:
+        with self.sesiones.begin() as sesion:
+            return {fila.modelo: fila.motivo or "" for fila in sesion.scalars(select(IaModeloDescartado).where(IaModeloDescartado.proveedor == proveedor))}
+
+    def descartar(self, proveedor: str, modelo: str, motivo: str, codigo: str = "model_unavailable") -> None:
+        with self.sesiones.begin() as sesion:
+            fila = sesion.scalars(select(IaModeloDescartado).where(IaModeloDescartado.proveedor == proveedor, IaModeloDescartado.modelo == modelo[:100])).first()
+            if fila is None:
+                fila = IaModeloDescartado(proveedor=proveedor, modelo=modelo[:100], creado=ahora_utc())
+                sesion.add(fila)
+            fila.codigo = codigo[:40]
+            fila.motivo = motivo[:300]
+
+    def rehabilitar(self, proveedor: str, modelo: str | None = None) -> None:
+        consulta = delete(IaModeloDescartado).where(IaModeloDescartado.proveedor == proveedor)
+        if modelo is not None:
+            consulta = consulta.where(IaModeloDescartado.modelo == modelo)
+        with self.sesiones.begin() as sesion:
+            sesion.execute(consulta)

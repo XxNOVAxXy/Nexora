@@ -252,16 +252,19 @@ class GeminiSettings:
 
     def save(self, api_key: str | None, model: str) -> dict[str, Any]:
         values = self._read()
-        key = api_key.strip() if api_key and api_key.strip() else values.get("apiKey", "")
+        anterior = values.get("apiKey", "")
+        key = api_key.strip() if api_key and api_key.strip() else anterior
         # Se conservan las demás opciones guardadas (p. ej. la comparación automática).
         self._write({**values, "apiKey": key, "model": model.strip(), "enabled": True})
-        # Configuración nueva (otra key u otro modelo): se vuelve a intentar con todos los modelos.
-        rehabilitar_modelo()
+        if key != anterior:
+            # Otra API key: lo que no existía para la anterior se vuelve a intentar.
+            rehabilitar_modelo()
         return self.status()
 
     def modelos(self) -> dict[str, Any]:
         """Modelos que la API key guardada puede usar (lista de la API) y, para el configurado y sus alternativas,
-        si existen. Los que no existen quedan descartados por la sesión; los que sí, se rehabilitan."""
+        si existen. Los que no están en la lista quedan descartados (retirados). Los que sí están NO se rehabilitan:
+        Gemini lista modelos que ya responden 404 a las keys nuevas; eso solo lo dice una prueba de conexión."""
         values = self._read()
         key = values.get("apiKey", "")
         if not key:
@@ -278,12 +281,13 @@ class GeminiSettings:
         revisados = []
         for indice, modelo in enumerate(_model_candidates(configurado)):
             existe = modelo in ids
-            if existe:
-                rehabilitar_modelo(modelo)
-            else:
-                descartar_modelo(modelo, f"El modelo de Gemini no existe para esta API key: {modelo}.")
+            if not existe:
+                descartar_modelo(modelo, f"El modelo de Gemini ya no esta en la lista de la API para esta key: {modelo}.", codigo="retirado")
             revisados.append({"id": modelo, "rol": "configurado" if indice == 0 else "alternativa", "existe": existe})
-        return {"disponibles": sorted(disponibles, key=lambda item: item["id"]), "modelos": revisados, "descartados": modelos_descartados(),
+        descartados = modelos_descartados()
+        for revisado in revisados:
+            revisado["descartado"] = revisado["id"] in descartados
+        return {"disponibles": sorted(disponibles, key=lambda item: item["id"]), "modelos": revisados, "descartados": descartados,
                 "timeout_segundos": timeout_ms() // 1000}
 
     def probar(self, api_key: str | None, model: str) -> dict[str, Any]:
@@ -577,12 +581,51 @@ class GeminiSettings:
             escribir_atomico(self.path, datos)
 
 
-# --- Modelos descartados por la sesión del backend ----------------------------------------------------
-# Un modelo que respondió "no disponible / no encontrado" (404) no se vuelve a intentar en cada documento: queda aquí
-# hasta que se reinicie el backend, se guarde la configuración de IA, una prueba de conexión con él salga bien o la
-# lista de modelos de la API diga que sí existe.
-_descartados: dict[str, str] = {}
-_descartados_lock = threading.Lock()
+# --- Modelos descartados (tabla ia_modelos_descartados, Alembic 0013) ---------------------------------------------
+# Un modelo que respondió 404 («no longer available to new users») o que ya no está en la lista del proveedor (retirado)
+# no se vuelve a intentar en cada documento, tampoco después de reiniciar: queda guardado hasta que se guarde otra API
+# key o se cambie de proveedor, o hasta que una prueba de conexión con él salga bien. La lista de modelos NO lo
+# rehabilita: Gemini lista modelos que ya responden 404 a las keys nuevas.
+class _DescartadosMemoria:
+    """Mismo trato que los repositorios, en memoria: sin repositorio configurado (pruebas) o si la tabla falta."""
+
+    def __init__(self) -> None:
+        self._datos: dict[tuple[str, str], str] = {}
+        self._lock = threading.Lock()
+
+    def todos(self, proveedor: str) -> dict[str, str]:
+        with self._lock:
+            return {modelo: motivo for (dueno, modelo), motivo in self._datos.items() if dueno == proveedor}
+
+    def descartar(self, proveedor: str, modelo: str, motivo: str, codigo: str = "model_unavailable") -> None:
+        with self._lock:
+            self._datos[(proveedor, modelo)] = motivo
+
+    def rehabilitar(self, proveedor: str, modelo: str | None = None) -> None:
+        with self._lock:
+            for clave in [clave for clave in self._datos if clave[0] == proveedor and (modelo is None or clave[1] == modelo)]:
+                del self._datos[clave]
+
+
+_memoria_descartados = _DescartadosMemoria()
+_descartados: Any = _memoria_descartados
+
+
+def configurar_descartados(repositorio: Any) -> None:
+    """``main`` le da el repositorio (``DescartadosIaJson`` o ``DescartadosIaDb``); ``None`` vuelve a la memoria."""
+    global _descartados
+    _descartados = repositorio or _memoria_descartados
+
+
+def _en_descartados(trabajo: Any) -> Any:
+    """Usa el repositorio; si falla (p. ej. falta la migración 0013), la memoria, para no detener la extracción."""
+    try:
+        return trabajo(_descartados)
+    except Exception as error:
+        if _descartados is _memoria_descartados:
+            raise
+        logger.warning("Modelos descartados: no se pudo usar el repositorio (%s); se usa la memoria", type(error).__name__)
+        return trabajo(_memoria_descartados)
 TIMEOUT_SEGUNDOS_PREDETERMINADO = 30
 
 
@@ -624,25 +667,19 @@ def _registrar_llamada(modelo: str, operacion: str, intento: int, inicio: float,
         logger.warning("No se pudo registrar la llamada a la IA: %s", type(falla).__name__)
 
 
-def descartar_modelo(modelo: str, motivo: str) -> None:
-    with _descartados_lock:
-        if modelo not in _descartados:
-            logger.warning("Gemini: el modelo %s no esta disponible; se descarta por esta sesion", modelo)
-        _descartados[modelo] = motivo[:200]
+def descartar_modelo(modelo: str, motivo: str, codigo: str = "model_unavailable", proveedor: str = PROVEEDOR) -> None:
+    if modelo not in modelos_descartados(proveedor):
+        logger.warning("IA: el modelo %s de %s no esta disponible (%s); ya no se intenta hasta cambiar de llave o probarlo", modelo, proveedor, codigo)
+    _en_descartados(lambda almacen: almacen.descartar(proveedor, modelo, _sin_clave(motivo)[:300], codigo))
 
 
-def rehabilitar_modelo(modelo: str | None = None) -> None:
-    """Quita un modelo (o todos, sin argumento) de los descartados."""
-    with _descartados_lock:
-        if modelo is None:
-            _descartados.clear()
-        else:
-            _descartados.pop(modelo, None)
+def rehabilitar_modelo(modelo: str | None = None, proveedor: str = PROVEEDOR) -> None:
+    """Quita un modelo (o todos los del proveedor, sin modelo) de los descartados."""
+    _en_descartados(lambda almacen: almacen.rehabilitar(proveedor, modelo))
 
 
-def modelos_descartados() -> dict[str, str]:
-    with _descartados_lock:
-        return dict(_descartados)
+def modelos_descartados(proveedor: str = PROVEEDOR) -> dict[str, str]:
+    return dict(_en_descartados(lambda almacen: almacen.todos(proveedor)))
 
 
 def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
