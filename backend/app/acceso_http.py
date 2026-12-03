@@ -52,7 +52,7 @@ Permiso = Union[Nivel, tuple[str, ...]]
 
 # Pestañas (ids del catálogo). Las lecturas de configuración van ligadas a las pestañas operativas que las usan.
 CORREOS, EXTRACCION, CAPTURA, ENVIOS = ("correos",), ("extraccion",), ("captura",), ("envios",)
-SAVEDATA, TIPOS, AUTOMATIZACION = ("config.savedata",), ("config.tipos-documento",), ("config.automatizacion",)
+TIPOS, AUTOMATIZACION = ("config.tipos-documento",), ("config.automatizacion",)
 ACCESO, USUARIOS, IA = ("config.acceso",), ("usuarios",), ("config.ia",)
 # Conectores (barra lateral, debajo de Usuarios): solo administradores.
 CONECTORES = ("conectores",)
@@ -104,15 +104,13 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("PUT", "/api/gemini/comparar-auto"): IA,
     ("GET", "/api/configuracion/remitentes"): CORREOS + CUENTA_CORREO,
     ("PUT", "/api/configuracion/remitentes"): CUENTA_CORREO,
-    # --- Configuración > SaveData (la extracción y la captura leen la sucursal predeterminada) ---
-    ("GET", "/api/savedata/config"): EXTRACCION + CAPTURA + SAVEDATA,
-    ("PUT", "/api/savedata/config"): SAVEDATA,
     # --- Conectores (pestaña propia, solo admin). Los headers sensibles nunca se devuelven ---
     # Tipos de documento elige el conector de cada tipo: también lista los conectores.
     ("GET", "/api/conectores"): CONECTORES + TIPOS,
     ("POST", "/api/conectores"): CONECTORES,
     ("PUT", "/api/conectores/{conector_id}"): CONECTORES,
     ("PUT", "/api/conectores/{conector_id}/activo"): CONECTORES,
+    ("PUT", "/api/conectores/{conector_id}/por-defecto"): CONECTORES,
     ("DELETE", "/api/conectores/{conector_id}"): CONECTORES,
     ("POST", "/api/conectores/probar"): CONECTORES,
     # «Cargar imagen»: la IA propone la estructura del cuerpo a partir de una captura (no guarda nada).

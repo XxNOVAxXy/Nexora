@@ -249,6 +249,8 @@ class Conector(Base):
     validar_code: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="La respuesta JSON trae code: 200 éxito, 404 el registro ya no existe")
     activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=true(), comment="Si se le envía (1) o está desactivado (0)")
     predeterminado: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="El conector SaveData que crea la migración (configuración de siempre)")
+    por_defecto: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(),
+                                              comment="El conector al que se envía cuando el tipo de documento no elige uno (solo uno en 1)")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Fecha de alta (UTC)")
     actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, onupdate=func.now(), comment="Último cambio del renglón (UTC)")
 

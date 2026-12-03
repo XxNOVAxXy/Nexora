@@ -82,7 +82,7 @@ def test_con_doble_factor_la_contrasena_sola_no_basta(reloj: Reloj) -> None:
     reloj.ahora += timedelta(seconds=30)
     nueva, estado = login()
     assert (estado["autenticado"], estado["estado_sesion"]) == (False, "falta_codigo")
-    bloqueada = nueva.get("/api/savedata/config")
+    bloqueada = nueva.get("/api/perfil")
     assert bloqueada.status_code == 401 and bloqueada.headers[CABECERA_SESION] == "falta_codigo"
     # No se puede "saltar" el código activando un doble factor nuevo con la sesión a medias.
     assert nueva.post("/api/perfil/doble-factor/iniciar").status_code == 401
@@ -92,7 +92,7 @@ def test_con_doble_factor_la_contrasena_sola_no_basta(reloj: Reloj) -> None:
     codigo = pyotp.TOTP(secreto).at(reloj.ahora)
     respuesta = nueva.post("/api/acceso/login/codigo", json={"codigo": codigo})
     assert respuesta.status_code == 200 and respuesta.json()["autenticado"] is True
-    assert nueva.get("/api/savedata/config").status_code == 200
+    assert nueva.get("/api/perfil").status_code == 200
     # El mismo código no sirve dos veces.
     otra, _ = login()
     assert otra.post("/api/acceso/login/codigo", json={"codigo": codigo}).status_code == 401
@@ -136,11 +136,11 @@ def test_exigir_doble_factor_a_todos(reloj: Reloj) -> None:
     ana, _ = login()
     assert admin.put("/api/acceso/config", json={"exigir_doble_factor": True}).status_code == 200
     # Quien ya estaba dentro sin doble factor tiene que activarlo ya.
-    respuesta = ana.get("/api/savedata/config")
+    respuesta = ana.get("/api/perfil")
     assert respuesta.status_code == 401 and respuesta.headers[CABECERA_SESION] == "falta_configurar"
     assert ana.get("/api/acceso/estado").json()["estado_sesion"] == "falta_configurar"
     activar(ana, reloj)
-    assert ana.get("/api/savedata/config").status_code == 200
+    assert ana.get("/api/perfil").status_code == 200
     # Al entrar sin doble factor (admin): primero lo activa.
     nuevo_admin, estado = login("admin")
     assert estado["estado_sesion"] == "falta_configurar"

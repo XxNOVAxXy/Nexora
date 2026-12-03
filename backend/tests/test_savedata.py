@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from backend.app import main
 from backend.app.extracciones import AlmacenExtracciones
-from backend.app.savedata import MENSAJE_SIN_CONEXION, SaveDataConfig, ServicioEnvio, TotalesEnvio, construir_saldos, enviar_a_savedata, serializar_cuerpo
+from backend.app.savedata import MENSAJE_SIN_CONEXION, ServicioEnvio, TotalesEnvio, construir_saldos, enviar_a_savedata, serializar_cuerpo
 
 EJEMPLO_INTERNO = '{"CargaInicial": false, "Saldos": [{"Sucursal": 3102, "Articulo": "10000453", "Saldo": 10.0, "Clave": "H"}, {"Sucursal": 3102, "Articulo": "10000453", "Saldo": 2.0, "Clave": "S"}]}'
 RESPUESTA_EXITO = {"code": 200, "message": "Exito", "data": []}
@@ -124,7 +124,7 @@ class EnvioTests(unittest.TestCase):
         self.servicio = ServicioEnvio(almacen, lambda: self.url, timeout=5, cliente=cliente_solo_local)
         # Configuración de campos aislada: nunca la del usuario en backend/data.
         plantillas = main.AlmacenPlantillas(Path(self.directorio.name, "plantillas"))
-        for nombre, valor in {"almacen": almacen, "envios": self.servicio, "plantillas": plantillas, "savedata_config": SaveDataConfig(Path(self.directorio.name, "savedata.json"))}.items():
+        for nombre, valor in {"almacen": almacen, "envios": self.servicio, "plantillas": plantillas}.items():
             parche = patch.object(main, nombre, valor)
             parche.start()
             self.addCleanup(parche.stop)
@@ -414,11 +414,15 @@ class EnvioTests(unittest.TestCase):
         self.assertEqual(self.enviar(self.guardar()["version"]).status_code, 503)
         self.assertEqual(self.servidor.recibidos, [])
 
-    def test_sucursal_predeterminada_en_el_backend(self) -> None:
-        self.assertIsNone(self.api.get("/api/savedata/config").json()["sucursal_predeterminada"])
-        self.assertEqual(self.api.put("/api/savedata/config", json={"sucursal_predeterminada": 3102}).json()["sucursal_predeterminada"], 3102)
-        self.assertEqual(self.api.get("/api/savedata/config").json()["sucursal_predeterminada"], 3102)
-        self.assertEqual(self.api.put("/api/savedata/config", json={"sucursal_predeterminada": 0}).status_code, 422)
+    def test_configuracion_savedata_ya_no_existe_y_la_sucursal_no_se_pide(self) -> None:
+        self.assertEqual(self.api.get("/api/savedata/config").status_code, 404)
+        self.assertEqual(self.api.put("/api/savedata/config", json={"sucursal_predeterminada": 3102}).status_code, 404)
+        version = self.guardar()["version"]
+        vista = self.api.post("/api/extracciones/m1/1/enviar/vista-previa", json={"articulo": "10000453", "carga_inicial": False})
+        self.assertEqual(vista.status_code, 200, vista.text)
+        respuesta = self.api.post("/api/extracciones/m1/1/enviar", json={"version_base": version, "articulo": "10000453"})
+        self.assertEqual(respuesta.status_code, 200, respuesta.text)
+        self.assertIsNone(respuesta.json()["intento"]["sucursal"])
 
 
 class ConfiguracionRealTests(unittest.TestCase):

@@ -35,12 +35,13 @@ from . import cuerpo_html
 from .preferencias import AlmacenClasificaciones, ClasificacionRequest, ConfiguracionCuenta, MigracionRequest, RemitentesRequest
 from .remitentes import ListaRemitentesInvalida, coincide
 from . import filtro_estados
-from .conectores import CONECTOR_SAVEDATA_ID, AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
+from . import migracion_savedata
+from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
 from .repos.siniestros import FaltaMigracionSiniestros
 from .siniestros import CatalogoSiniestros, PlantillaSiniestroRequest, SiniestroInvalido, TipoSiniestroRequest, extraer_aviso, usa_catalogo
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
-from .savedata import Destino, EnvioRequest, NoSePuedeEnviar, SaveDataConfig, SaveDataConfigRequest, ServicioEnvio, eliminar_de_savedata, historial_envios
+from .savedata import Destino, EnvioRequest, NoSePuedeEnviar, ServicioEnvio, eliminar_de_savedata, historial_envios
 from .tipos_documento import (
     TIPO_EC_ID,
     UMBRAL_CONFIANZA,
@@ -76,6 +77,8 @@ async def lifespan(_: FastAPI):
     for aviso in advertencias_produccion(settings):
         logger.warning("Configuración de producción: %s", aviso)
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
+    # 0011: la sucursal predeterminada y SAVEDATA_URL pasan al conector (Configuración → SaveData ya no existe).
+    migracion_savedata.migrar(settings.savedata_settings_path, conectores, cuerpos, settings.savedata_url)
     automatico.iniciar()
     try:
         yield
@@ -99,7 +102,6 @@ app.add_middleware(
 
 gemini = GeminiSettings()
 almacen = AlmacenExtracciones(settings.extracciones_path)
-savedata_config = SaveDataConfig(settings.savedata_settings_path)
 configuracion = ConfiguracionCuenta(settings.configuracion_path)
 clasificaciones = AlmacenClasificaciones(settings.clasificaciones_path)
 # Configuración de campos por cuenta; mientras no se guarde, se deduce de las extracciones guardadas.
@@ -168,17 +170,19 @@ def _destino_conector(clave: str, tipo: dict[str, Any] | None, estructura: dict[
     return Destino(conector, url, headers, estructura, raiz_xml or "Documento", version, None, tipo)
 
 
-def _conector_unico() -> str | None:
+def _destino_por_defecto(tipo: dict[str, Any] | None) -> Destino:
+    """Tipo sin conector elegido: el conector «Por defecto»; si no hay, el único activo."""
     try:
-        listos = [conector["id"] for conector in conectores.listar() if conector.get("activo") and conector.get("configurado")]
-    except Exception:
-        logger.exception("No se pudieron leer los conectores")
-        return None
-    return listos[0] if len(listos) == 1 else None
+        clave, motivo = conectores.para_envio()
+    except ConectorInvalido as error:
+        return Destino(None, "", [], motivo=str(error))
+    if clave is None:
+        return Destino(None, "", [], motivo=motivo)
+    return _destino_conector(clave, tipo)
 
 
 def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
-    """Conector y estructura del tipo del documento. Sin conector elegido: SaveData con el formato de siempre. Con
+    """Conector y estructura del tipo del documento. Sin conector elegido: el «Por defecto» con el formato de siempre. Con
     conector pero sin estructura guardada: ese conector con el formato de siempre."""
     tipo = tipo_del_documento(email, documento)
     tipo_id = (tipo or {}).get("id") or TIPO_EC_ID
@@ -189,8 +193,8 @@ def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
         cuerpo = None
     clave = (cuerpo or {}).get("conector_id")
     if not clave:
-        # Sin conector elegido para el tipo: el único conector activo y configurado (si hay uno solo); si no, SaveData.
-        return _destino_conector(_conector_unico() or CONECTOR_SAVEDATA_ID, tipo)
+        # Sin conector elegido para el tipo: el «Por defecto» o, si no hay, el único activo.
+        return _destino_por_defecto(tipo)
     activa = cuerpo.get("version_activa") if cuerpo else None
     estructura = cuerpo.get("estructura") if activa and (cuerpo.get("estructura") or {}).get("propiedades") else None
     return _destino_conector(clave, tipo, estructura, cuerpo.get("raiz_xml") or "Documento", activa if estructura else None)
@@ -1145,8 +1149,8 @@ def flujo_documento(message_id: str, part_id: str) -> dict[str, Any]:
     vista = None
     if documento is not None and not documento.get("envios"):
         try:
-            # El objeto no depende de la sucursal ni del artículo (solo se registran en el intento).
-            vista = envios.vista_previa(email, message_id, part_id, sucursal=int(savedata_config.leer().get("sucursal_predeterminada") or 1), articulo="-", carga_inicial=False)
+            # El objeto no depende del artículo (solo se registra en el intento).
+            vista = envios.vista_previa(email, message_id, part_id, articulo="-", carga_inicial=False)
         except Exception:
             logger.exception("Flujo: no se pudo armar la vista previa de %s__%s", message_id, part_id)
     return armar_flujo(message_id=message_id, part_id=part_id, documento=documento, recibido=recibido, entrada_auto=entrada_auto,
@@ -1172,24 +1176,14 @@ def _cabeceras_documento(data: bytes) -> dict[str, str]:
 # --- SaveData ----------------------------------------------------------------------------------
 
 class VistaPreviaEnvioRequest(BaseModel):
-    sucursal: int = Field(ge=1, le=999_999_999)
+    model_config = ConfigDict(extra="ignore")
+
     articulo: str = Field(min_length=1, max_length=50)
     carga_inicial: bool = False
 
 
 def _error_envio(error: NoSePuedeEnviar) -> HTTPException:
     return HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), **error.detalle})
-
-
-@app.get("/api/savedata/config")
-def obtener_config_savedata() -> dict[str, Any]:
-    return {**savedata_config.leer(), "url_configurada": bool(settings.savedata_url.strip()), "url": settings.savedata_url.strip() or None}
-
-
-@app.put("/api/savedata/config")
-def guardar_config_savedata(payload: SaveDataConfigRequest) -> dict[str, Any]:
-    savedata_config.guardar(payload)
-    return obtener_config_savedata()
 
 
 # --- Conectores (pantalla propia, solo admin) ------------------------------------------------------
@@ -1233,6 +1227,19 @@ class ActivoRequest(BaseModel):
 def activar_conector(conector_id: str, payload: ActivoRequest) -> dict[str, Any]:
     try:
         return {"conector": conectores.cambiar_activo(conector_id, payload.activo)}
+    except ConectorInvalido as error:
+        raise _error_conector(error) from error
+
+
+class PorDefectoRequest(BaseModel):
+    por_defecto: bool
+
+
+@app.put("/api/conectores/{conector_id}/por-defecto")
+def por_defecto_conector(conector_id: str, payload: PorDefectoRequest) -> dict[str, Any]:
+    """Check «Por defecto»: solo uno; marcar otro desmarca el anterior (devuelve la lista completa)."""
+    try:
+        return {"conectores": conectores.cambiar_por_defecto(conector_id, payload.por_defecto)}
     except ConectorInvalido as error:
         raise _error_conector(error) from error
 
@@ -1381,7 +1388,7 @@ def vista_previa_envio(message_id: str, part_id: str, payload: VistaPreviaEnvioR
     _ids_validos(message_id, part_id)
     email = _email_de(message_id, part_id)
     try:
-        return envios.vista_previa(email, message_id, part_id, sucursal=payload.sucursal, articulo=payload.articulo.strip(), carga_inicial=payload.carga_inicial)
+        return envios.vista_previa(email, message_id, part_id, articulo=payload.articulo.strip(), carga_inicial=payload.carga_inicial)
     except NoSePuedeEnviar as error:
         raise _error_envio(error) from error
     except ExtraccionDanada as error:

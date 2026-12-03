@@ -39,7 +39,6 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-from pathlib import Path
 from typing import Any, Callable, Literal, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -264,40 +263,14 @@ def enviar_a_savedata(url: str, cuerpo: str, timeout: float = SAVEDATA_TIMEOUT_S
     return RespuestaSaveData("exito", status, texto, f"SaveData confirmo el envio: {mensaje or 'Exito'}.")
 
 
-# --- Configuración ---------------------------------------------------------------------------------
-
-class SaveDataConfigRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    sucursal_predeterminada: int | None = Field(default=None, ge=1, le=999_999_999)
-
-
-class SaveDataConfig:
-    """Sucursal predeterminada (se edita en Configuración) guardada en el backend."""
-
-    def __init__(self, ruta: Path) -> None:
-        self.ruta = ruta
-
-    def leer(self) -> dict[str, Any]:
-        try:
-            datos = json.loads(self.ruta.read_text(encoding="utf-8")) if self.ruta.exists() else {}
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            datos = {}
-        sucursal = datos.get("sucursal_predeterminada")
-        return {"sucursal_predeterminada": sucursal if isinstance(sucursal, int) and not isinstance(sucursal, bool) else None}
-
-    def guardar(self, solicitud: SaveDataConfigRequest) -> dict[str, Any]:
-        escribir_atomico(self.ruta, {"sucursal_predeterminada": solicitud.sucursal_predeterminada})
-        return self.leer()
-
-
 # --- Orquestación del envío ------------------------------------------------------------------------
 
 class EnvioRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     version_base: int = Field(ge=1)
-    sucursal: int = Field(ge=1, le=999_999_999)
+    # Ya no se pide (la sucursal va como valor fijo en la estructura del cuerpo); se acepta por compatibilidad.
+    sucursal: int | None = Field(default=None, ge=1, le=999_999_999)
     articulo: str = Field(min_length=1, max_length=50)
     carga_inicial: bool = False
     confirmar_reenvio: bool = False
@@ -577,7 +550,7 @@ class ServicioEnvio:
             return {"configurados": self.configurados(email), "tipo": tipo}
         return {"configurados": list(tipo.get("campos") or []), "tipo": tipo}
 
-    def vista_previa(self, email: str, message_id: str, part_id: str, *, sucursal: int, articulo: str, carga_inicial: bool) -> dict[str, Any]:
+    def vista_previa(self, email: str, message_id: str, part_id: str, *, articulo: str, carga_inicial: bool, sucursal: int | None = None) -> dict[str, Any]:
         documento = self.almacen.leer_completo(email, message_id, part_id)
         if documento is None:
             raise NoSePuedeEnviar("sin_extraccion", "Guarda la extraccion antes de prepararla para SaveData.", 404)

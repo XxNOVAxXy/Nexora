@@ -7,7 +7,7 @@ import { validarContabilidad, type ValidacionContable } from './services/contabi
 import { crearControladorExtraccion, ejecutarExtraccion } from './services/extraccion'
 import { gmailApi, type CarpetaCorreo, type FiltroCorreo, type GmailAttachment, type GmailMessage, type GmailStatus } from './services/gmailApi'
 import { geminiApi, type GeminiExtractionResponse, type GeminiStatus } from './services/geminiApi'
-import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoResultadoIntento, type ConfigSaveData, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
+import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoResultadoIntento, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
 import { useEliminacion } from './useEliminacion'
 import { ReenvioIntento } from './ReenvioIntento'
 import { claveEstado, inboxStore, type EstadosExtraccion, type Listado, type MailFolder } from './services/inboxStore'
@@ -97,7 +97,7 @@ type ExtractionMode = 'manual' | 'gemini'
 const navSections: { label: string; items: { to: string; label: string; icon: Icon; pestanas: string[] }[] }[] = [
   { label: 'Operación', items: [{ to: '/emails', label: 'Correos', icon: Mail, pestanas: ['correos'] }, { to: '/extraction', label: 'Extracción', icon: FileSearch, pestanas: ['extraccion'] }, { to: '/bandeja', label: 'Captura manual', icon: ClipboardPen, pestanas: ['captura'] }, { to: '/envios', label: 'Envíos', icon: Send, pestanas: ['envios'] }] },
   { label: 'Correos', items: [{ to: '/correos/correo', label: 'Correo', icon: Server, pestanas: ['correo.cuenta'] }] },
-  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.savedata', 'config.tipos-documento', 'config.automatizacion', 'config.ia', 'config.acceso'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }, { to: '/conectores', label: 'Conectores', icon: Plug, pestanas: ['conectores'] }] },
+  { label: 'Sistema', items: [{ to: '/configuracion', label: 'Configuración', icon: SettingsIcon, pestanas: ['config.tipos-documento', 'config.automatizacion', 'config.ia', 'config.acceso'] }, { to: '/usuarios', label: 'Usuarios', icon: Users, pestanas: ['usuarios'] }, { to: '/conectores', label: 'Conectores', icon: Plug, pestanas: ['conectores'] }] },
 ]
 
 type EstadoSinPermiso = { sinPermiso?: string }
@@ -122,7 +122,7 @@ function Inicio() {
 function InicioConfiguracion() {
   const { estado } = useAcceso()
   const seccion = pestanasPermitidas(estado).find((id) => id.startsWith('config.'))
-  return seccion ? <Navigate to={pestanaPorId(seccion)!.ruta} replace /> : <ConPestana id="config.savedata"><></></ConPestana>
+  return seccion ? <Navigate to={pestanaPorId(seccion)!.ruta} replace /> : <ConPestana id="config.tipos-documento"><></></ConPestana>
 }
 function ConSeccionConfig({ children }: { children: React.ReactNode }) {
   const { seccion } = useParams()
@@ -1457,10 +1457,8 @@ const fechaHora = (valor: string | null) => (valor ? formatoMexico({ dateStyle: 
 
 /** Envío del documento revisado a SaveData. La vista previa y el envío los construye el backend. */
 function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificadoTrasEnvio, onActualizado }: { messageId: string; partId: string | null; guardado: VersionGuardada | null; sinGuardar: boolean; modificadoTrasEnvio: boolean; onActualizado: (extraccion: ExtraccionGuardada) => void }) {
-  const [sucursal, setSucursal] = useState('')
   const [articulo, setArticulo] = useState('')
   const [cargaInicial, setCargaInicial] = useState(false)
-  const [config, setConfig] = useState<ConfigSaveData | null>(null)
   const [vista, setVista] = useState<VistaPreviaEnvio | null>(null)
   const [errorVista, setErrorVista] = useState<string | null>(null)
   const [enviando, setEnviando] = useState(false)
@@ -1475,17 +1473,9 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   const vivo = useRef(true)
   useEffect(() => { vivo.current = true; return () => { vivo.current = false } }, [])
 
-  useEffect(() => {
-    void savedataApi.config().then((valor) => {
-      if (!vivo.current) return
-      setConfig(valor)
-      if (valor.sucursal_predeterminada !== null) setSucursal((actual) => actual || String(valor.sucursal_predeterminada))
-    }).catch(() => undefined)
-  }, [])
-
-  const sucursalNumero = /^\d{1,9}$/.test(sucursal.trim()) && Number(sucursal) > 0 ? Number(sucursal) : null
+  // La sucursal ya no se captura: va como valor fijo en la estructura del cuerpo (Tipos de documento → Envío).
   const articuloLimpio = articulo.trim()
-  const datosCompletos = sucursalNumero !== null && articuloLimpio.length > 0 && articuloLimpio.length <= 50
+  const datosCompletos = articuloLimpio.length > 0 && articuloLimpio.length <= 50
   const version = guardado?.version ?? null
   const estado = guardado?.estado ?? null
 
@@ -1496,31 +1486,30 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
     if (!partId || version === null || !datosCompletos) return
     const controller = new AbortController()
     const temporizador = window.setTimeout(() => {
-      void savedataApi.vistaPrevia(messageId, partId, { sucursal: sucursalNumero!, articulo: articuloLimpio, carga_inicial: cargaInicial }, controller.signal)
+      void savedataApi.vistaPrevia(messageId, partId, { articulo: articuloLimpio, carga_inicial: cargaInicial }, controller.signal)
         .then((valor) => { if (!controller.signal.aborted) setVista(valor) })
         .catch((error: unknown) => { if (!controller.signal.aborted) setErrorVista(error instanceof Error ? error.message : 'No se pudo generar la vista previa.') })
     }, 400)
     return () => { window.clearTimeout(temporizador); controller.abort() }
-  }, [messageId, partId, version, estado, sucursalNumero, articuloLimpio, cargaInicial, datosCompletos])
+  }, [messageId, partId, version, estado, articuloLimpio, cargaInicial, datosCompletos])
 
   const motivosLocales = [
     !partId && 'El documento no tiene un identificador estable; ábrelo de nuevo desde Correos.',
     !guardado && 'Guarda la extracción antes de enviarla.',
     sinGuardar && 'Hay cambios sin guardar: guárdalos y marca el documento como revisado antes de enviar.',
     guardado && guardado.estado === 'borrador' && 'Solo se pueden enviar extracciones revisadas: marca el documento como revisado.',
-    sucursalNumero === null && 'Indica una sucursal numérica.',
     !articuloLimpio && 'Captura el artículo (obligatorio).',
   ].filter((motivo): motivo is string => Boolean(motivo))
   const motivos = [...motivosLocales, ...(vista?.motivos ?? []).filter((motivo) => !motivo.startsWith('Solo se pueden enviar'))]
   const puedeEnviar = motivos.length === 0 && vista !== null && vista.version === version && !enviando && !eliminando
 
   const enviar = async (confirmarReenvio: boolean, agregarDeNuevo = false) => {
-    if (!partId || version === null || sucursalNumero === null) return
+    if (!partId || version === null) return
     setConfirmandoReenvio(false)
     setConfirmandoAgregar(false)
     setEnviando(true)
     setResultado(null)
-    const respuesta = await ejecutarEnvio(() => savedataApi.enviar(messageId, partId, { version_base: version, sucursal: sucursalNumero, articulo: articuloLimpio, carga_inicial: cargaInicial, confirmar_reenvio: confirmarReenvio, agregar_de_nuevo: agregarDeNuevo }))
+    const respuesta = await ejecutarEnvio(() => savedataApi.enviar(messageId, partId, { version_base: version, articulo: articuloLimpio, carga_inicial: cargaInicial, confirmar_reenvio: confirmarReenvio, agregar_de_nuevo: agregarDeNuevo }))
     if (!vivo.current) return
     setEnviando(false)
     if (respuesta.extraccion) onActualizado(respuesta.extraccion)
@@ -1568,19 +1557,18 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   return <section className="panel overflow-hidden" aria-labelledby="titulo-envio-savedata">
     <div className="flex flex-col justify-between gap-3 border-b border-slate-200 bg-slate-50/60 p-5 sm:flex-row sm:items-start sm:p-6">
       <div><div className="eyebrow mb-2">Integración empresarial</div><h2 id="titulo-envio-savedata" className="font-display text-xl font-extrabold tracking-tight text-ink">Envío a {vista?.conector?.nombre ?? 'SaveData'}</h2><p className="mt-1.5 max-w-2xl text-sm text-slate-500">{vista?.conector?.version_cuerpo ? `Se envía con la estructura del cuerpo de su tipo de documento (v${vista.conector.version_cuerpo}).` : 'Se envía nuestra extracción revisada con el formato de siempre: archivo, resumen, transacciones (sin filas vacías) y totales validados por el backend.'} El navegador nunca contacta el servicio directamente.</p>{vista?.conector && <p data-testid="conector-envio" className="mt-1.5 text-[11px] font-semibold text-slate-600">Conector: {vista.conector.nombre} · {vista.conector.metodo} · {vista.conector.formato.toUpperCase()} · <span className="break-all font-mono font-normal">{vista.conector.url}</span></p>}</div>
-      <div className="flex shrink-0 flex-col items-end gap-1.5">{guardado?.estado === 'enviado' && <span className="rounded-full bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700">Enviado · {fechaHora(guardado.enviado_en)}</span>}{modificadoTrasEnvio && <span className="rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-800">Modificado después del último envío</span>}{config && !config.url_configurada && <span className="rounded-full bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700">SAVEDATA_URL sin configurar</span>}</div>
+      <div className="flex shrink-0 flex-col items-end gap-1.5">{guardado?.estado === 'enviado' && <span className="rounded-full bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-700">Enviado · {fechaHora(guardado.enviado_en)}</span>}{modificadoTrasEnvio && <span className="rounded-full bg-amber-100 px-3 py-1.5 text-xs font-bold text-amber-800">Modificado después del último envío</span>}</div>
     </div>
     <div className="grid gap-5 p-5 sm:p-6 xl:grid-cols-[minmax(0,.9fr)_minmax(360px,1.1fr)]">
       <div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal</span><input type="text" inputMode="numeric" value={sucursal} onChange={(event) => setSucursal(event.target.value)} className="input" placeholder={config?.sucursal_predeterminada ? String(config.sucursal_predeterminada) : 'Ej. 3102'} aria-invalid={sucursal !== '' && sucursalNumero === null} /><span className="mt-1 block text-[10px] text-slate-400">Predeterminada en Configuración: {config?.sucursal_predeterminada ?? 'sin definir'}</span></label>
           <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Artículo (obligatorio)</span><input type="text" value={articulo} maxLength={50} onChange={(event) => setArticulo(event.target.value)} className="input" placeholder="Ej. 10000453" aria-required="true" /></label>
         </div>
         <label className="mt-4 flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={cargaInicial} onChange={(event) => setCargaInicial(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-coral focus:ring-coral" />CargaInicial</label>
         {vista && <dl className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">H · Total de abonos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.abonos}</dd></div><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">S · Total de cargos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.cargos}</dd></div></dl>}
         {motivos.length > 0 && <ul className="mt-4 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">{motivos.map((motivo) => <li key={motivo}>{motivo}</li>)}</ul>}
         {errorVista && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">{errorVista}</div>}
-        {confirmandoReenvio && <div role="alertdialog" aria-labelledby="confirmar-reenvio" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-xs text-amber-900"><div id="confirmar-reenvio" className="font-bold">Este documento ya se envió {aServicio}.</div><div className="mt-1 leading-5">{previo ? <>Último intento: {etiquetaResultadoEnvio[previo.resultado].texto.toLowerCase()} el {fechaHora(previo.terminado_en ?? previo.iniciado_en)} (sucursal {previo.sucursal}, artículo {previo.articulo}).</> : 'Hay un envío previo registrado.'} {previo && previo.resultado !== 'exito' && `No se sabe si ${servicio ?? 'el servicio'} lo recibió: verifícalo antes de reenviar para no duplicar los saldos.`} Se reenvía con el mismo Id ({vista?.interno.Id ?? 'sin Id'}) como actualización: {servicio ?? 'el servicio'} debe reemplazar ese registro en lugar de crear otro.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void enviar(true)} className="btn-primary px-3 py-1.5 text-xs"><Send size={13} />Actualizar {enServicio}</button><button type="button" onClick={() => setConfirmandoReenvio(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
+        {confirmandoReenvio && <div role="alertdialog" aria-labelledby="confirmar-reenvio" className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-3 py-3 text-xs text-amber-900"><div id="confirmar-reenvio" className="font-bold">Este documento ya se envió {aServicio}.</div><div className="mt-1 leading-5">{previo ? <>Último intento: {etiquetaResultadoEnvio[previo.resultado].texto.toLowerCase()} el {fechaHora(previo.terminado_en ?? previo.iniciado_en)} ({previo.sucursal != null && <>sucursal {previo.sucursal}, </>}artículo {previo.articulo}).</> : 'Hay un envío previo registrado.'} {previo && previo.resultado !== 'exito' && `No se sabe si ${servicio ?? 'el servicio'} lo recibió: verifícalo antes de reenviar para no duplicar los saldos.`} Se reenvía con el mismo Id ({vista?.interno.Id ?? 'sin Id'}) como actualización: {servicio ?? 'el servicio'} debe reemplazar ese registro en lugar de crear otro.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void enviar(true)} className="btn-primary px-3 py-1.5 text-xs"><Send size={13} />Actualizar {enServicio}</button><button type="button" onClick={() => setConfirmandoReenvio(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
         {confirmandoAgregar && <div role="alertdialog" aria-labelledby="confirmar-agregar" className="mt-4 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id="confirmar-agregar" className="font-bold">Este documento fue borrado {enServicio}.</div><div className="mt-1 leading-5">{servicio ?? 'El servicio'} respondió que el registro {vista?.interno.Id ?? ''} ya no existe. ¿Quieres agregarlo de nuevo? Se enviará con el mismo Id como alta nueva, con los datos que tienes ahora.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void enviar(true, true)} className="btn-primary px-3 py-1.5 text-xs"><Send size={13} />Agregar de nuevo</button><button type="button" onClick={() => setConfirmandoAgregar(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
         {resultado?.tipo === 'exito' && <div role="status" className="mt-4"><Notice text={resultado.intento ? `${resultado.mensaje} (HTTP ${resultado.intento.http_status ?? 200}).` : resultado.mensaje} onClose={() => setResultado(null)} /></div>}
         {resultado && resultado.tipo !== 'exito' && <div role="alert" className={`mt-4 rounded-xl border px-4 py-3 text-sm ${resultado.tipo === 'incierto' ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-700'}`}><div className="flex items-start justify-between gap-3"><div><div className="font-semibold">{resultado.tipo === 'incierto' ? `Resultado incierto: no se sabe si ${servicio ?? 'el servicio'} recibió el envío.` : 'El envío no se completó.'}</div><div className="mt-0.5 text-xs">{resultado.mensaje}{resultado.intento?.http_status ? ` · HTTP ${resultado.intento.http_status}` : ''}</div>{resultado.intento?.respuesta && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-white/70 p-2 text-[10px]">{resultado.intento.respuesta}</pre>}</div><button type="button" onClick={() => setResultado(null)} aria-label="Cerrar resultado"><X size={16} /></button></div></div>}
@@ -1595,9 +1583,9 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
       </div>
       <div className="min-w-0">
         <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold text-ink">Vista previa del cuerpo exacto</h3><Code2 size={17} className="text-slate-400" /></div>
-        <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : datosCompletos ? (errorVista ? '—' : 'Generando vista previa…') : 'Completa sucursal y artículo para ver el cuerpo que se enviará.'}</pre>
+        <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : datosCompletos ? (errorVista ? '—' : 'Generando vista previa…') : 'Captura el artículo para ver el cuerpo que se enviará.'}</pre>
         {vista && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer font-semibold">Ver el JSON interno con formato (solo lectura)</summary><pre className="scrollbar-thin mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-700">{JSON.stringify(vista.interno, null, 2)}</pre></details>}
-        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>Sucursal {intento.sucursal} · Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
+        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>{intento.sucursal != null && <>Sucursal {intento.sucursal} · </>}Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
       </div>
     </div>
   </section>
@@ -1903,17 +1891,6 @@ export function SettingsPageV3() {
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const [savedata, setSavedata] = useState<ConfigSaveData | null>(null)
-  const [sucursalPredeterminada, setSucursalPredeterminada] = useState('')
-  useEffect(() => {
-    if (!verSeccion('savedata')) return
-    void savedataApi.config().then((valor) => { setSavedata(valor); setSucursalPredeterminada(valor.sucursal_predeterminada === null ? '' : String(valor.sucursal_predeterminada)) }).catch((requestError: unknown) => setError(requestError instanceof Error ? requestError.message : 'No se pudo cargar la configuración de SaveData.'))
-  }, [])
-  const guardarSucursal = async () => {
-    const texto = sucursalPredeterminada.trim()
-    if (texto && !(/^\d{1,9}$/.test(texto) && Number(texto) > 0)) { setError('La sucursal predeterminada debe ser un número entero positivo.'); return }
-    try { const valor = await savedataApi.guardarConfig(texto ? Number(texto) : null); setSavedata(valor); setNotice('Sucursal predeterminada guardada en el backend.'); setError(null) } catch (requestError) { setError(requestError instanceof Error ? requestError.message : 'No se pudo guardar la sucursal.') }
-  }
   const loadSettings = async () => {
     try {
       const [nextGmail, nextGemini] = await Promise.all([inboxStore.loadStatus(), verSeccion('ia') ? geminiApi.status() : Promise.resolve(null)])
@@ -1938,19 +1915,17 @@ export function SettingsPageV3() {
   const gmailConectado = Boolean(gmailStatus?.connected)
   const indicadores: Record<SeccionConfig, IndicadorSeccion | null> = {
     ia: geminiStatus ? (geminiStatus.enabled ? { ok: true, texto: 'IA activa' } : { ok: false, texto: 'IA desactivada' }) : { ok: null, texto: 'Consultando' },
-    savedata: savedata ? (savedata.url_configurada ? { ok: true, texto: 'URL configurada' } : { ok: false, texto: 'SAVEDATA_URL sin configurar' }) : { ok: null, texto: 'Consultando' },
     'tipos-documento': null,
     automatizacion: estadoAuto ? (estadoAuto.activo ? { ok: true, texto: 'Activa' } : { ok: false, texto: 'En pausa' }) : { ok: null, texto: 'Consultando' },
   }
   const sinGmail = gmailStatus !== null && !gmailConectado
   const avisoSinGmail = <div className="panel flex flex-col items-start gap-3 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6"><div className="flex items-center gap-2.5 text-sm text-slate-600"><CircleHelp size={17} className="shrink-0 text-amber-600" /><span>{puedeVer(estadoAcceso, 'correo.cuenta') ? 'Configura la cuenta de correo para ver esta sección' : 'Un administrador debe configurar la cuenta de correo (Correos → Correo) para ver esta sección'}</span></div>{puedeVer(estadoAcceso, 'correo.cuenta') && <button type="button" onClick={() => navigate('/correos/correo')} className="btn-primary shrink-0"><Plug size={14} />Ir a Correos → Correo</button>}</div>
   const contenido: Record<SeccionConfig, React.ReactNode> = {
-    savedata: verSeccion('savedata') ? <section className="panel p-5 sm:p-6" aria-labelledby="titulo-config-savedata"><div className="mb-4 flex items-start gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600"><Send size={19} /></div><div><h3 id="titulo-config-savedata" className="font-display text-base font-bold text-ink">Sucursal predeterminada</h3><p className="mt-1 text-xs text-slate-500">Valor inicial de «Sucursal» al enviar un documento manualmente.</p></div></div><div className="grid gap-4 sm:grid-cols-2"><label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Sucursal predeterminada</span><input type="text" inputMode="numeric" value={sucursalPredeterminada} onChange={(event) => setSucursalPredeterminada(event.target.value)} className="input" placeholder="Ej. 3102" /></label>{savedata && <SettingField label="SAVEDATA_URL (backend)" value={savedata.url ?? 'Sin configurar'} />}</div><div className="mt-4"><button type="button" onClick={() => void guardarSucursal()} className="btn-primary"><Check size={14} />Guardar sucursal</button></div></section> : null,
     'tipos-documento': gmailConectado ? <TiposDocumentoSeccion onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} editorEstadoDeCuenta={<TarjetaCamposConfigurados onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} />} /> : sinGmail ? avisoSinGmail : null,
     automatizacion: gmailConectado ? <TarjetaExtraccionAutomatica onNotice={(texto) => { setNotice(texto); setError(null) }} onError={setError} /> : sinGmail ? avisoSinGmail : null,
     ia: <SeccionConfiguracionIA onNotice={avisar} onError={setError} onEstado={setGeminiStatus} />,
   }
-  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description={`Administra SaveData, los tipos de documento, la automatización y la IA desde ${NOMBRE_PRODUCTO} sin editar el archivo .env.`}><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
+  return <><PageHeading eyebrow="Integraciones y preferencias" title="Configuración" description={`Administra los tipos de documento, la automatización y la IA desde ${NOMBRE_PRODUCTO} sin editar el archivo .env.`}><span className="flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700"><ShieldCheck size={14} />Configuración en backend</span></PageHeading>{error && <ErrorNotice text={error} onClose={() => setError(null)} />}{notice && <Notice text={notice} onClose={() => setNotice(null)} />}<div className="xl:grid xl:grid-cols-[260px_minmax(0,1fr)] xl:items-start xl:gap-8">
     <MenuSeccionesConfig indicadores={indicadores} />
     <div className="min-w-0">{SECCIONES_CONFIG.map((item) => (
       // Las secciones no se desmontan al cambiar: se ocultan, para conservar lo escrito y las consultas de cada tarjeta.
@@ -1963,10 +1938,9 @@ export function SettingsPageV3() {
 }
 
 // «Acceso» ya no aparece: el login está siempre encendido (para recuperar el acceso: scripts/acceso_emergencia.py).
-type SeccionConfig = 'savedata' | 'tipos-documento' | 'automatizacion' | 'ia'
+type SeccionConfig = 'tipos-documento' | 'automatizacion' | 'ia'
 type IndicadorSeccion = { ok: boolean | null; texto: string }
 const SECCIONES_CONFIG: { id: SeccionConfig; label: string; descripcion: string; detalle: string; icon: Icon }[] = [
-  { id: 'savedata', label: 'SaveData', descripcion: 'Sucursal predeterminada y URL', detalle: 'Sucursal que se propone al enviar un documento y la URL de SaveData configurada en el backend. Los servicios a los que se mandan los datos se administran en Conectores.', icon: Send },
   { id: 'tipos-documento', label: 'Tipos de documento', descripcion: 'Tipos, reglas y campos', detalle: 'Cómo se reconoce cada documento que llega (pólizas, estados de cuenta…) y qué datos se capturan de cada tipo.', icon: FileStack },
   { id: 'automatizacion', label: 'Automatización', descripcion: 'Extracción y envío automáticos', detalle: 'Extracción y envío automáticos, estado del proceso, último ciclo, avisos y descartados.', icon: Workflow },
   { id: 'ia', label: 'Configuración de IA', descripcion: 'Clave, modelo y prueba', detalle: 'Proveedor de IA, API key (nunca se muestra completa), modelo y prueba de conexión.', icon: Gem },

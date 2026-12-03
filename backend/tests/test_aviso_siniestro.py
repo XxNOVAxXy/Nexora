@@ -370,13 +370,17 @@ class Privacidad(unittest.TestCase):
 
 
 class UnicoConector(unittest.TestCase):
-    def test_sin_conector_elegido_se_usa_el_unico_configurado(self) -> None:
-        uno = [{"id": "conector-x", "activo": True, "configurado": True}, {"id": "conector-y", "activo": False, "configurado": True}]
-        with patch.object(main.conectores, "listar", return_value=uno):
-            self.assertEqual(main._conector_unico(), "conector-x")
-        dos = [{"id": "conector-x", "activo": True, "configurado": True}, {"id": "conector-y", "activo": True, "configurado": True}]
-        with patch.object(main.conectores, "listar", return_value=dos):
-            self.assertIsNone(main._conector_unico())
+    def test_sin_conector_elegido_se_usa_el_por_defecto_o_el_unico_activo(self) -> None:
+        uno = [{"id": "conector-x", "activo": True}, {"id": "conector-y", "activo": False, "por_defecto": True}]
+        with patch.object(main.conectores, "_todos", return_value=uno):
+            self.assertEqual(main.conectores.para_envio(), ("conector-x", None))
+        dos = [{"id": "conector-x", "activo": True}, {"id": "conector-y", "activo": True}]
+        with patch.object(main.conectores, "_todos", return_value=dos):
+            clave, motivo = main.conectores.para_envio()
+            self.assertIsNone(clave)
+            self.assertIn("Por defecto", motivo)
+        with patch.object(main.conectores, "_todos", return_value=[*dos[:1], {**dos[1], "por_defecto": True}]):
+            self.assertEqual(main.conectores.para_envio(), ("conector-y", None))
 
 
 if __name__ == "__main__":

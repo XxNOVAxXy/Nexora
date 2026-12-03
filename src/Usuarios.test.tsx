@@ -379,18 +379,18 @@ describe('Mi perfil', () => {
 
 describe('Permisos por pestaña', () => {
   it('el menú muestra solo las pestañas del operador; Configuración aparece con una sola sección', async () => {
-    pintarApp('operador', '/perfil', ['envios', 'config.savedata'])
+    pintarApp('operador', '/perfil', ['envios', 'config.automatizacion'])
     const menu = await screen.findByRole('navigation')
     const enlaces = within(menu).getAllByRole('link').map((enlace) => enlace.textContent)
     expect(enlaces.some((texto) => texto?.includes('Envíos'))).toBe(true)
     expect(enlaces.some((texto) => texto?.includes('Configuración'))).toBe(true)
-    // Conectores es solo de administradores: tener Configuración → SaveData no la muestra.
+    // Conectores es solo de administradores: tener Configuración → Automatización no la muestra.
     for (const nombre of [/Correos/, /Extracción/, /Captura manual/, /^Correo$/, /Usuarios/, /Conectores/]) expect(within(menu).queryByRole('link', { name: nombre })).toBeNull()
   })
 
   it('un operador no entra a Conectores (solo administradores), ni por la URL vieja', async () => {
     for (const ruta of ['/conectores', '/configuracion/conectores']) {
-      pintarApp('operador', ruta, ['envios', 'config.savedata'])
+      pintarApp('operador', ruta, ['envios', 'config.automatizacion'])
       await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/envios'))
       expect(screen.getByRole('alert').textContent).toContain('Conectores')
       cleanup()
@@ -410,16 +410,16 @@ describe('Permisos por pestaña', () => {
   })
 
   it('Configuración lleva a la primera sección permitida y bloquea las demás', async () => {
-    pintarApp('operador', '/configuracion', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    pintarApp('operador', '/configuracion', ['config.automatizacion'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/automatizacion'))
     cleanup()
-    pintarApp('operador', '/configuracion/ia', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    pintarApp('operador', '/configuracion/ia', ['config.automatizacion'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/automatizacion'))
     expect(screen.getByRole('alert').textContent).toContain('Configuración de IA')
     cleanup()
     // La cuenta de correo (antes Configuración → Conexiones) es solo de administradores.
-    pintarApp('operador', '/configuracion/conexiones', ['config.savedata'])
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    pintarApp('operador', '/configuracion/conexiones', ['config.automatizacion'])
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/automatizacion'))
     expect(screen.getByRole('alert').textContent).toContain('Correo')
   })
 
@@ -453,9 +453,10 @@ describe('Permisos por pestaña', () => {
     expect((within(grupo).getByRole('checkbox', { name: 'Acceso (login) (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
     fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Extracción' }))
     expect((within(grupo).getByRole('checkbox', { name: 'Conectores (solo administradores)' }) as HTMLInputElement).disabled).toBe(true)
-    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'SaveData' }))
+    expect(within(grupo).queryByRole('checkbox', { name: 'SaveData' })).toBeNull()
+    fireEvent.click(within(grupo).getByRole('checkbox', { name: 'Automatización' }))
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Guardar cambios' }))
-    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', expect.objectContaining({ pestanas: ['correos', 'config.savedata'] })))
+    await waitFor(() => expect(api.editarUsuario).toHaveBeenCalledWith('2', expect.objectContaining({ pestanas: ['correos', 'config.automatizacion'] })))
     // Para un administrador no hay casillas: ve todo.
     fireEvent.click(within(await screen.findByRole('row', { name: 'Usuario admin@empresa.com' })).getByRole('button', { name: 'Editar Admin' }))
     expect(within(screen.getByRole('dialog')).queryAllByRole('checkbox')).toHaveLength(0)

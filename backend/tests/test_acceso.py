@@ -70,7 +70,7 @@ def test_apagado_por_defecto_no_pide_nada_y_todo_es_de_sistema(cliente: TestClie
     assert estado["habilitado"] is False and estado["autenticado"] is True
     assert estado["usuario"]["usuario"] == "sistema" and estado["usuario"]["sistema"] is True
     # Un endpoint cualquiera responde sin cookie (como hoy).
-    assert cliente.get("/api/savedata/config").status_code == 200
+    assert cliente.get("/api/acceso/pestanas").status_code == 200
     # Con el login apagado no se puede iniciar sesión.
     assert entrar(cliente).status_code == 409
 
@@ -107,7 +107,7 @@ def test_contrasena_corta_o_igual_al_usuario_se_rechaza(cliente: TestClient) -> 
 def test_encendido_sin_sesion_responde_401_salvo_salud_y_login(cliente: TestClient) -> None:
     crear_admin(cliente)
     encender(cliente)
-    respuesta = cliente.get("/api/savedata/config")
+    respuesta = cliente.get("/api/perfil")
     assert respuesta.status_code == 401
     assert respuesta.headers[CABECERA_SESION] == "requerida"
     assert respuesta.json()["detail"]["code"] == "sesion_requerida"
@@ -129,7 +129,7 @@ def test_login_pone_cookie_httponly_samesite_lax_y_logout_la_quita(cliente: Test
     assert "hash_contrasena" not in json.dumps(respuesta.json())
     cookie = respuesta.headers["set-cookie"]
     assert cookie.startswith(f"{COOKIE}=") and "HttpOnly" in cookie and "SameSite=lax" in cookie and "Path=/" in cookie
-    assert cliente.get("/api/savedata/config").status_code == 200
+    assert cliente.get("/api/perfil").status_code == 200
     assert cliente.get("/api/acceso/estado").json()["usuario"]["usuario"] == "admin"
     # El token no se guarda tal cual: solo su sha256.
     token = cliente.cookies.get(COOKIE)
@@ -139,7 +139,7 @@ def test_login_pone_cookie_httponly_samesite_lax_y_logout_la_quita(cliente: Test
     assert f'{COOKIE}=""' in salida.headers["set-cookie"] or "Max-Age=0" in salida.headers["set-cookie"]
     cliente.cookies.clear()
     cliente.cookies.set(COOKIE, token)  # la cookie vieja ya no sirve
-    assert cliente.get("/api/savedata/config").status_code == 401
+    assert cliente.get("/api/perfil").status_code == 401
     assert [e["codigo"] for e in eventos_acceso()][:2] == ["logout", "login_ok"]
 
 
@@ -215,17 +215,17 @@ def test_la_sesion_vence_por_inactividad(cliente: TestClient, reloj: Reloj) -> N
     # Usarla la mantiene viva (15 min por defecto entre una acción y otra).
     for _ in range(3):
         reloj.avanzar(minutes=14)
-        assert cliente.get("/api/savedata/config").status_code == 200
+        assert cliente.get("/api/perfil").status_code == 200
     reloj.avanzar(minutes=15, seconds=1)
-    respuesta = cliente.get("/api/savedata/config")
+    respuesta = cliente.get("/api/perfil")
     assert respuesta.status_code == 401 and respuesta.headers[CABECERA_SESION] == "vencida"
     # Configurable: con 30 minutos aguanta más.
     assert entrar(cliente).status_code == 200
     assert cliente.put("/api/acceso/config", json={"minutos_inactividad": 30}).status_code == 200
     reloj.avanzar(minutes=29)
-    assert cliente.get("/api/savedata/config").status_code == 200
+    assert cliente.get("/api/perfil").status_code == 200
     reloj.avanzar(minutes=31)
-    assert cliente.get("/api/savedata/config").status_code == 401
+    assert cliente.get("/api/perfil").status_code == 401
     assert entrar(cliente).status_code == 200
     for valor in (4, 241):
         assert cliente.put("/api/acceso/config", json={"minutos_inactividad": valor}).status_code == 422

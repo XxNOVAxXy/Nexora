@@ -5,21 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { EstadoAutomatico } from './services/automaticoApi'
 import type { GmailStatus } from './services/gmailApi'
 import type { GeminiStatus } from './services/geminiApi'
-import type { ConfigSaveData } from './services/savedataApi'
 import type { Conector } from './services/conectoresApi'
 
 let gmail: GmailStatus
 let gemini: GeminiStatus
-let savedata: ConfigSaveData
 let conectores: Conector[]
 let estadoAuto: EstadoAutomatico
 const { estadoMock, configurarMock } = vi.hoisted(() => ({ estadoMock: vi.fn(), configurarMock: vi.fn() }))
 vi.mock('./services/automaticoApi', () => ({ automaticoApi: { estado: estadoMock, configurar: configurarMock, configurarEnvio: vi.fn(), revisarAhora: vi.fn(), marcarAvisosLeidos: vi.fn(async () => undefined) } }))
 vi.mock('./services/geminiApi', () => ({ geminiApi: { status: vi.fn(async () => gemini), save: vi.fn(), disable: vi.fn(), probar: vi.fn() } }))
-vi.mock('./services/savedataApi', async (importOriginal) => {
-  const real = await importOriginal<typeof import('./services/savedataApi')>()
-  return { ...real, savedataApi: { ...real.savedataApi, config: vi.fn(async () => savedata), guardarConfig: vi.fn() } }
-})
 vi.mock('./services/conectoresApi', async (importOriginal) => {
   const real = await importOriginal<typeof import('./services/conectoresApi')>()
   return { ...real, conectoresApi: { ...real.conectoresApi, listar: vi.fn(async () => ({ conectores })) } }
@@ -70,7 +64,6 @@ const visible = (id: string) => !seccion(id).hidden
 beforeEach(() => {
   gmail = { connected: true, email: 'cuenta@example.com' } as GmailStatus
   gemini = { configured: true, enabled: true, model: 'gemini-3.5-flash-lite', maskedKey: 'AI…xyz' } as GeminiStatus
-  savedata = { sucursal_predeterminada: 3102, url_configurada: true, url: 'https://savedata.example/api' }
   conectores = [{ id: 'conector-savedata', nombre: 'SaveData', url: '', usa_savedata_url: true, url_efectiva: 'https://savedata.example/api', configurado: true, metodo: 'POST', headers: [], formato: 'json', envolver: true, campo_envoltura: 'data', validar_code: true, activo: true, predeterminado: true }]
   estadoAuto = estadoBase({ activo: true, activado_en: '2026-11-13T09:00:00Z' })
   estadoMock.mockImplementation(async () => estadoAuto)
@@ -81,19 +74,27 @@ afterEach(() => {
 })
 
 describe('Configuración por secciones', () => {
-  it('/configuracion y /settings abren la primera sección (SaveData); una sección desconocida también', async () => {
+  it('/configuracion y /settings abren la primera sección (Tipos de documento); una sección desconocida también', async () => {
     for (const ruta of ['/configuracion', '/settings', '/configuracion/no-existe']) {
       pintar(ruta)
-      await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
-      expect(enlace('SaveData').getAttribute('aria-current')).toBe('page')
-      expect(visible('savedata')).toBe(true)
+      await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/tipos-documento'))
+      expect(enlace('Tipos de documento').getAttribute('aria-current')).toBe('page')
+      expect(visible('tipos-documento')).toBe(true)
       cleanup()
     }
   })
 
+  it('SaveData ya no está en Configuración (todo sale del conector): su URL lleva a la primera sección', async () => {
+    pintar('/configuracion/savedata')
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/tipos-documento'))
+    expect(within(menu()).queryByRole('link', { name: /^SaveData/ })).toBeNull()
+    expect(screen.queryByText('Sucursal predeterminada')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Guardar sucursal' })).toBeNull()
+  })
+
   it('«Acceso» ya no está en Configuración (login siempre encendido): su URL lleva a la primera sección', async () => {
     pintar('/configuracion/acceso')
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/tipos-documento'))
     expect(within(menu()).queryByRole('link', { name: /^Acceso/ })).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Habilitar login' })).toBeNull()
   })
@@ -103,20 +104,20 @@ describe('Configuración por secciones', () => {
     await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/correos/correo'))
     expect(await screen.findByRole('heading', { name: 'Configuración de cuenta de correo' })).toBeTruthy()
     cleanup()
-    pintar('/configuracion/savedata')
+    pintar('/configuracion/ia')
     expect(within(menu()).queryByRole('link', { name: /^Conexiones/ })).toBeNull()
     expect(screen.queryByText('Conectar Gmail')).toBeNull()
   })
 
   it('el menú lleva a cada sección por URL, resalta la activa y Atrás regresa a la anterior', async () => {
-    pintar('/configuracion/savedata')
-    expect(await screen.findByRole('button', { name: 'Guardar sucursal' })).toBeTruthy()
+    pintar('/configuracion/tipos-documento')
+    expect(await screen.findByRole('tab', { name: 'Tipos y reglas' })).toBeTruthy()
     fireEvent.click(enlace('Configuración de IA'))
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/ia')
     expect(enlace('Configuración de IA').getAttribute('aria-current')).toBe('page')
-    expect(enlace('SaveData').getAttribute('aria-current')).toBeNull()
+    expect(enlace('Tipos de documento').getAttribute('aria-current')).toBeNull()
     expect(visible('ia')).toBe(true)
-    expect(visible('savedata')).toBe(false)
+    expect(visible('tipos-documento')).toBe(false)
     expect(await within(seccion('ia')).findByRole('button', { name: 'Probar conexión' })).toBeTruthy()
     fireEvent.click(enlace('Automatización'))
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/automatizacion')
@@ -125,7 +126,7 @@ describe('Configuración por secciones', () => {
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/ia')
     expect(visible('ia')).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Atrás del navegador' }))
-    expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata')
+    expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/tipos-documento')
   })
 
   it('cada tarjeta está en su sección; al cambiar de sección se conserva lo escrito', async () => {
@@ -134,32 +135,30 @@ describe('Configuración por secciones', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Tipos y reglas' }))
     expect(await screen.findByText('Estás configurando el tipo Estado de cuenta · código EC')).toBeTruthy()
     expect(await screen.findByRole('list', { name: 'Campos que se capturan' })).toBeTruthy()
-    fireEvent.click(enlace('SaveData'))
-    const sucursal = screen.getByPlaceholderText('Ej. 3102') as HTMLInputElement
-    await waitFor(() => expect(sucursal.value).toBe('3102'))
-    fireEvent.change(sucursal, { target: { value: '45' } })
+    fireEvent.click(enlace('Configuración de IA'))
+    const clave = () => seccion('ia').querySelector('input[type="password"]') as HTMLInputElement
+    await waitFor(() => expect(clave()).toBeTruthy())
+    fireEvent.change(clave(), { target: { value: 'clave-escrita' } })
     fireEvent.click(enlace('Automatización'))
-    fireEvent.click(enlace('SaveData'))
-    expect((screen.getByPlaceholderText('Ej. 3102') as HTMLInputElement).value).toBe('45')
+    fireEvent.click(enlace('Configuración de IA'))
+    expect(clave().value).toBe('clave-escrita')
   })
 
-  it('indicadores en verde: IA activa, URL configurada y automatización activa', async () => {
-    pintar('/configuracion/savedata')
+  it('indicadores en verde: IA activa y automatización activa', async () => {
+    pintar('/configuracion/ia')
     await waitFor(() => expect(indicador('ia')).toBe('ok'))
-    await waitFor(() => expect(indicador('savedata')).toBe('ok'))
+    expect(screen.queryByTestId('indicador-savedata')).toBeNull()
     await waitFor(() => expect(indicador('automatizacion')).toBe('ok'))
     expect(screen.queryByTestId('indicador-tipos-documento')).toBeNull()
     expect(screen.queryByTestId('indicador-conexiones')).toBeNull()
     expect(enlace('Automatización').textContent).toContain('Activa')
   })
 
-  it('indicadores en rojo: IA desactivada, sin URL y automatización en pausa', async () => {
+  it('indicadores en rojo: IA desactivada y automatización en pausa', async () => {
     gemini = { ...gemini, enabled: false }
-    savedata = { ...savedata, url_configurada: false, url: null }
     estadoAuto = estadoBase({ activo: false })
-    pintar('/configuracion/savedata')
+    pintar('/configuracion/ia')
     await waitFor(() => expect(indicador('ia')).toBe('error'))
-    await waitFor(() => expect(indicador('savedata')).toBe('error'))
     await waitFor(() => expect(indicador('automatizacion')).toBe('error'))
     expect(enlace('Automatización').textContent).toContain('En pausa')
   })
@@ -193,24 +192,23 @@ describe('Configuración por secciones', () => {
   })
 
   it('el menú principal lleva a Configuración y la barra superior muestra su título', async () => {
-    pintar('/configuracion/savedata')
+    pintar('/configuracion/ia')
     act(() => { fireEvent.click(screen.getByRole('link', { name: 'Configuración' })) })
-    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/savedata'))
+    await waitFor(() => expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/tipos-documento'))
     expect(screen.getByRole('heading', { level: 1, name: 'Configuración' })).toBeTruthy()
   })
 })
 
 describe('Conectores fuera de Configuración', () => {
-  it('Configuración → SaveData muestra solo la sucursal predeterminada y la URL; ya no lista conectores', async () => {
-    pintar('/configuracion/savedata')
-    await waitFor(() => expect((screen.getByPlaceholderText('Ej. 3102') as HTMLInputElement).value).toBe('3102'))
-    expect(within(seccion('savedata')).getByText('https://savedata.example/api')).toBeTruthy()
+  it('Configuración ya no lista conectores', async () => {
+    pintar('/configuracion/ia')
+    await screen.findByRole('navigation', { name: 'Secciones de configuración' })
     expect(within(menu()).queryByRole('link', { name: /^Conectores/ })).toBeNull()
     expect(screen.queryByRole('row', { name: 'Conector SaveData' })).toBeNull()
   })
 
   it('la barra lateral tiene Conectores debajo de Usuarios y abre su propia pantalla', async () => {
-    pintar('/configuracion/savedata')
+    pintar('/configuracion/ia')
     const lateral = screen.getAllByRole('navigation').find((nav) => within(nav).queryByRole('link', { name: 'Usuarios' }))!
     const nombres = within(lateral).getAllByRole('link').map((enlace) => enlace.textContent)
     expect(nombres.indexOf('Conectores')).toBe(nombres.indexOf('Usuarios') + 1)

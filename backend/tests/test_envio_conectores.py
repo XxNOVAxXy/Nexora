@@ -195,7 +195,8 @@ class EnvioSinEstructura(BaseApi):
         self.conectores.cambiar_activo(CONECTOR_SAVEDATA_ID, False)
         respuesta = self.enviar()
         self.assertEqual(respuesta.status_code, 503)
-        self.assertIn("desactivado", respuesta.json()["detail"]["message"])
+        # Sin conector elegido y sin ninguno activo: no hay a quién mandar.
+        self.assertIn("ningún conector activo", respuesta.json()["detail"]["message"])
         self.assertFalse(main._hay_destino())
         self.conectores.cambiar_activo(CONECTOR_SAVEDATA_ID, True)
         with patch.object(self.conectores, "savedata_url", lambda: ""):

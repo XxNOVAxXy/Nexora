@@ -76,14 +76,15 @@ def test_sin_sesion_todo_lo_que_no_es_publico_es_401(ids: dict[str, str]) -> Non
 
 
 def test_operador_lee_la_configuracion_pero_no_la_cambia(ana: TestClient, admin: TestClient) -> None:
-    assert ana.get("/api/savedata/config").status_code == 200
-    assert ana.put("/api/savedata/config", json={"sucursal_predeterminada": 1}).status_code == 403
+    assert ana.get("/api/acceso/pestanas").status_code == 200
+    assert ana.put("/api/conectores/conector-savedata/por-defecto", json={"por_defecto": True}).status_code == 403
+    assert ana.get("/api/savedata/config").status_code in {403, 404}
     assert ana.get("/api/acceso/config").status_code == 403
     assert ana.get("/api/usuarios").status_code == 403
     assert ana.get("/api/correo/configuracion").status_code == 403
     assert ana.put("/api/correo/configuracion", json={}).status_code == 403
     assert admin.get("/api/usuarios").status_code == 200
-    assert admin.put("/api/savedata/config", json={"sucursal_predeterminada": 1}).status_code == 200
+    assert admin.put("/api/conectores/conector-savedata/por-defecto", json={"por_defecto": True}).status_code == 200
 
 
 # --- Usuarios ----------------------------------------------------------------------------------------

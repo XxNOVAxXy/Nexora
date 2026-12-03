@@ -5,6 +5,7 @@
 - ``escribir(cuenta, tipo_id, datos)``: guarda la configuración y agrega las versiones nuevas (una versión guardada no
   cambia nunca).
 - ``usos(conector_id)`` → ``[(cuenta, tipo_id)]`` que mandan a ese conector.
+- ``claves()`` → ``[(cuenta, tipo_id)]`` de todas las configuraciones guardadas.
 
 ``CuerposDb``: tablas ``<prefijo>cuerpos`` y ``<prefijo>cuerpo_versiones`` (Alembic 0009). ``CuerposJson``:
 ``<datos>/cuerpos.json`` (modo json, pruebas).
@@ -67,6 +68,10 @@ class CuerposJson:
         with self._lock:
             return [(valor.get("cuenta", ""), valor.get("tipo_id", "")) for valor in self._leer()["cuerpos"].values() if valor.get("conector_id") == conector_id]
 
+    def claves(self) -> list[tuple[str, str]]:
+        with self._lock:
+            return [(valor.get("cuenta", ""), valor.get("tipo_id", "")) for valor in self._leer()["cuerpos"].values()]
+
 
 class CuerposDb:
     def __init__(self, sesiones: sessionmaker[Session]) -> None:
@@ -120,4 +125,10 @@ class CuerposDb:
             with self.sesiones.begin() as sesion:
                 filas = sesion.execute(select(Cuerpo.cuenta, Cuerpo.tipo_id).join(Conector, Conector.id == Cuerpo.conector_id).where(Conector.clave == conector_id)).all()
                 return [(fila[0], fila[1]) for fila in filas]
+        return self._envolver(buscar)
+
+    def claves(self) -> list[tuple[str, str]]:
+        def buscar() -> list[tuple[str, str]]:
+            with self.sesiones.begin() as sesion:
+                return [(fila[0], fila[1]) for fila in sesion.execute(select(Cuerpo.cuenta, Cuerpo.tipo_id)).all()]
         return self._envolver(buscar)

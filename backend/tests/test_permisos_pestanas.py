@@ -39,7 +39,7 @@ def _ruta_concreta(plantilla: str) -> str:
 # --- Catálogo y tabla de permisos ------------------------------------------------------------------
 
 def test_catalogo_compartido() -> None:
-    assert catalogo.IDS == ("correos", "extraccion", "captura", "envios", "correo.cuenta", "config.savedata", "config.tipos-documento",
+    assert catalogo.IDS == ("correos", "extraccion", "captura", "envios", "correo.cuenta", "config.tipos-documento",
                             "config.automatizacion", "config.ia", "config.acceso", "usuarios", "conectores")
     # Correos → Correo (la cuenta de correo) solo la ven los administradores.
     assert catalogo.SOLO_ADMIN == {"usuarios", "config.acceso", "config.ia", "correo.cuenta", "conectores"}
@@ -106,8 +106,8 @@ def test_un_operador_nuevo_recibe_las_predeterminadas_y_el_estado_las_dice(admin
     assert usuarios["ana"]["pestanas"] == list(catalogo.PREDETERMINADAS)
     assert usuarios["admin"]["pestanas"] == list(catalogo.IDS)
     # Con pestañas indicadas al crearlo.
-    luis = admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "config.savedata"]})
-    assert luis.status_code == 200 and luis.json()["usuario"]["pestanas"] == ["envios", "config.savedata"]
+    luis = admin.post("/api/usuarios", json={"usuario": "luis", "correo": "luis@empresa.test", "nombre": "Luis", "rol": "operador", "contrasena": CONTRASENA, "pestanas": ["envios", "config.automatizacion"]})
+    assert luis.status_code == 200 and luis.json()["usuario"]["pestanas"] == ["envios", "config.automatizacion"]
 
 
 @pytest.mark.parametrize("pestana", catalogo.ASIGNABLES)

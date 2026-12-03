@@ -1,7 +1,7 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0010_tipos_siniestro
+-- Versión de la estructura: 0011_conector_por_defecto
 --
 -- Crea las 12 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
@@ -172,14 +172,16 @@ CREATE TABLE `nexora_conectores` (
   `validar_code`     BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'La respuesta JSON trae code: 200 éxito, 404 el registro ya no existe',
   `activo`           BOOLEAN       NOT NULL DEFAULT TRUE COMMENT 'Si se le envía (1) o está desactivado (0)',
   `predeterminado`   BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'El conector SaveData que crea la migración (configuración de siempre)',
+  `por_defecto`      BOOLEAN       NOT NULL DEFAULT FALSE COMMENT 'El conector al que se envía cuando el tipo de documento no elige uno (solo uno en 1)',
   `creado`           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Fecha de alta (UTC)',
   `actualizado`      DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Último cambio del renglón (UTC)',
   CONSTRAINT `nexora_uq_conectores_clave`  UNIQUE (`clave`),
   CONSTRAINT `nexora_uq_conectores_nombre` UNIQUE (`nombre`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: conectores, servicios que reciben los datos de los documentos (SaveData y otros)';
--- El conector SaveData de siempre: POST, JSON dentro de "data", valida el code y toma la URL de SAVEDATA_URL.
-INSERT INTO `nexora_conectores` (`clave`, `nombre`, `url`, `usa_savedata_url`, `metodo`, `headers`, `formato`, `envolver`, `campo_envoltura`, `validar_code`, `activo`, `predeterminado`)
-VALUES ('conector-savedata', 'SaveData', NULL, TRUE, 'POST', '[]', 'json', TRUE, 'data', TRUE, TRUE, TRUE);
+-- El conector SaveData de siempre: POST, JSON dentro de "data", valida el code y toma la URL de SAVEDATA_URL (Nexora la
+-- escribe en la URL del conector al arrancar). Es el conector «Por defecto».
+INSERT INTO `nexora_conectores` (`clave`, `nombre`, `url`, `usa_savedata_url`, `metodo`, `headers`, `formato`, `envolver`, `campo_envoltura`, `validar_code`, `activo`, `predeterminado`, `por_defecto`)
+VALUES ('conector-savedata', 'SaveData', NULL, TRUE, 'POST', '[]', 'json', TRUE, 'data', TRUE, TRUE, TRUE, TRUE);
 
 -- 9. ESTRUCTURA DEL CUERPO POR TIPO DE DOCUMENTO (mapeo manual) y sus versiones ---------------------------------------
 CREATE TABLE `nexora_cuerpos` (
@@ -242,4 +244,4 @@ CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0010_tipos_siniestro');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0011_conector_por_defecto');

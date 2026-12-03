@@ -176,7 +176,7 @@ function ModalConector({ conector, onCerrar, onGuardado }: { conector: Conector 
 type Confirmacion = { conector: Conector; accion: 'desactivar' | 'activar' | 'eliminar' }
 const PREGUNTAS: Record<Confirmacion['accion'], string> = { desactivar: '¿Deseas desactivar el conector?', activar: '¿Deseas activar el conector?', eliminar: '¿Deseas eliminar el conector?' }
 const DETALLES: Record<Confirmacion['accion'], string> = {
-  desactivar: 'No se le enviará nada mientras esté inactivo. Después lo puedes activar o eliminar.',
+  desactivar: 'No se le enviará nada mientras esté inactivo (si es el de por defecto, deja de serlo). Después lo puedes activar o eliminar.',
   activar: 'Volverá a recibir los envíos de los tipos de documento que lo usen.',
   eliminar: 'Se borra su configuración (incluidos los headers). Los envíos ya hechos se conservan en el historial.',
 }
@@ -213,6 +213,18 @@ export function ConectoresSeccion({ onConectores }: { onConectores?: (conectores
     } catch (motivo) { setAviso({ ok: false, texto: mensaje(motivo, 'No se pudo completar la acción.') }) } finally { setOcupado(false); setConfirmacion(null) }
   }
 
+  /** Check «Por defecto»: solo uno; al marcar otro, el backend desmarca el anterior. */
+  const cambiarPorDefecto = async (conector: Conector, marcado: boolean) => {
+    setOcupado(true)
+    setAviso(null)
+    try {
+      const { conectores } = await conectoresApi.porDefecto(conector.id, marcado)
+      setLista(conectores)
+      onConectores?.(conectores)
+      setAviso({ ok: true, texto: marcado ? `«${conector.nombre}» es ahora el conector por defecto.` : `«${conector.nombre}» ya no es el conector por defecto.` })
+    } catch (motivo) { setAviso({ ok: false, texto: mensaje(motivo, 'No se pudo cambiar el conector por defecto.') }) } finally { setOcupado(false) }
+  }
+
   const boton = (conector: Conector, accion: Confirmacion['accion'], etiqueta: string, icono: ReactNode, clase = '') =>
     <button type="button" className={`btn-soft py-1.5 text-xs ${clase}`} disabled={ocupado} aria-label={`${etiqueta} ${conector.nombre}`} onClick={() => { setAviso(null); setConfirmacion({ conector, accion }) }}>{icono}{etiqueta}</button>
 
@@ -229,9 +241,9 @@ export function ConectoresSeccion({ onConectores }: { onConectores?: (conectores
       </div>
       {lista === null ? <div className="flex items-center gap-2 p-5 text-sm text-slate-400"><Loader2 size={16} className="animate-spin" />Cargando…</div>
         : lista.length === 0 ? <div className="p-5 text-sm text-slate-500">Todavía no hay conectores.</div>
-        : <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm">
+        : <div className="overflow-x-auto"><table className="w-full min-w-[800px] text-left text-sm">
           <thead><tr className="border-b border-slate-100 text-[10px] font-bold uppercase tracking-[0.12em] text-slate-400">
-            <th scope="col" className="px-5 py-2.5">Nombre</th><th scope="col" className="px-3 py-2.5">Destino</th><th scope="col" className="px-3 py-2.5">Cuerpo</th><th scope="col" className="px-3 py-2.5">Estatus</th><th scope="col" className="px-5 py-2.5 text-right">Acciones</th>
+            <th scope="col" className="px-5 py-2.5">Nombre</th><th scope="col" className="px-3 py-2.5">Destino</th><th scope="col" className="px-3 py-2.5">Cuerpo</th><th scope="col" className="px-3 py-2.5">Estatus</th><th scope="col" className="px-3 py-2.5 text-center">Por defecto</th><th scope="col" className="px-5 py-2.5 text-right">Acciones</th>
           </tr></thead>
           <tbody className="divide-y divide-slate-100">{lista.map((conector) => <tr key={conector.id} aria-label={`Conector ${conector.nombre}`} className="align-middle">
             <td className="px-5 py-3"><div className="font-semibold text-ink">{conector.nombre}</div>{conector.predeterminado && <span className="text-[10px] font-semibold text-slate-400">Configuración de siempre</span>}</td>
@@ -241,6 +253,9 @@ export function ConectoresSeccion({ onConectores }: { onConectores?: (conectores
               {conector.headers.length > 0 && <div className="mt-0.5 text-[10px] text-slate-400">{conector.headers.length} header{conector.headers.length === 1 ? '' : 's'}{conector.headers.some((header) => header.sensible) ? ' (con sensibles)' : ''}</div>}</td>
             <td className="px-3 py-3 text-xs text-slate-600">{ETIQUETA_FORMATO[conector.formato]}{conector.envolver ? ` dentro de "${conector.campo_envoltura}"` : ''}</td>
             <td className="px-3 py-3"><span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${conector.activo ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{conector.activo ? 'Activo' : 'Inactivo'}</span></td>
+            <td className="px-3 py-3 text-center"><input type="checkbox" className="h-4 w-4 accent-emerald-600" checked={Boolean(conector.por_defecto)} disabled={ocupado || (!conector.activo && !conector.por_defecto)}
+              aria-label={`Por defecto: ${conector.nombre}`} title={conector.activo ? 'A este conector se envía cuando el tipo de documento no elige uno' : 'Activa el conector para marcarlo por defecto'}
+              onChange={(evento) => void cambiarPorDefecto(conector, evento.target.checked)} /></td>
             <td className="px-5 py-3"><div className="flex flex-wrap justify-end gap-1.5">
               {/* Activo: Editar y Desactivar. Inactivo: Editar, Activar y Eliminar. */}
               <button type="button" className="btn-soft py-1.5 text-xs" disabled={ocupado} aria-label={`Editar ${conector.nombre}`} onClick={() => { setAviso(null); setModal({ conector }) }}><Pencil size={13} />Editar</button>

@@ -1,6 +1,6 @@
 """Dónde se guardan los conectores. La misma interfaz en los dos modos (``todos``, ``guardar``, ``borrar``) con el formato
 interno de ``conectores.py``: ``{id, nombre, url, usa_savedata_url, metodo, headers, formato, envolver, campo_envoltura,
-validar_code, activo, predeterminado, creado, actualizado}`` (``id`` es la clave pública: ``conector-savedata``…).
+validar_code, activo, predeterminado, por_defecto, creado, actualizado}`` (``id`` es la clave pública: ``conector-savedata``…).
 
 - ``ConectoresDb``: tabla ``<prefijo>conectores`` (Alembic 0008, que crea SaveData). La primera vez que se usa, si existe
   ``<datos>/conectores.json`` (de cuando se guardaban en archivo), lo importa (por clave: no duplica) y lo renombra a
@@ -25,7 +25,7 @@ from ..db import Conector, a_iso, a_utc, ahora_utc
 
 logger = logging.getLogger("nexora.repos.conectores")
 
-CAMPOS = ("nombre", "url", "usa_savedata_url", "metodo", "headers", "formato", "envolver", "campo_envoltura", "validar_code", "activo", "predeterminado")
+CAMPOS = ("nombre", "url", "usa_savedata_url", "metodo", "headers", "formato", "envolver", "campo_envoltura", "validar_code", "activo", "predeterminado", "por_defecto")
 
 
 def _ahora() -> str:
@@ -43,7 +43,7 @@ def conector_savedata(ahora: str | None = None) -> dict[str, Any]:
     momento = ahora or _ahora()
     return {"id": "conector-savedata", "nombre": "SaveData", "url": "", "usa_savedata_url": True, "metodo": "POST", "headers": [],
             "formato": "json", "envolver": True, "campo_envoltura": "data", "validar_code": True, "activo": True,
-            "predeterminado": True, "creado": momento, "actualizado": momento}
+            "predeterminado": True, "por_defecto": True, "creado": momento, "actualizado": momento}
 
 
 class FaltaMigracion(RuntimeError):
@@ -69,6 +69,16 @@ class ConectoresJson:
             if not any(item.get("id") == "conector-savedata" for item in datos["conectores"]):
                 datos["conectores"].insert(0, conector_savedata())
             datos["sembrado"] = True
+            datos["por_defecto"] = True
+            try:
+                _escribir_atomico(self.ruta, datos)
+            except OSError as error:
+                logger.warning("No se pudo guardar conectores.json: %s", error)
+        if not datos.get("por_defecto"):
+            # Igual que la migración 0011: SaveData queda «Por defecto» si está activo (una sola vez).
+            for item in datos["conectores"]:
+                item["por_defecto"] = bool(item.get("id") == "conector-savedata" and item.get("activo", True))
+            datos["por_defecto"] = True
             try:
                 _escribir_atomico(self.ruta, datos)
             except OSError as error:
@@ -110,6 +120,7 @@ class ConectoresDb:
         return {"id": fila.clave, "nombre": fila.nombre, "url": fila.url or "", "usa_savedata_url": bool(fila.usa_savedata_url), "metodo": fila.metodo,
                 "headers": list(fila.headers or []), "formato": fila.formato, "envolver": bool(fila.envolver), "campo_envoltura": fila.campo_envoltura,
                 "validar_code": bool(fila.validar_code), "activo": bool(fila.activo), "predeterminado": bool(fila.predeterminado),
+                "por_defecto": bool(fila.por_defecto),
                 "creado": a_iso(fila.creado), "actualizado": a_iso(fila.actualizado), "_fila": fila.id}
 
     @staticmethod

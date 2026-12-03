@@ -129,7 +129,7 @@ describe('sesionFetch: cabeceras de inactividad', () => {
       dispatchEvent: (evento: Event) => { eventos.push(evento); return true },
     }
     instalarSesionEnFetch(objetivo, '/api')
-    await objetivo.fetch('/api/savedata/config')
+    await objetivo.fetch('/api/conectores')
     expect(eventos.map((evento) => [evento.type, (evento as CustomEvent).detail])).toEqual([[EVENTO_VENCE_EN, 42], [EVENTO_SESION, 'vencida']])
   })
 

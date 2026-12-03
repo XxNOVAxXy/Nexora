@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conector } from './services/conectoresApi'
 
-const api = vi.hoisted(() => ({ listar: vi.fn(), crear: vi.fn(), editar: vi.fn(), activar: vi.fn(), eliminar: vi.fn(), probar: vi.fn() }))
+const api = vi.hoisted(() => ({ listar: vi.fn(), crear: vi.fn(), editar: vi.fn(), activar: vi.fn(), porDefecto: vi.fn(), eliminar: vi.fn(), probar: vi.fn() }))
 vi.mock('./services/conectoresApi', async (importOriginal) => {
   const real = await importOriginal<typeof import('./services/conectoresApi')>()
   return { ...real, conectoresApi: api }
@@ -22,6 +22,24 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('Conectores', () => {
+  it('check «Por defecto»: uno solo; al marcar otro se desmarca el anterior y un inactivo no se puede marcar', async () => {
+    const tercero: Conector = { ...erp, id: 'conector-crm', nombre: 'CRM', activo: true, headers: [] }
+    api.listar.mockResolvedValue({ conectores: [{ ...savedata, por_defecto: true }, erp, tercero] })
+    render(<ConectoresSeccion />)
+    const check = (nombre: string) => screen.getByRole('checkbox', { name: `Por defecto: ${nombre}` }) as HTMLInputElement
+    await screen.findByRole('row', { name: 'Conector CRM' })
+    expect(screen.getByRole('columnheader', { name: 'Por defecto' })).toBeTruthy()
+    expect(check('SaveData').checked).toBe(true)
+    expect(check('CRM').checked).toBe(false)
+    expect(check('ERP').disabled).toBe(true)
+    api.porDefecto.mockResolvedValue({ conectores: [savedata, erp, { ...tercero, por_defecto: true }] })
+    fireEvent.click(check('CRM'))
+    await waitFor(() => expect(api.porDefecto).toHaveBeenCalledWith('conector-crm', true))
+    await waitFor(() => expect(check('CRM').checked).toBe(true))
+    expect(check('SaveData').checked).toBe(false)
+    expect(screen.getByRole('status').textContent).toBe('«CRM» es ahora el conector por defecto.')
+  })
+
   it('el tablero muestra SaveData con su configuración de siempre y las acciones según el estatus', async () => {
     render(<ConectoresSeccion />)
     const fila = await screen.findByRole('row', { name: 'Conector SaveData' })

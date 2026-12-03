@@ -171,7 +171,7 @@ def test_cada_respuesta_con_sesion_dice_cuanto_queda(cliente: TestClient, reloj_
     reloj_http.avanzar(minutes=5)
     respuesta = cliente.get("/api/automatico/estado", headers=AUTOMATICA)
     assert respuesta.headers[CABECERA_VENCE] == str(10 * 60)
-    respuesta = cliente.get("/api/savedata/config")
+    respuesta = cliente.get("/api/perfil")
     assert respuesta.status_code == 200 and respuesta.headers[CABECERA_VENCE] == str(15 * 60)
 
 

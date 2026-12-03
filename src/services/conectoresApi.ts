@@ -30,6 +30,8 @@ export type Conector = {
   validar_code: boolean
   activo: boolean
   predeterminado?: boolean
+  /** «Por defecto»: a este se envía cuando el tipo de documento no elige conector (solo uno). */
+  por_defecto?: boolean
   creado?: string
   actualizado?: string
 }
@@ -86,6 +88,7 @@ export const conectoresApi = {
   crear: (datos: ConectorEntrada) => request<{ conector: Conector }>('/conectores', { method: 'POST', body: JSON.stringify(datos) }),
   editar: (id: string, datos: ConectorEntrada) => request<{ conector: Conector }>(ruta(id), { method: 'PUT', body: JSON.stringify(datos) }),
   activar: (id: string, activo: boolean) => request<{ conector: Conector }>(`${ruta(id)}/activo`, { method: 'PUT', body: JSON.stringify({ activo }) }),
+  porDefecto: (id: string, porDefecto: boolean) => request<{ conectores: Conector[] }>(`${ruta(id)}/por-defecto`, { method: 'PUT', body: JSON.stringify({ por_defecto: porDefecto }) }),
   eliminar: (id: string) => request<{ eliminado: boolean }>(ruta(id), { method: 'DELETE' }),
   /** Manda un cuerpo de ejemplo con lo que está en el formulario (aunque no se haya guardado). */
   probar: (datos: ConectorEntrada, conectorId: string | null, cuerpo: string | null) =>

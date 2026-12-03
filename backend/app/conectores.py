@@ -120,6 +120,8 @@ class ConectorRequest(BaseModel):
     campo_envoltura: str = Field(default="data", max_length=60)
     validar_code: bool = False
     activo: bool = True
+    # «Por defecto»: None = como estaba (editar no lo cambia). Solo uno puede serlo.
+    por_defecto: bool | None = None
 
     @field_validator("nombre")
     @classmethod
@@ -588,11 +590,28 @@ class AlmacenConectores:
                 "formato": solicitud.formato, "envolver": solicitud.envolver, "campo_envoltura": solicitud.campo_envoltura,
                 "validar_code": solicitud.validar_code, "activo": solicitud.activo, "actualizado": ahora,
             }
+            por_defecto = bool((actual or {}).get("por_defecto")) if solicitud.por_defecto is None else solicitud.por_defecto
+            if por_defecto and not solicitud.activo:
+                if solicitud.por_defecto:
+                    raise ConectorInvalido("Un conector desactivado no puede ser el de por defecto.", 422, "por_defecto_inactivo")
+                por_defecto = False
+            valores["por_defecto"] = por_defecto
             if actual is None:
                 actual = {"id": f"conector-{uuid.uuid4().hex[:10]}", "creado": ahora, "predeterminado": False, **valores}
             else:
                 actual.update(valores)
-            return self.publico(self.repo.guardar(actual))
+            guardado = self.repo.guardar(actual)
+            if por_defecto:
+                self._quitar_por_defecto(conectores, excepto=guardado["id"])
+            return self.publico(guardado)
+
+    def _quitar_por_defecto(self, conectores: list[dict[str, Any]], excepto: str) -> None:
+        """Solo uno es «Por defecto»: al marcar otro se desmarca el anterior."""
+        for item in conectores:
+            if item.get("id") != excepto and item.get("por_defecto"):
+                item["por_defecto"] = False
+                item["actualizado"] = _ahora()
+                self.repo.guardar(item)
 
     def cambiar_activo(self, conector_id: str, activo: bool) -> dict[str, Any]:
         with self._lock:
@@ -600,8 +619,42 @@ class AlmacenConectores:
             if actual is None:
                 raise ConectorInvalido("El conector ya no existe.", 404, "conector_no_existe")
             actual["activo"] = activo
+            if not activo:
+                # Desactivado ya no recibe envíos: deja de ser el de por defecto.
+                actual["por_defecto"] = False
             actual["actualizado"] = _ahora()
             return self.publico(self.repo.guardar(actual))
+
+    def cambiar_por_defecto(self, conector_id: str, por_defecto: bool) -> list[dict[str, Any]]:
+        """Marca (o desmarca) el conector «Por defecto»; marcarlo desmarca al anterior. Devuelve la lista completa."""
+        with self._lock:
+            conectores = self._todos()
+            actual = next((item for item in conectores if item.get("id") == conector_id), None)
+            if actual is None:
+                raise ConectorInvalido("El conector ya no existe.", 404, "conector_no_existe")
+            if por_defecto and not actual.get("activo", True):
+                raise ConectorInvalido("Activa el conector antes de marcarlo como «Por defecto».", 422, "por_defecto_inactivo")
+            actual["por_defecto"] = por_defecto
+            actual["actualizado"] = _ahora()
+            self.repo.guardar(actual)
+            if por_defecto:
+                self._quitar_por_defecto(conectores, excepto=conector_id)
+            return [self.publico(item) for item in self._todos()]
+
+    def para_envio(self) -> tuple[str | None, str | None]:
+        """(id, motivo) del conector que usa el envío cuando el tipo de documento no elige uno: el «Por defecto» (si está
+        activo); si no hay, el único activo. Sin ninguno de los dos, ``motivo`` dice qué hacer."""
+        with self._lock:
+            conectores = self._todos()
+        activos = [item for item in conectores if item.get("activo", True)]
+        defecto = next((item for item in activos if item.get("por_defecto")), None)
+        if defecto is not None:
+            return defecto["id"], None
+        if len(activos) == 1:
+            return activos[0]["id"], None
+        if not activos:
+            return None, "No hay ningún conector activo: activa uno en Conectores."
+        return None, "Hay varios conectores activos y ninguno «Por defecto»: márcalo en Conectores (o elige el conector del tipo de documento)."
 
     def eliminar(self, conector_id: str, en_uso: Callable[[str], list[str]] = lambda _id: []) -> None:
         """Solo un conector inactivo y que ningún tipo de documento use."""

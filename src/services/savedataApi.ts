@@ -7,9 +7,7 @@ import { ErrorApi, type EstadoExtraccion, type ExtraccionGuardada, type IntentoE
 
 import { API_URL } from './apiBase'
 
-export type ConfigSaveData = { sucursal_predeterminada: number | null; url_configurada: boolean; url: string | null }
-
-export type DatosEnvio = { sucursal: number; articulo: string; carga_inicial: boolean }
+export type DatosEnvio = { articulo: string; carga_inicial: boolean }
 
 export type VistaPreviaEnvio = {
   /** Cuerpo exacto que se enviaría a SaveData. */
@@ -147,9 +145,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 const ruta = (messageId: string, partId: string) => `/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/enviar`
 
 export const savedataApi = {
-  config: () => request<ConfigSaveData>('/savedata/config'),
   historial: () => request<{ documentos: DocumentoEnviado[] }>('/envios'),
-  guardarConfig: (sucursal: number | null) => request<ConfigSaveData>('/savedata/config', { method: 'PUT', body: JSON.stringify({ sucursal_predeterminada: sucursal }) }),
   vistaPrevia: (messageId: string, partId: string, datos: DatosEnvio, signal?: AbortSignal) =>
     request<VistaPreviaEnvio>(`${ruta(messageId, partId)}/vista-previa`, { method: 'POST', body: JSON.stringify(datos), signal }),
   /** Pide a SaveData borrar el registro de este documento (mismo Id). */
