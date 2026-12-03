@@ -42,6 +42,19 @@ os.environ["NEXORA_LLAVE_CIFRADO"] = ""
 os.environ["NEXORA_MODO_PREDETERMINADO"] = "ia"
 
 
+_LLAVE_IA_PRUEBAS = "pZ0c3bL1sK6m7v8Q9wE0rT1yU2iO3pA4sD5fG6hJ7kM="
+
+
+@pytest.fixture(autouse=True)
+def _llave_ia_de_prueba(monkeypatch):
+    """La API key de la IA se guarda cifrada: las pruebas usan una llave Fernet de prueba (nunca la del .env). Las que
+    prueban «sin llave» pasan su propio cifrador a GeminiSettings."""
+    from backend.app import gemini
+    from backend.app.seguridad import Cifrador
+
+    monkeypatch.setattr(gemini, "_cifrador_predeterminado", lambda: Cifrador(_LLAVE_IA_PRUEBAS))
+
+
 @pytest.fixture(autouse=True)
 def _acceso_temporal(_recepcion_temporal):
     """Login apagado y en archivos temporales (nunca backend/data/acceso real). Las pruebas del login lo encienden."""

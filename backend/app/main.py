@@ -79,6 +79,8 @@ async def lifespan(_: FastAPI):
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
     # 0011: la sucursal predeterminada y SAVEDATA_URL pasan al conector (Configuración → SaveData ya no existe).
     migracion_savedata.migrar(settings.savedata_settings_path, conectores, cuerpos, settings.savedata_url)
+    # La API key de la IA que quedaba en texto plano en gemini_settings.json se cifra (NEXORA_LLAVE_CIFRADO).
+    gemini.migrar_llave()
     automatico.iniciar()
     try:
         yield
@@ -323,7 +325,15 @@ def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
     if api_key is None and not gemini.status()["configured"]:
         raise HTTPException(status_code=422, detail="Escribe una API key de Gemini para activar la integracion.")
     logger.info("Gemini configuration saved with model=%s new_key=%s", model, api_key is not None)
-    return gemini.save(api_key, model)
+    return _guardar_config_ia(lambda: gemini.save(api_key, model))
+
+
+def _guardar_config_ia(guardar: Any) -> dict[str, Any]:
+    """Guarda la configuración de IA; sin NEXORA_LLAVE_CIFRADO la key no se guarda (422 ``sin_llave``)."""
+    try:
+        return guardar()
+    except GeminiRequestError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
 
 
 class GeminiProbarRequest(BaseModel):
@@ -367,13 +377,13 @@ class CompararAutoRequest(BaseModel):
 def configurar_comparar_auto(payload: CompararAutoRequest) -> dict[str, Any]:
     """Configuración de IA > «Comparar automáticamente con IA»: el ciclo compara el mapeo manual con la IA."""
     logger.info("Comparacion automatica con IA: %s", "encendida" if payload.activo else "apagada")
-    return gemini.guardar_comparar_auto(payload.activo)
+    return _guardar_config_ia(lambda: gemini.guardar_comparar_auto(payload.activo))
 
 
 @app.delete("/api/gemini/config")
 def disable_gemini_config() -> dict[str, Any]:
     logger.info("Gemini integration disabled")
-    return gemini.disable()
+    return _guardar_config_ia(gemini.disable)
 
 
 @app.post("/api/gemini/extract")

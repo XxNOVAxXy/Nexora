@@ -8,20 +8,23 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from backend.app import main
 from backend.app.gemini import GeminiSettings
+from backend.app.seguridad import Cifrador
 
 
 CLAVE = "AIzaClaveDePrueba-1234567890"
+LLAVE = Fernet.generate_key().decode()
 
 
 class _Base(unittest.TestCase):
     def setUp(self) -> None:
         self.directorio = tempfile.TemporaryDirectory()
         self.ruta = Path(self.directorio.name) / "gemini.json"
-        self.parche = patch.object(main, "gemini", GeminiSettings(self.ruta))
+        self.parche = patch.object(main, "gemini", GeminiSettings(self.ruta, cifrador=lambda: Cifrador(LLAVE)))
         self.parche.start()
         # Sin archivo, GeminiSettings lee la key del entorno: se aísla para que la prueba no dependa del .env.
         self.entorno = patch.dict(os.environ, {"GOOGLE_GEMINI_API_KEY": "", "GEMINI_API_KEY": ""})
@@ -34,7 +37,15 @@ class _Base(unittest.TestCase):
         self.directorio.cleanup()
 
     def guardado(self) -> dict[str, object]:
-        return json.loads(self.ruta.read_text(encoding="utf-8"))
+        """Lo que hay en el archivo, con la key descifrada en ``apiKey``. La key nunca está en texto plano."""
+        texto = self.ruta.read_text(encoding="utf-8")
+        crudo = json.loads(texto)
+        self.assertNotIn("apiKey", crudo)
+        valores = {clave: valor for clave, valor in crudo.items() if clave != "apiKeyCifrada"}
+        if crudo.get("apiKeyCifrada"):
+            self.assertNotIn(Cifrador(LLAVE).descifrar(crudo["apiKeyCifrada"]), texto)
+            valores["apiKey"] = Cifrador(LLAVE).descifrar(crudo["apiKeyCifrada"])
+        return valores
 
 
 class CambioDeModeloTests(_Base):
@@ -145,6 +156,53 @@ class ProbarConexionTests(_Base):
 
     def test_status_indica_el_proveedor(self) -> None:
         self.assertEqual(self.cliente.get("/api/gemini/status").json()["proveedor"], "gemini")
+
+
+class LlaveCifradaTests(_Base):
+    """Punto 1: la API key va cifrada con NEXORA_LLAVE_CIFRADO; la de texto plano se migra."""
+
+    def test_guardar_cifra_la_key(self) -> None:
+        self.assertEqual(self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"}).status_code, 200)
+        texto = self.ruta.read_text(encoding="utf-8")
+        self.assertNotIn(CLAVE, texto)
+        self.assertNotIn(CLAVE[4:-4], texto)
+        self.assertEqual(self.guardado()["apiKey"], CLAVE)
+        self.assertTrue(self.cliente.get("/api/gemini/status").json()["configured"])
+
+    def test_migra_la_key_en_texto_plano_sin_perderla(self) -> None:
+        self.ruta.write_text(json.dumps({"apiKey": CLAVE, "model": "modelo-a", "enabled": True, "compararAuto": False}), encoding="utf-8")
+        self.assertTrue(main.gemini.migrar_llave())
+        self.assertNotIn(CLAVE, self.ruta.read_text(encoding="utf-8"))
+        self.assertEqual(self.guardado(), {"apiKey": CLAVE, "model": "modelo-a", "enabled": True, "compararAuto": False})
+        estado = self.cliente.get("/api/gemini/status").json()
+        self.assertEqual((estado["enabled"], estado["maskedKey"]), (True, f"....{CLAVE[-4:]}"))
+        # Ya migrada: no se repite.
+        self.assertFalse(main.gemini.migrar_llave())
+
+    def test_leer_la_key_en_texto_plano_tambien_la_migra(self) -> None:
+        self.ruta.write_text(json.dumps({"apiKey": CLAVE, "model": "modelo-a", "enabled": True}), encoding="utf-8")
+        self.assertTrue(self.cliente.get("/api/gemini/status").json()["configured"])
+        self.assertNotIn(CLAVE, self.ruta.read_text(encoding="utf-8"))
+
+    def test_sin_llave_de_cifrado_no_guarda_la_key(self) -> None:
+        sin_llave = GeminiSettings(self.ruta, cifrador=lambda: Cifrador(""))
+        with patch.object(main, "gemini", sin_llave):
+            r = self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"})
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["detail"]["code"], "sin_llave")
+        self.assertFalse(self.ruta.exists())
+        self.assertNotIn(CLAVE, r.text)
+
+    def test_sin_llave_la_key_vieja_sigue_funcionando_en_texto_plano(self) -> None:
+        self.ruta.write_text(json.dumps({"apiKey": CLAVE, "model": "modelo-a", "enabled": True}), encoding="utf-8")
+        sin_llave = GeminiSettings(self.ruta, cifrador=lambda: Cifrador(""))
+        self.assertFalse(sin_llave.migrar_llave())
+        self.assertTrue(sin_llave.status()["enabled"])
+
+    def test_otra_llave_de_cifrado_deja_la_ia_sin_configurar(self) -> None:
+        self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"})
+        otra = GeminiSettings(self.ruta, cifrador=lambda: Cifrador(Fernet.generate_key().decode()))
+        self.assertEqual((otra.status()["configured"], otra.status()["maskedKey"]), (False, None))
 
 
 if __name__ == "__main__":

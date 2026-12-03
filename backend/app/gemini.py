@@ -204,9 +204,21 @@ class StatementExtraction(BaseModel):
     notas: list[str] = Field(default_factory=list)
 
 
+def _cifrador_predeterminado() -> Any:
+    from .seguridad import Cifrador
+
+    return Cifrador(settings.llave_cifrado)
+
+
 class GeminiSettings:
-    def __init__(self, path: Path | None = None) -> None:
+    """Configuración de la IA en ``<datos>/gemini_settings.json``. La API key nunca se guarda en texto plano: va cifrada
+    con Fernet (``NEXORA_LLAVE_CIFRADO``) en ``apiKeyCifrada``; ``_read`` la entrega descifrada solo en memoria."""
+
+    def __init__(self, path: Path | None = None, cifrador: Any = None) -> None:
         self.path = path or settings.gemini_settings_path
+        # Fábrica del Cifrador (se crea en cada uso: así las pruebas y un cambio de llave no requieren reiniciar).
+        self._fabrica_cifrador = cifrador
+        self._archivo_lock = threading.RLock()
         self._lock = threading.Lock()
         self._cache: dict[str, dict[str, Any]] = {}
         self._inflight: dict[str, threading.Event] = {}
@@ -478,20 +490,80 @@ class GeminiSettings:
         return {"ejemplo": ejemplo, "modelo": usado}
 
     def _read(self) -> dict[str, Any]:
-        if self.path.exists():
+        with self._archivo_lock:
+            if not self.path.exists():
+                return {
+                    "apiKey": os.getenv("GOOGLE_GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
+                    "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
+                    "enabled": False,
+                }
             try:
-                return json.loads(self.path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
+                guardado = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
                 return {}
-        return {
-            "apiKey": os.getenv("GOOGLE_GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
-            "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
-            "enabled": False,
-        }
+            if not isinstance(guardado, dict):
+                return {}
+            if guardado.get("apiKey"):
+                # Archivo de antes del cifrado: la key en texto plano se cifra ahora (si hay llave) y desaparece del archivo.
+                self._migrar_texto_plano(guardado)
+                return dict(guardado)
+            valores = {clave: valor for clave, valor in guardado.items() if clave != "apiKeyCifrada"}
+            valores["apiKey"] = self._descifrar(guardado.get("apiKeyCifrada"))
+            return valores
+
+    def _cifrador(self) -> Any:
+        return (self._fabrica_cifrador or _cifrador_predeterminado)()
+
+    def _descifrar(self, token: Any) -> str:
+        if not isinstance(token, str) or not token:
+            return ""
+        from .seguridad import CredencialIlegible, LlaveCifradoInvalida
+
+        try:
+            return self._cifrador().descifrar(token)
+        except (CredencialIlegible, LlaveCifradoInvalida) as error:
+            # Sin la llave correcta la key no sirve: la IA queda «sin configurar» hasta guardar una key nueva.
+            logger.warning("La API key de la IA no se puede descifrar: %s", error)
+            return ""
+
+    def _migrar_texto_plano(self, guardado: dict[str, Any]) -> bool:
+        """Cifra la key que estaba en texto plano y reescribe el archivo sin ella. Sin llave de cifrado, la deja como
+        está (y avisa en el log) para no dejar la IA sin key."""
+        from .seguridad import LlaveCifradoInvalida
+
+        try:
+            self._write(dict(guardado))
+        except (GeminiRequestError, LlaveCifradoInvalida) as error:
+            logger.warning("La API key de la IA sigue en texto plano en %s: %s", self.path.name, error)
+            return False
+        logger.info("La API key de la IA quedó cifrada en %s (ya no está en texto plano).", self.path.name)
+        return True
+
+    def migrar_llave(self) -> bool:
+        """Al arrancar: si el archivo todavía tiene la key en texto plano, la cifra. Devuelve si migró algo."""
+        with self._archivo_lock:
+            if not self.path.exists():
+                return False
+            try:
+                guardado = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return False
+            return isinstance(guardado, dict) and bool(guardado.get("apiKey")) and self._migrar_texto_plano(guardado)
 
     def _write(self, values: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(values, indent=2), encoding="utf-8")
+        """Guarda la configuración con la key cifrada (``apiKeyCifrada``); nunca escribe ``apiKey`` en el archivo."""
+        from .extracciones import escribir_atomico
+        from .seguridad import LlaveCifradoInvalida
+
+        datos = {clave: valor for clave, valor in values.items() if clave not in {"apiKey", "apiKeyCifrada"}}
+        api_key = str(values.get("apiKey") or "")
+        if api_key:
+            try:
+                datos["apiKeyCifrada"] = self._cifrador().cifrar(api_key)
+            except LlaveCifradoInvalida as error:
+                raise GeminiRequestError(f"No se puede guardar la API key sin cifrar: {error}", code="sin_llave", status_code=422) from error
+        with self._archivo_lock:
+            escribir_atomico(self.path, datos)
 
 
 # --- Modelos descartados por la sesión del backend ----------------------------------------------------
