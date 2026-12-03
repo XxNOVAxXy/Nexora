@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DocumentoEnviado, IntentoHistorial } from './services/savedataApi'
 
 const { historialMock, mensajeMock, eliminarMock } = vi.hoisted(() => ({ historialMock: vi.fn(), mensajeMock: vi.fn(), eliminarMock: vi.fn() }))
-vi.mock('./services/savedataApi', () => ({ savedataApi: { historial: historialMock }, ejecutarEliminacion: eliminarMock }))
+vi.mock('./services/savedataApi', async (importOriginal) => ({ ...(await importOriginal<typeof import('./services/savedataApi')>()), savedataApi: { historial: historialMock }, ejecutarEliminacion: eliminarMock }))
 vi.mock('./services/gmailApi', () => ({ gmailApi: { message: mensajeMock } }))
 
 const { HistorialEnviosPage } = await import('./HistorialEnvios')
@@ -77,14 +77,52 @@ describe('Historial de envíos', () => {
     expect(screen.getByRole('alertdialog').textContent).toContain('m1__1')
     fireEvent.click(screen.getByRole('button', { name: 'Sí, eliminar de SaveData' }))
     expect(await screen.findByText('SaveData elimino el registro.')).toBeTruthy()
-    expect(eliminarMock).toHaveBeenCalledWith('m1', '1')
+    expect(eliminarMock).toHaveBeenCalledWith('m1', '1', expect.any(AbortSignal))
     expect(await screen.findByText('Eliminado de SaveData')).toBeTruthy()
-    // Ya no se puede eliminar otra vez ni se marca lo que faltó.
-    expect(screen.queryByRole('button', { name: /Eliminar de SaveData/ })).toBeNull()
+    // Ya no se puede eliminar otra vez (el botón queda apagado y dice por qué) ni se marca lo que faltó.
+    const boton = screen.getByRole('button', { name: /Eliminar de SaveData/ }) as HTMLButtonElement
+    expect(boton.disabled).toBe(true)
+    expect(boton.title).toBe('Ya se eliminó del servicio. Si lo envías de nuevo, se agrega como nuevo.')
     expect(screen.queryByText(/Se envió sin:/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Ver intentos' }))
     expect(screen.getByText(/· eliminación/)).toBeTruthy()
-    expect(screen.getByText('Eliminado')).toBeTruthy()
+    expect(screen.getAllByText('Eliminado').length).toBeGreaterThan(0)
+  })
+
+  it('mientras elimina: «Cancelar» deja de esperar, el resto sigue usable y un segundo clic no manda otra petición', async () => {
+    const otro = documento({ id: 'm2__1', messageId: 'm2', filename: 'otro.pdf' })
+    historialMock.mockResolvedValue({ documentos: [documento(), otro] })
+    let senal: AbortSignal | undefined
+    eliminarMock.mockImplementation((_m: string, _p: string, signal: AbortSignal) => new Promise((resolver) => {
+      senal = signal
+      signal.addEventListener('abort', () => resolver({ ok: false, cancelado: true, incierto: false, mensaje: 'Dejaste de esperar.' }))
+    }))
+    pintar()
+    await screen.findByText('estado.pdf')
+    fireEvent.click(screen.getAllByRole('button', { name: /Eliminar de SaveData/ })[0])
+    const confirmar = screen.getByRole('button', { name: 'Sí, eliminar de SaveData' })
+    fireEvent.click(confirmar)
+    fireEvent.click(confirmar)
+    expect(eliminarMock).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText('Eliminando…')).toBeTruthy()
+    // El otro documento: su «Eliminar» se apaga con el motivo; abrir y ver flujo siguen usables.
+    const delOtro = screen.getByRole('button', { name: /Eliminar de SaveData/ }) as HTMLButtonElement
+    expect(delOtro.disabled).toBe(true)
+    expect(delOtro.title).toBe('Hay otra eliminación en curso («estado.pdf»): espera a que termine o cancélala.')
+    expect((screen.getAllByRole('button', { name: /Abrir y completar|^Abrir$/ })[1] as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(senal?.aborted).toBe(true)
+    expect(await screen.findByText('Dejaste de esperar.')).toBeTruthy()
+    await waitFor(() => expect((screen.getAllByRole('button', { name: /Eliminar de SaveData/ })[0] as HTMLButtonElement).disabled).toBe(false))
+  })
+
+  it('sin un envío que haya llegado, «Eliminar» sale apagado y dice por qué', async () => {
+    const fallido = intento({ resultado: 'error', error: 'HTTP 500' })
+    historialMock.mockResolvedValue({ documentos: [documento({ en_savedata: 'nunca', ultimo: fallido, intentos: [fallido] })] })
+    pintar()
+    const boton = await screen.findByRole('button', { name: /Eliminar de SaveData/ }) as HTMLButtonElement
+    expect(boton.disabled).toBe(true)
+    expect(boton.title).toBe('No hay nada que eliminar: este documento no tiene un envío que haya llegado al servicio.')
   })
 
   it('cancelar no elimina nada', async () => {

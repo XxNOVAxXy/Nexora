@@ -127,7 +127,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${API_URL}${path}`, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) } })
-  } catch {
+  } catch (error) {
+    // Cancelado o vencido desde la pantalla: quien llamó decide el mensaje.
+    if (init?.signal?.aborted) throw error
     throw new ErrorApi('No se pudo contactar el backend FastAPI.', null, 'red', null)
   }
   if (!response.ok) {
@@ -151,8 +153,8 @@ export const savedataApi = {
   vistaPrevia: (messageId: string, partId: string, datos: DatosEnvio, signal?: AbortSignal) =>
     request<VistaPreviaEnvio>(`${ruta(messageId, partId)}/vista-previa`, { method: 'POST', body: JSON.stringify(datos), signal }),
   /** Pide a SaveData borrar el registro de este documento (mismo Id). */
-  eliminar: (messageId: string, partId: string) =>
-    request<{ resultado: 'eliminado'; mensaje: string; intento: IntentoEnvio; extraccion: ExtraccionGuardada }>(`/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/eliminar`, { method: 'POST', body: JSON.stringify({ confirmar: true }) }),
+  eliminar: (messageId: string, partId: string, signal?: AbortSignal) =>
+    request<{ resultado: 'eliminado'; mensaje: string; intento: IntentoEnvio; extraccion: ExtraccionGuardada }>(`/extracciones/${encodeURIComponent(messageId)}/${encodeURIComponent(partId)}/eliminar`, { method: 'POST', body: JSON.stringify({ confirmar: true }), signal }),
   enviar: (messageId: string, partId: string, datos: DatosEnvio & { version_base: number; confirmar_reenvio: boolean; agregar_de_nuevo?: boolean }) =>
     request<RespuestaEnvio>(ruta(messageId, partId), { method: 'POST', body: JSON.stringify(datos) }),
   /** Qué llamada se repetiría al reenviar ese intento. No contacta al servicio. */
@@ -185,19 +187,63 @@ export async function ejecutarEnvio(enviar: () => Promise<RespuestaEnvio>): Prom
 
 export type ResultadoEliminacion =
   | { ok: true; mensaje: string; extraccion: ExtraccionGuardada }
-  | { ok: false; mensaje: string; incierto: boolean; extraccion?: ExtraccionGuardada }
+  | { ok: false; mensaje: string; incierto: boolean; cancelado?: boolean; extraccion?: ExtraccionGuardada }
 
-/** Eliminar de SaveData: éxito si SaveData lo borró o ya no lo tenía. Los fallos traen la extracción auditada. */
-export async function ejecutarEliminacion(messageId: string, partId: string): Promise<ResultadoEliminacion> {
+/** El backend corta la eliminación a los 10 s; la pantalla deja de esperar a los 15 s por si el backend no contesta. */
+export const LIMITE_ELIMINAR_MS = 15_000
+export const MENSAJE_ELIMINAR_CANCELADO = 'Dejaste de esperar. La petición ya había salido: el resultado aparecerá en el historial en unos segundos.'
+export const MENSAJE_ELIMINAR_SIN_RESPUESTA = 'El backend no respondió en 15 s. Revisa el historial antes de volver a intentar.'
+
+/** Eliminar del servicio: éxito si lo borró o ya no lo tenía. Los fallos traen la extracción auditada. */
+export async function ejecutarEliminacion(messageId: string, partId: string, signal?: AbortSignal): Promise<ResultadoEliminacion> {
   try {
-    const respuesta = await savedataApi.eliminar(messageId, partId)
+    const respuesta = await savedataApi.eliminar(messageId, partId, signal)
     if (respuesta?.resultado !== 'eliminado' || !respuesta.extraccion) return { ok: false, mensaje: 'El backend respondió sin confirmar la eliminación.', incierto: false }
     return { ok: true, mensaje: respuesta.mensaje, extraccion: respuesta.extraccion }
   } catch (error) {
+    if (signal?.aborted) {
+      const cancelado = signal.reason === 'cancelado'
+      return { ok: false, mensaje: cancelado ? MENSAJE_ELIMINAR_CANCELADO : MENSAJE_ELIMINAR_SIN_RESPUESTA, incierto: !cancelado, cancelado }
+    }
     if (error instanceof ErrorApi) {
       const detalle = (error.detalle ?? {}) as { extraccion?: ExtraccionGuardada }
       return { ok: false, mensaje: error.message, incierto: error.code === 'savedata_incierto', extraccion: detalle.extraccion }
     }
-    return { ok: false, mensaje: error instanceof Error ? error.message : 'No se pudo eliminar de SaveData.', incierto: false }
+    return { ok: false, mensaje: error instanceof Error ? error.message : 'No se pudo eliminar del servicio.', incierto: false }
   }
+}
+
+export type EstadoEnServicio = 'nunca' | 'presente' | 'borrado' | 'eliminado'
+
+/** Lo que el servicio tiene del documento según su historial (igual que estado_en_savedata del backend). */
+export function estadoEnServicio(envios: readonly { accion?: string; resultado: ResultadoIntento }[]): EstadoEnServicio {
+  let estado: EstadoEnServicio = 'nunca'
+  for (const intento of envios) {
+    if ((intento.accion ?? 'enviar') === 'eliminar') {
+      if (intento.resultado === 'exito' || intento.resultado === 'no_existe') estado = 'eliminado'
+    } else if (intento.resultado === 'exito' || intento.resultado === 'incierto' || intento.resultado === 'en_curso') estado = 'presente'
+    else if (intento.resultado === 'no_existe') estado = 'borrado'
+  }
+  return estado
+}
+
+/** Por qué «Eliminar» está apagado (texto de ayuda al pasar el cursor), o null si se puede usar. */
+export function motivoNoEliminar(estado: EstadoEnServicio, ocupado: { esta?: boolean; otra?: string | null; enviando?: boolean } = {}): string | null {
+  if (ocupado.esta) return 'Ya se está eliminando este documento: espera la respuesta o pulsa «Cancelar».'
+  if (ocupado.otra) return `Hay otra eliminación en curso («${ocupado.otra}»): espera a que termine o cancélala.`
+  if (ocupado.enviando) return 'Hay un envío en curso para este documento: espera a que termine.'
+  if (estado === 'nunca') return 'No hay nada que eliminar: este documento no tiene un envío que haya llegado al servicio.'
+  if (estado === 'eliminado') return 'Ya se eliminó del servicio. Si lo envías de nuevo, se agrega como nuevo.'
+  if (estado === 'borrado') return 'El servicio ya no tiene este documento: respondió que no existe.'
+  return null
+}
+
+/** Texto del resultado de un intento: una eliminación dice si se eliminó (nunca «Borrado en SaveData»). */
+export function textoResultadoIntento(intento: { accion?: string; resultado: ResultadoIntento }, etiquetas: Record<ResultadoIntento, { texto: string }>): string {
+  if (intento.accion === 'eliminar') {
+    if (intento.resultado === 'exito' || intento.resultado === 'no_existe') return 'Eliminado'
+    if (intento.resultado === 'error') return 'No se eliminó'
+    if (intento.resultado === 'incierto') return 'Eliminación incierta'
+  }
+  return etiquetas[intento.resultado].texto
 }

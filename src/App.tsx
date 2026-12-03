@@ -7,7 +7,8 @@ import { validarContabilidad, type ValidacionContable } from './services/contabi
 import { crearControladorExtraccion, ejecutarExtraccion } from './services/extraccion'
 import { gmailApi, type CarpetaCorreo, type FiltroCorreo, type GmailAttachment, type GmailMessage, type GmailStatus } from './services/gmailApi'
 import { geminiApi, type GeminiExtractionResponse, type GeminiStatus } from './services/geminiApi'
-import { ejecutarEliminacion, ejecutarEnvio, savedataApi, type ConfigSaveData, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
+import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoResultadoIntento, type ConfigSaveData, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
+import { useEliminacion } from './useEliminacion'
 import { ReenvioIntento } from './ReenvioIntento'
 import { claveEstado, inboxStore, type EstadosExtraccion, type Listado, type MailFolder } from './services/inboxStore'
 import { automaticoApi, type EstadoAutomatico } from './services/automaticoApi'
@@ -81,6 +82,7 @@ import {
   Users,
   X,
   Zap,
+  Loader2,
 } from 'lucide-react'
 import { formatoMexico } from './services/fechas'
 import { claseEstado } from './services/colorEstado'
@@ -1466,7 +1468,9 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   // SaveData respondió que el registro ya no existe: se pregunta si agregarlo de nuevo.
   const [confirmandoAgregar, setConfirmandoAgregar] = useState(false)
   const [confirmandoEliminar, setConfirmandoEliminar] = useState(false)
-  const [eliminando, setEliminando] = useState(false)
+  // Una eliminación a la vez, cancelable, con tiempo máximo; dos clics mandan una sola petición.
+  const eliminacion = useEliminacion()
+  const eliminando = eliminacion.eliminando !== null
   const [resultado, setResultado] = useState<{ tipo: 'exito' | 'error' | 'incierto'; mensaje: string; intento?: IntentoEnvio } | null>(null)
   const vivo = useRef(true)
   useEffect(() => { vivo.current = true; return () => { vivo.current = false } }, [])
@@ -1508,7 +1512,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
     !articuloLimpio && 'Captura el artículo (obligatorio).',
   ].filter((motivo): motivo is string => Boolean(motivo))
   const motivos = [...motivosLocales, ...(vista?.motivos ?? []).filter((motivo) => !motivo.startsWith('Solo se pueden enviar'))]
-  const puedeEnviar = motivos.length === 0 && vista !== null && vista.version === version && !enviando
+  const puedeEnviar = motivos.length === 0 && vista !== null && vista.version === version && !enviando && !eliminando
 
   const enviar = async (confirmarReenvio: boolean, agregarDeNuevo = false) => {
     if (!partId || version === null || sucursalNumero === null) return
@@ -1528,13 +1532,17 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   const eliminar = async () => {
     if (!partId) return
     setConfirmandoEliminar(false)
-    setEliminando(true)
     setResultado(null)
-    const respuesta = await ejecutarEliminacion(messageId, partId)
-    if (!vivo.current) return
-    setEliminando(false)
+    const respuesta = await eliminacion.eliminar(`${messageId}__${partId}`, messageId, partId)
+    if (!respuesta || !vivo.current) return
     if (respuesta.extraccion) onActualizado(respuesta.extraccion)
-    setResultado(respuesta.ok ? { tipo: 'exito', mensaje: respuesta.mensaje } : { tipo: respuesta.incierto ? 'incierto' : 'error', mensaje: respuesta.mensaje })
+    setResultado(respuesta.ok ? { tipo: 'exito', mensaje: respuesta.mensaje } : { tipo: respuesta.incierto || respuesta.cancelado ? 'incierto' : 'error', mensaje: respuesta.mensaje })
+    if (!respuesta.ok && !respuesta.extraccion) {
+      // Cancelado o sin respuesta del backend: el intento se registra allá (a lo más 10 s); se vuelve a leer después.
+      window.setTimeout(() => {
+        void extraccionesApi.obtener(messageId, partId).then((valor) => { if (valor && vivo.current) onActualizado(valor) }).catch(() => undefined)
+      }, 11_000)
+    }
   }
   const solicitarEnvio = () => {
     if (vista?.borrado_en_savedata) setConfirmandoAgregar(true)
@@ -1543,6 +1551,8 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   }
 
   const envios = [...(guardado?.envios ?? [])].reverse()
+  const estadoServicio = estadoEnServicio(guardado?.envios ?? [])
+  const motivoEliminar = motivoNoEliminar(estadoServicio, { esta: eliminando, enviando })
   // Textos de envío y reenvío: el nombre del conector (SaveData es uno más), o «el servicio».
   const servicio = vista?.conector?.nombre ?? null
   const aServicio = servicio ? `a ${servicio}` : 'al servicio'
@@ -1576,14 +1586,18 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
         {resultado && resultado.tipo !== 'exito' && <div role="alert" className={`mt-4 rounded-xl border px-4 py-3 text-sm ${resultado.tipo === 'incierto' ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-red-200 bg-red-50 text-red-700'}`}><div className="flex items-start justify-between gap-3"><div><div className="font-semibold">{resultado.tipo === 'incierto' ? `Resultado incierto: no se sabe si ${servicio ?? 'el servicio'} recibió el envío.` : 'El envío no se completó.'}</div><div className="mt-0.5 text-xs">{resultado.mensaje}{resultado.intento?.http_status ? ` · HTTP ${resultado.intento.http_status}` : ''}</div>{resultado.intento?.respuesta && <pre className="mt-2 max-h-24 overflow-auto whitespace-pre-wrap rounded bg-white/70 p-2 text-[10px]">{resultado.intento.respuesta}</pre>}</div><button type="button" onClick={() => setResultado(null)} aria-label="Cerrar resultado"><X size={16} /></button></div></div>}
         <button type="button" onClick={solicitarEnvio} disabled={!puedeEnviar} className="btn-primary mt-4 w-full justify-center"><Send size={15} />{enviando ? `Enviando ${aServicio}…` : vista?.eliminado_de_savedata ? `Enviar de nuevo ${aServicio}` : vista?.borrado_en_savedata ? `Agregar de nuevo ${aServicio}` : vista?.requiere_confirmar_reenvio ? `Actualizar ${enServicio}` : `Enviar ${aServicio}`}</button>
         {vista?.eliminado_de_savedata && <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-600">Este documento se eliminó de SaveData. Si lo envías otra vez, se agrega como nuevo con el mismo Id ({vista.interno.Id ?? '—'}).</div>}
-        {vista?.puede_eliminar && !confirmandoEliminar && <button type="button" onClick={() => setConfirmandoEliminar(true)} disabled={enviando || eliminando} className="mt-2 w-full rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{eliminando ? 'Eliminando de SaveData…' : 'Eliminar de SaveData'}</button>}
-        {confirmandoEliminar && <div role="alertdialog" aria-labelledby="confirmar-eliminar" className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id="confirmar-eliminar" className="font-bold">¿Eliminar este documento de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {vista?.interno.Id ?? '—'}. En {NOMBRE_PRODUCTO} el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar()} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmandoEliminar(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
+        {envios.length > 0 && !confirmandoEliminar && <div className="mt-2 flex gap-2">
+          <span className="flex-1" title={motivoEliminar ?? undefined}><button type="button" onClick={() => setConfirmandoEliminar(true)} disabled={motivoEliminar !== null} title={motivoEliminar ?? undefined} className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">{eliminando ? <><Loader2 size={13} className="animate-spin" />Eliminando de SaveData…</> : 'Eliminar de SaveData'}</button></span>
+          {eliminando && <button type="button" onClick={eliminacion.cancelar} className="btn-soft shrink-0 px-3 py-2 text-xs">Cancelar</button>}
+        </div>}
+        {envios.length > 0 && !eliminando && motivoEliminar && <div className="mt-1 text-[11px] text-slate-400">{motivoEliminar}</div>}
+        {confirmandoEliminar && <div role="alertdialog" aria-labelledby="confirmar-eliminar" className="mt-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id="confirmar-eliminar" className="font-bold">¿Eliminar este documento de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {vista?.interno.Id ?? '—'}. En {NOMBRE_PRODUCTO} el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar()} disabled={eliminando} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmandoEliminar(false)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
       </div>
       <div className="min-w-0">
         <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold text-ink">Vista previa del cuerpo exacto</h3><Code2 size={17} className="text-slate-400" /></div>
         <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : datosCompletos ? (errorVista ? '—' : 'Generando vista previa…') : 'Completa sucursal y artículo para ver el cuerpo que se enviará.'}</pre>
         {vista && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer font-semibold">Ver el JSON interno con formato (solo lectura)</summary><pre className="scrollbar-thin mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-700">{JSON.stringify(vista.interno, null, 2)}</pre></details>}
-        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{etiquetaResultadoEnvio[intento.resultado].texto}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>Sucursal {intento.sucursal} · Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
+        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>Sucursal {intento.sucursal} · Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
       </div>
     </div>
   </section>

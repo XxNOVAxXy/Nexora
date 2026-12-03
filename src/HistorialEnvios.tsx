@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { AlertTriangle, ChevronDown, ChevronRight, FileText, Loader2, RefreshCw, Trash2, Workflow } from 'lucide-react'
 import { urlFlujo } from './services/flujoApi'
-import { ejecutarEliminacion, savedataApi, type DocumentoEnviado, type IntentoHistorial } from './services/savedataApi'
+import { motivoNoEliminar, savedataApi, textoResultadoIntento, type DocumentoEnviado, type IntentoHistorial } from './services/savedataApi'
+import { useEliminacion } from './useEliminacion'
 import { gmailApi } from './services/gmailApi'
 import type { ResultadoIntento } from './services/extraccionesApi'
 import type { EstadoEnvioAutomatico } from './services/automaticoApi'
@@ -44,7 +45,9 @@ export function HistorialEnviosPage() {
   const [abriendo, setAbriendo] = useState<string | null>(null)
   const [errorAbrir, setErrorAbrir] = useState<{ id: string; mensaje: string } | null>(null)
   const [confirmarEliminar, setConfirmarEliminar] = useState<string | null>(null)
-  const [eliminando, setEliminando] = useState<string | null>(null)
+  // Una eliminación a la vez, cancelable; el resto de la pantalla sigue usable.
+  const { eliminando, eliminar: mandarEliminacion, cancelar: cancelarEliminacion } = useEliminacion()
+  const [nombreEliminando, setNombreEliminando] = useState<string | null>(null)
   const [avisoEliminar, setAvisoEliminar] = useState<{ id: string; ok: boolean; mensaje: string } | null>(null)
 
   const cargar = () => {
@@ -71,15 +74,17 @@ export function HistorialEnviosPage() {
     }
   }
 
+  const recargar = () => { savedataApi.historial().then((valor) => setDocumentos(valor.documentos)).catch(() => undefined) }
   const eliminar = async (documento: DocumentoEnviado, clave: string) => {
     setConfirmarEliminar(null)
-    setEliminando(clave)
     setAvisoEliminar(null)
-    const respuesta = await ejecutarEliminacion(documento.messageId, documento.partId)
-    setEliminando(null)
+    setNombreEliminando(documento.filename || 'Documento')
+    const respuesta = await mandarEliminacion(clave, documento.messageId, documento.partId)
+    if (!respuesta) return
     setAvisoEliminar({ id: clave, ok: respuesta.ok, mensaje: respuesta.mensaje })
-    // El historial cambia aunque falle: el intento queda auditado.
-    savedataApi.historial().then((valor) => setDocumentos(valor.documentos)).catch(() => undefined)
+    // El historial cambia aunque falle: el intento queda auditado. Si se dejó de esperar, se registra a lo más 10 s después.
+    recargar()
+    if (!respuesta.ok && !respuesta.extraccion) window.setTimeout(recargar, 11_000)
   }
 
   return <div className="space-y-5">
@@ -107,7 +112,7 @@ export function HistorialEnviosPage() {
         <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
           <button type="button" aria-label={expandido ? 'Ocultar intentos' : 'Ver intentos'} aria-expanded={expandido} onClick={() => setAbierto(expandido ? null : clave)} className="hidden rounded-md p-1 text-slate-400 hover:bg-slate-100 sm:block">{expandido ? <ChevronDown size={18} /> : <ChevronRight size={18} />}</button>
           <button type="button" onClick={() => void abrir(documento)} disabled={abriendo !== null} className="min-w-0 flex-1 text-left" title="Abrir la extracción y el documento">
-            <div className="flex flex-wrap items-center gap-2"><FileText size={16} className="shrink-0 text-slate-400" /><span className="truncate font-semibold text-ink hover:text-coral">{documento.filename || 'Documento'}</span>{etiquetaAuto && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaAuto.clase}`}>{etiquetaAuto.texto}</span>}{ultimo && !(auto?.estado === 'enviado' && ultimo.resultado === 'exito' && ultimo.automatico) && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultado[ultimo.resultado].clase}`}>{etiquetaResultado[ultimo.resultado].texto}</span>}{eliminado && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">Eliminado de SaveData</span>}{documento.en_savedata === 'borrado' && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">Lo borraron en SaveData</span>}{!eliminado && documento.modificado_tras_envio && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Modificado, falta actualizar</span>}</div>
+            <div className="flex flex-wrap items-center gap-2"><FileText size={16} className="shrink-0 text-slate-400" /><span className="truncate font-semibold text-ink hover:text-coral">{documento.filename || 'Documento'}</span>{etiquetaAuto && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaAuto.clase}`}>{etiquetaAuto.texto}</span>}{ultimo && !(auto?.estado === 'enviado' && ultimo.resultado === 'exito' && ultimo.automatico) && <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultado[ultimo.resultado].clase}`}>{textoResultadoIntento(ultimo, etiquetaResultado)}</span>}{eliminado && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">Eliminado de SaveData</span>}{documento.en_savedata === 'borrado' && <span className="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-bold text-red-700">Lo borraron en SaveData</span>}{!eliminado && documento.modificado_tras_envio && <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Modificado, falta actualizar</span>}</div>
             <div className="mt-1 text-xs text-slate-500">Id {documento.id ?? '—'} · {ultimo ? <>Último intento {fechaHora(ultimo.terminado_en ?? ultimo.iniciado_en)} · Sucursal {ultimo.sucursal ?? '—'} · Artículo {ultimo.articulo ?? '—'} · {documento.intentos.length} {documento.intentos.length === 1 ? 'envío' : 'envíos'}</> : <>No se envió · revisado por el envío automático {fechaHora(auto?.actualizado ?? null)}</>}</div>
             {avisoAuto && avisoAuto.length > 0 && <div className={`mt-1.5 flex flex-wrap items-center gap-1.5 text-xs ${auto?.estado === 'requiere_revision' ? 'text-amber-800' : 'text-slate-600'}`}><AlertTriangle size={13} />{auto?.estado === 'requiere_revision' ? 'No se envió:' : 'Problemas encontrados:'} {avisoAuto.map((motivo) => <span key={motivo} className="rounded bg-amber-50 px-1.5 py-0.5 font-semibold">{motivo}</span>)}</div>}
             {auto?.error && (auto.estado === 'error' || auto.estado === 'incierto' || auto.estado === 'sin_savedata') && <div className="mt-1 text-xs text-red-700">{auto.error}</div>}
@@ -115,7 +120,13 @@ export function HistorialEnviosPage() {
           </button>
           <button type="button" onClick={() => void abrir(documento)} disabled={abriendo !== null} className={`${pendiente ? 'btn-primary' : 'btn-soft'} shrink-0 justify-center`}>{abriendo === clave ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />}{pendiente ? 'Abrir y completar' : 'Abrir'}</button>
           <Link to={urlFlujo(documento.messageId, documento.partId)} className="btn-soft shrink-0 justify-center" aria-label={`Ver el flujo de ${documento.filename || 'Documento'}`}><Workflow size={15} />Ver flujo</Link>
-          {documento.en_savedata === 'presente' && <button type="button" onClick={() => setConfirmarEliminar(clave)} disabled={eliminando !== null} className="flex shrink-0 items-center justify-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50">{eliminando === clave ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}Eliminar de SaveData</button>}
+          {(() => {
+            const motivo = motivoNoEliminar(documento.en_savedata, { esta: eliminando === clave, otra: eliminando !== null && eliminando !== clave ? nombreEliminando : null })
+            return <span className="flex shrink-0 gap-2" title={motivo ?? undefined}>
+              <button type="button" onClick={() => setConfirmarEliminar(clave)} disabled={motivo !== null} title={motivo ?? undefined} className="flex items-center justify-center gap-1.5 rounded-lg border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50">{eliminando === clave ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}{eliminando === clave ? 'Eliminando…' : 'Eliminar de SaveData'}</button>
+              {eliminando === clave && <button type="button" onClick={cancelarEliminacion} className="btn-soft px-3 py-2 text-xs">Cancelar</button>}
+            </span>
+          })()}
         </div>
         {confirmarEliminar === clave && <div role="alertdialog" aria-labelledby={`eliminar-${clave}`} className="mx-4 mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-3 text-xs text-red-900"><div id={`eliminar-${clave}`} className="font-bold">¿Eliminar «{documento.filename || 'Documento'}» de SaveData?</div><div className="mt-1 leading-5">Se borrará de la base de datos de SaveData el registro con Id {documento.id ?? '—'}. En {NOMBRE_PRODUCTO} el documento y su historial se quedan; puedes corregirlo y enviarlo de nuevo cuando quieras.</div><div className="mt-2.5 flex flex-wrap gap-2"><button type="button" onClick={() => void eliminar(documento, clave)} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700">Sí, eliminar de SaveData</button><button type="button" onClick={() => setConfirmarEliminar(null)} className="btn-soft px-3 py-1.5 text-xs">Cancelar</button></div></div>}
         {avisoEliminar?.id === clave && <div role={avisoEliminar.ok ? 'status' : 'alert'} className={`mx-4 mb-3 rounded-lg border px-3 py-2 text-xs ${avisoEliminar.ok ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-red-200 bg-red-50 text-red-700'}`}>{avisoEliminar.mensaje}</div>}
@@ -128,7 +139,7 @@ export function HistorialEnviosPage() {
 
 function FilaIntento({ intento, onAbrir }: { intento: IntentoHistorial; onAbrir: () => void }) {
   return <li><button type="button" onClick={onAbrir} className="w-full rounded-lg border border-slate-100 bg-white p-3 text-left text-xs hover:border-coral/40" title="Abrir la extracción y el documento">
-    <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio ? ' · actualización' : ' · primer envío'}{intento.automatico ? ' · envío automático' : ''}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultado[intento.resultado].clase}`}>{intento.accion === 'eliminar' && (intento.resultado === 'exito' || intento.resultado === 'no_existe') ? 'Eliminado' : etiquetaResultado[intento.resultado].texto}</span></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio ? ' · actualización' : ' · primer envío'}{intento.automatico ? ' · envío automático' : ''}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultado[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultado)}</span></div>
     {intento.accion === 'eliminar' ? <div className="mt-1 text-slate-500">Se pidió a SaveData borrar el registro.</div> : <>
       <div className="mt-1 text-slate-500">{intento.conector ? `Conector ${intento.conector} · ` : ''}Sucursal {intento.sucursal ?? '—'} · Artículo {intento.articulo ?? '—'} · Versión {intento.version_extraccion ?? '—'}</div>
       {intento.faltantes.length > 0 ? <div className="mt-1 text-amber-800">Sin: {intento.faltantes.join(', ')}</div> : <div className="mt-1 text-emerald-700">Todos los campos con valor.</div>}

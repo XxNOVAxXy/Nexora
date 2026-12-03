@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ejecutarEliminacion, ejecutarEnvio, savedataApi } from './savedataApi'
+import { ejecutarEliminacion, ejecutarEnvio, estadoEnServicio, LIMITE_ELIMINAR_MS, MENSAJE_ELIMINAR_CANCELADO, MENSAJE_ELIMINAR_SIN_RESPUESTA, motivoNoEliminar, savedataApi, textoResultadoIntento } from './savedataApi'
 
 const respuesta = (status: number, cuerpo: unknown) => new Response(JSON.stringify(cuerpo), { status, headers: { 'Content-Type': 'application/json' } })
 const datos = { version_base: 2, sucursal: 3102, articulo: '10000453', carga_inicial: false, confirmar_reenvio: false }
@@ -74,5 +74,44 @@ describe('envío a SaveData desde el navegador', () => {
     expect(await enviar()).toMatchObject({ ok: false, tipo: 'error', mensaje: 'Solo se pueden enviar extracciones en estado revisado.' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respuesta(409, { detail: { code: 'conflicto_version', message: 'La extraccion guardada cambio.' } })))
     expect(await enviar()).toMatchObject({ ok: false, tipo: 'conflicto' })
+  })
+})
+
+describe('eliminar del servicio: tiempo máximo y cancelar', () => {
+  const colgado = () => vi.fn((_url: string, init: RequestInit) => new Promise((_resolver, rechazar) => {
+    init.signal?.addEventListener('abort', () => rechazar(new DOMException('abortado', 'AbortError')))
+  }))
+
+  it('el backend responde «No se pudo conectar»: lo muestra tal cual y no es incierto', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(respuesta(502, { detail: { code: 'savedata_error', message: 'No se pudo conectar con el servicio. No se eliminó nada.', extraccion } })))
+    const resultado = await ejecutarEliminacion('m1', '1')
+    expect(resultado).toMatchObject({ ok: false, incierto: false, mensaje: 'No se pudo conectar con el servicio. No se eliminó nada.' })
+  })
+
+  it('«Cancelar» deja de esperar sin tratarlo como error del backend', async () => {
+    vi.stubGlobal('fetch', colgado())
+    const controller = new AbortController()
+    const promesa = ejecutarEliminacion('m1', '1', controller.signal)
+    controller.abort('cancelado')
+    expect(await promesa).toEqual({ ok: false, cancelado: true, incierto: false, mensaje: MENSAJE_ELIMINAR_CANCELADO })
+  })
+
+  it('a los 15 s la pantalla deja de esperar', async () => {
+    vi.stubGlobal('fetch', colgado())
+    const controller = new AbortController()
+    const promesa = ejecutarEliminacion('m1', '1', controller.signal)
+    controller.abort('tiempo')
+    expect(await promesa).toMatchObject({ ok: false, cancelado: false, incierto: true, mensaje: MENSAJE_ELIMINAR_SIN_RESPUESTA })
+    expect(LIMITE_ELIMINAR_MS).toBe(15_000)
+  })
+
+  it('motivos de «Eliminar» apagado', () => {
+    expect(motivoNoEliminar(estadoEnServicio([{ resultado: 'error' }]))).toMatch(/no tiene un envío que haya llegado/)
+    expect(motivoNoEliminar(estadoEnServicio([{ resultado: 'exito' }]))).toBeNull()
+    expect(motivoNoEliminar(estadoEnServicio([{ resultado: 'exito' }, { accion: 'eliminar', resultado: 'error' }]))).toBeNull()
+    expect(motivoNoEliminar(estadoEnServicio([{ resultado: 'exito' }, { accion: 'eliminar', resultado: 'exito' }]))).toMatch(/Ya se eliminó/)
+    expect(motivoNoEliminar('presente', { esta: true })).toMatch(/Cancelar/)
+    expect(motivoNoEliminar('presente', { enviando: true })).toMatch(/envío en curso/)
+    expect(textoResultadoIntento({ accion: 'eliminar', resultado: 'error' }, { exito: { texto: '' }, error: { texto: 'Error' }, incierto: { texto: '' }, en_curso: { texto: '' }, no_existe: { texto: 'Borrado en SaveData' } })).toBe('No se eliminó')
   })
 })

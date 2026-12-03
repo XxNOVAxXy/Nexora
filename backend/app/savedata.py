@@ -32,6 +32,7 @@ from __future__ import annotations
 import http.client
 import json
 import logging
+import threading
 import urllib.error
 import urllib.request
 import uuid
@@ -173,12 +174,23 @@ class _SinConexion(OSError):
     """La conexión con SaveData nunca se abrió (ni TCP ni TLS): no se mandó ningún byte del cuerpo."""
 
 
+# Aviso por hilo de que la conexión ya se abrió (lo usa «Eliminar» para saber si, al vencer el tiempo, pudo llegar algo).
+_HILO = threading.local()
+
+
+def _avisar_conexion() -> None:
+    aviso = getattr(_HILO, "al_conectar", None)
+    if aviso is not None:
+        aviso()
+
+
 class _ConexionHTTP(http.client.HTTPConnection):
     def connect(self) -> None:
         try:
             super().connect()
         except OSError as error:
             raise _SinConexion(str(error) or error.__class__.__name__) from error
+        _avisar_conexion()
 
 
 class _ConexionHTTPS(http.client.HTTPSConnection):
@@ -187,6 +199,7 @@ class _ConexionHTTPS(http.client.HTTPSConnection):
             super().connect()
         except OSError as error:
             raise _SinConexion(str(error) or error.__class__.__name__) from error
+        _avisar_conexion()
 
 
 class _ManejadorHTTP(urllib.request.HTTPHandler):
@@ -539,10 +552,11 @@ class ServicioEnvio:
         except NoSePuedeEnviar:
             return []
 
-    def _mandar(self, destino: Destino, preparado: dict[str, Any]) -> "RespuestaSaveData":
+    def _mandar(self, destino: Destino, preparado: dict[str, Any], timeout: float | None = None) -> "RespuestaSaveData":
+        timeout = self.timeout if timeout is None else timeout
         if destino.conector is None:
-            return self.cliente(destino.url, preparado["cuerpo"], self.timeout)
-        respuesta = self.cliente_conector(preparado["peticion"], nombre=destino.conector.get("nombre") or "el conector", conector=destino.conector, timeout=self.timeout)
+            return self.cliente(destino.url, preparado["cuerpo"], timeout)
+        respuesta = self.cliente_conector(preparado["peticion"], nombre=destino.conector.get("nombre") or "el conector", conector=destino.conector, timeout=timeout)
         return RespuestaSaveData(respuesta.resultado, respuesta.http_status, respuesta.respuesta, respuesta.mensaje, getattr(respuesta, "no_conecto", False))
 
     @staticmethod
@@ -874,12 +888,54 @@ def _cerrar_envio(intento_id: str, respuesta: RespuestaSaveData) -> Callable[[di
 
 # --- Eliminar de SaveData --------------------------------------------------------------------------
 
+# Espera máxima en total para eliminar (resolver el nombre del servidor, conectar, mandar y recibir).
+ELIMINAR_TIMEOUT_SEGUNDOS = 10.0
+MENSAJE_ELIMINAR_SIN_CONEXION = "No se pudo conectar con el servicio. No se eliminó nada."
+
+
+def _mandar_eliminacion(servicio: "ServicioEnvio", destino: Destino, preparado: dict[str, Any], limite: float) -> RespuestaSaveData:
+    """Manda la eliminación esperando a lo más ``limite`` segundos en total. El socket limita cada operación, pero no la
+    búsqueda del nombre del servidor: la petición corre en un hilo y se deja de esperar al vencer.
+
+    Si al vencer la conexión nunca se abrió, no se mandó nada ("error"); si se abrió, el servicio pudo haberlo
+    eliminado ("incierto"). La respuesta que llegue tarde se ignora."""
+    salida: list[RespuestaSaveData] = []
+    fallo: list[BaseException] = []
+    conectado = threading.Event()
+
+    def correr() -> None:
+        _HILO.al_conectar = conectado.set
+        try:
+            salida.append(servicio._mandar(destino, preparado, timeout=limite))
+        except BaseException as error:  # noqa: BLE001 - se vuelve a lanzar en el hilo que espera
+            fallo.append(error)
+        finally:
+            _HILO.al_conectar = None
+
+    hilo = threading.Thread(target=correr, name="eliminar-servicio", daemon=True)
+    hilo.start()
+    hilo.join(limite)
+    if fallo:
+        raise fallo[0]
+    if not salida:
+        if conectado.is_set():
+            return RespuestaSaveData("incierto", None, "", f"El servicio no respondio en {limite:g} s; no se sabe si elimino el registro. Revisa antes de volver a intentar.")
+        return RespuestaSaveData("error", None, "", MENSAJE_ELIMINAR_SIN_CONEXION, no_conecto=True)
+    respuesta = salida[0]
+    if respuesta.no_conecto:
+        return RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, MENSAJE_ELIMINAR_SIN_CONEXION, no_conecto=True)
+    if respuesta.resultado == "no_existe" and respuesta.http_status != 200:
+        # "Ya no existía" es la respuesta del servicio (HTTP 200 con code 404); un HTTP 404 es una URL equivocada.
+        return RespuestaSaveData("error", respuesta.http_status, respuesta.respuesta, f"El servicio respondio HTTP {respuesta.http_status}; no se elimino nada.")
+    return respuesta
+
+
 def cuerpo_eliminar(documento: dict[str, Any]) -> str:
     """{"data": "{\"Id\": ..., \"Eliminar\": true}"}: mismo formato de siempre, solo el Id y la orden."""
     return serializar_cuerpo({"Id": documento_id(documento), "Eliminar": True})
 
 
-def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str, part_id: str) -> tuple[RespuestaSaveData, dict[str, Any], dict[str, Any]]:
+def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str, part_id: str, limite: float | None = None) -> tuple[RespuestaSaveData, dict[str, Any], dict[str, Any]]:
     """Pide a SaveData borrar el registro con el Id del documento. Devuelve (respuesta, intento, documento).
 
     code 200 (lo borró) o 404 (ya no existía) cuentan como eliminado; cualquier otro resultado queda auditado y no
@@ -943,7 +999,8 @@ def eliminar_de_savedata(servicio: "ServicioEnvio", email: str, message_id: str,
             return {**documento, "envios": [*documento.get("envios", []), intento]}
 
         servicio.almacen.actualizar(email, message_id, part_id, registrar_inicio)
-        respuesta = servicio._mandar(destino, {"cuerpo": cuerpo["valor"], "peticion": peticion.get("valor")})
+        respuesta = _mandar_eliminacion(servicio, destino, {"cuerpo": cuerpo["valor"], "peticion": peticion.get("valor")},
+                                       ELIMINAR_TIMEOUT_SEGUNDOS if limite is None else limite)
         logger.info("SaveData eliminar message_id=%s part_id=%s resultado=%s http=%s", message_id, part_id, respuesta.resultado, respuesta.http_status)
 
         def registrar_fin(documento: dict[str, Any] | None) -> dict[str, Any]:
