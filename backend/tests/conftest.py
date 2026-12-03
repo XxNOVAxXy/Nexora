@@ -37,6 +37,11 @@ for _variable in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_GEMINI_API
 os.environ["NEXORA_ALMACEN"] = "json"
 os.environ["DATABASE_URL"] = ""
 os.environ["NEXORA_LLAVE_CIFRADO"] = ""
+# Ninguna prueba llega a la API real de Anthropic: por omisión apunta a un puerto cerrado (sin red). Las pruebas de
+# Claude usan su servidor simulado (``anthropic_falso.py``); la versión y la temperatura son las predeterminadas.
+os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
+for _variable in ("ANTHROPIC_VERSION", "ANTHROPIC_TEMPERATURA", "ANTHROPIC_MAX_TOKENS", "ANTHROPIC_TIMEOUT_SEGUNDOS"):
+    os.environ[_variable] = ""
 # Las pruebas de antes de la Fase 3 prueban el flujo con IA (Gemini doble de prueba): sus tipos usan modo "ia".
 # Las del modo manual (el predeterminado de verdad) lo fijan en cada tipo; test_reglas_sin_ia revisa el predeterminado.
 os.environ["NEXORA_MODO_PREDETERMINADO"] = "ia"

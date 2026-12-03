@@ -15,8 +15,9 @@ modelo, motivo, codigo)`` y ``rehabilitar(proveedor, modelo | None)`` (sin model
 
 Proveedores de IA (Alembic 0014): un renglón por proveedor, uno solo activo. ``ProveedoresIaDb(sesiones, proveedor)``
 lee y escribe el renglón de ``proveedor`` con la misma forma que ``gemini_settings.json`` (``apiKeyCifrada``, ``model``,
-``respaldos``, ``enabled``, ``estado``…): ``leer()`` → dict o None (sin renglón) y ``escribir(datos)``, que además lo deja
-como el único activo. En modo json la configuración sigue en ``gemini_settings.json``.
+``respaldos``, ``enabled``, ``estado``…): ``leer()`` → dict o None (sin renglón) y ``escribir(datos, activar=True)``, que
+con ``activar`` además lo deja como el único activo; ``para(otro)`` da el repositorio de otro proveedor. En modo json la
+configuración de Gemini sigue en ``gemini_settings.json`` y la de los demás en ``ia_<proveedor>.json``.
 """
 
 from __future__ import annotations
@@ -224,6 +225,10 @@ class ProveedoresIaDb:
         self.sesiones = sesiones
         self.proveedor = proveedor
 
+    def para(self, proveedor: str) -> "ProveedoresIaDb":
+        """El repositorio del renglón de otro proveedor (misma base)."""
+        return self if proveedor == self.proveedor else ProveedoresIaDb(self.sesiones, proveedor)
+
     def _fila(self, sesion: Session) -> IaProveedor | None:
         return sesion.scalars(select(IaProveedor).where(IaProveedor.proveedor == self.proveedor)).first()
 
@@ -241,17 +246,19 @@ class ProveedoresIaDb:
                 datos["respaldos"] = list(fila.respaldos)
             return datos
 
-    def escribir(self, datos: dict[str, Any]) -> None:
-        """Guarda el renglón del proveedor y lo deja como el único activo (los demás quedan en 0)."""
+    def escribir(self, datos: dict[str, Any], activar: bool = True) -> None:
+        """Guarda el renglón del proveedor. Con ``activar`` (lo de siempre) lo deja como el único activo (los demás
+        quedan en 0); sin él conserva si está activo o no (p. ej. al anotar el estado de la llave de otro proveedor)."""
         estado = str(datos.get("estado") or "sin_probar")
         opciones = {clave: valor for clave, valor in datos.items() if clave not in COLUMNAS_PROVEEDOR and clave != "activo"}
         with self.sesiones.begin() as sesion:
             fila = self._fila(sesion)
             ahora = ahora_utc()
             if fila is None:
-                fila = IaProveedor(proveedor=self.proveedor, creado=ahora)
+                fila = IaProveedor(proveedor=self.proveedor, creado=ahora, activo=False)
                 sesion.add(fila)
-            fila.activo = True
+            if activar:
+                fila.activo = True
             fila.habilitado = bool(datos.get("enabled"))
             fila.api_key_cifrada = str(datos["apiKeyCifrada"]) if datos.get("apiKeyCifrada") else None
             fila.modelo = str(datos.get("model") or "")[:100] or None
@@ -262,6 +269,8 @@ class ProveedoresIaDb:
             fila.opciones = opciones or None
             fila.actualizado = ahora
             sesion.flush()
+            if not activar:
+                return
             # Uno solo activo: el que se acaba de guardar.
             sesion.execute(update(IaProveedor).where(IaProveedor.proveedor != self.proveedor, IaProveedor.activo.is_(True)).values(activo=False))
 

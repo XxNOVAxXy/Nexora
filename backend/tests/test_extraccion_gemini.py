@@ -56,7 +56,7 @@ class CacheExtraccionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.settings = GeminiSettings()
         self.valores = {"apiKey": "k" * 12, "enabled": True, "model": "modelo-a"}
-        read = patch.object(self.settings, "_read", side_effect=lambda: dict(self.valores))
+        read = patch.object(self.settings, "_read", side_effect=lambda *_: dict(self.valores))
         read.start()
         self.addCleanup(read.stop)
         self.llamadas = 0

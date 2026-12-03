@@ -80,10 +80,10 @@ class BuscarModelosTests(_Base):
         self.assertEqual(r.json()["detail"]["code"], "llave_invalida")
         self.assertNotIn(OTRA, r.text)
 
-    def test_sin_key_y_otro_proveedor_dan_422(self) -> None:
+    def test_sin_key_y_proveedor_desconocido_dan_422(self) -> None:
         self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={}).status_code, 422)
-        self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={"proveedor": "anthropic", "apiKey": OTRA}).status_code, 422)
-        self.assertEqual(self.guardar(proveedor="anthropic").status_code, 422)
+        self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={"proveedor": "openai", "apiKey": OTRA}).status_code, 422)
+        self.assertEqual(self.guardar(proveedor="openai").status_code, 422)
 
 
 class PruebaAlElegirTests(_Base):

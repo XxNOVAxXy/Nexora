@@ -16,8 +16,14 @@ export type PruebaModelo = {
 }
 
 export type GeminiStatus = {
-  /** Proveedor de IA (por ahora solo "gemini"). */
+  /** Proveedor de IA ("gemini" o "anthropic"). */
   proveedor?: string
+  /** Si este proveedor es el activo (uno solo a la vez). */
+  activo?: boolean
+  /** false: el proveedor no ha tenido una prueba correcta con una API key real («Sin verificar con una llave real»). */
+  verificado?: boolean
+  /** Todos los proveedores: cuál está activo, cuáles tienen key y cuáles ya se verificaron. */
+  proveedores?: { id: string; activo: boolean; configurado: boolean; verificado: boolean }[]
   configured: boolean
   enabled: boolean
   model: string
@@ -118,7 +124,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const geminiApi = {
-  status: () => request<GeminiStatus>('/gemini/status'),
+  /** Sin `proveedor`, el activo; con él, lo guardado de ese proveedor. */
+  status: (proveedor?: string) => request<GeminiStatus>(`/gemini/status${proveedor ? `?proveedor=${encodeURIComponent(proveedor)}` : ''}`),
   /** Sin `apiKey` (o vacía) el backend conserva la key guardada: así se cambia solo el modelo. Sin `respaldos`, conserva los guardados. */
   save: (apiKey: string, model: string, respaldos?: string[], proveedor = 'gemini') => {
     const key = apiKey.trim()

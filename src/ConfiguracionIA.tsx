@@ -3,15 +3,16 @@ import { Activity, Check, CheckCircle2, CircleAlert, Gem, Loader2, RefreshCw, Se
 import { avisarEstadoIa } from './AvisoLlaveIa'
 import { geminiApi, type GeminiStatus, type ModelosEncontrados, type PruebaConexionIa, type PruebaModelo, type ResumenLlamadasIa } from './services/geminiApi'
 
-/** Proveedores de IA. Solo Google Gemini está implementado; Claude queda listado para cuando se agregue. */
+/** Proveedores de IA: uno solo activo a la vez (el último que se guarda). */
 export const PROVEEDORES_IA = [
   { id: 'gemini', nombre: 'Google Gemini', disponible: true },
-  { id: 'anthropic', nombre: 'Claude (Anthropic) · próximamente', disponible: false },
+  { id: 'anthropic', nombre: 'Claude (Anthropic)', disponible: true },
 ] as const
+const nombreProveedor = (id: string | undefined) => PROVEEDORES_IA.find((p) => p.id === id)?.nombre ?? id ?? ''
 
 export const MAX_RESPALDOS = 2
 /** Una prueba que falla con estos códigos no se puede guardar: la key o el modelo no sirven (no es algo pasajero). */
-const BLOQUEAN = new Set(['llave_invalida', 'authentication', 'model_unavailable', 'parametros_no_soportados', 'sin_llave'])
+const BLOQUEAN = new Set(['llave_invalida', 'authentication', 'model_unavailable', 'parametros_no_soportados', 'version_api', 'sin_llave'])
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 
@@ -40,7 +41,10 @@ type Props = {
  * estado y latencia.
  */
 export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
+  /** Estado del proveedor ACTIVO (aviso de llave, punto del menú). */
   const [estado, setEstado] = useState<GeminiStatus | null>(null)
+  /** Configuración guardada del proveedor elegido en el selector (puede no ser el activo). */
+  const [config, setConfig] = useState<GeminiStatus | null>(null)
   const [proveedor, setProveedor] = useState<string>('gemini')
   const [apiKey, setApiKey] = useState('')
   const [lista, setLista] = useState<ModelosEncontrados | null>(null)
@@ -52,6 +56,8 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
 
   const aplicar = (valor: GeminiStatus) => {
     setEstado(valor)
+    setConfig(valor)
+    if (valor.proveedor) setProveedor(valor.proveedor)
     onEstado?.(valor)
     avisarEstadoIa(valor)
   }
@@ -59,6 +65,17 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   useEffect(() => {
     geminiApi.status().then(aplicar).catch((error: unknown) => onError(mensaje(error, 'No se pudo leer la configuración de IA.')))
   }, [])
+
+  /** Elegir otro proveedor muestra lo que tiene guardado (key enmascarada, modelo, si ya se verificó). */
+  const cambiarProveedor = (id: string) => {
+    setProveedor(id)
+    olvidarLista()
+    setModelo('')
+    setRespaldos(['', ''])
+    if (id === estado?.proveedor) { setConfig(estado); return }
+    setConfig(null)
+    geminiApi.status(id).then(setConfig).catch((error: unknown) => onError(mensaje(error, 'No se pudo leer la configuración del proveedor.')))
+  }
 
   /** Cambiar la key o el proveedor invalida la lista: hay que volver a buscar. */
   const olvidarLista = () => {
@@ -68,7 +85,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   }
 
   const buscar = async () => {
-    if (!apiKey.trim() && !estado?.configured) { onError('Escribe una API key para buscar los modelos.'); return }
+    if (!apiKey.trim() && !config?.configured) { onError('Escribe una API key para buscar los modelos.'); return }
     setOcupado('buscar')
     olvidarLista()
     try {
@@ -76,10 +93,10 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
       setLista(encontrados)
       const existe = (id: string) => encontrados.modelos.some((m) => m.id === id && !m.descartado)
       // Lo guardado queda elegido si sigue disponible; sus pruebas guardadas se muestran (si la key es la guardada).
-      const guardados = encontrados.clave === 'guardada' ? (estado?.pruebas ?? {}) : {}
+      const guardados = encontrados.clave === 'guardada' ? (config?.pruebas ?? {}) : {}
       setPruebas(guardados)
-      setModelo(estado && existe(estado.model) ? estado.model : '')
-      setRespaldos([0, 1].map((i) => { const id = estado?.respaldos?.[i] ?? ''; return id && existe(id) ? id : '' }))
+      setModelo(config && existe(config.model) ? config.model : '')
+      setRespaldos([0, 1].map((i) => { const id = config?.respaldos?.[i] ?? ''; return id && existe(id) ? id : '' }))
     } catch (error) {
       setErrorBusqueda(mensaje(error, 'No se pudo consultar la lista de modelos.'))
     } finally { setOcupado(null) }
@@ -92,6 +109,8 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
     try {
       const resultado = await geminiApi.probar(apiKey, id, proveedor)
       setPruebas((actual) => ({ ...actual, [id]: resultado }))
+      // Una prueba correcta contra la API real quita «Sin verificar con una llave real».
+      if (resultado.ok && config?.verificado === false) geminiApi.status(proveedor).then((nuevo) => setConfig((actual) => (actual && actual.proveedor === nuevo.proveedor ? { ...actual, verificado: nuevo.verificado } : actual))).catch(() => undefined)
     } catch (error) {
       setPruebas((actual) => { const { [id]: _quitado, ...resto } = actual; return resto })
       onError(mensaje(error, 'No se pudo probar el modelo.'))
@@ -120,7 +139,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
       aplicar(await geminiApi.save(apiKey, modelo, respaldos.filter(Boolean), proveedor))
       setApiKey('')
       olvidarLista()
-      onNotice('La IA quedó configurada y activada.')
+      onNotice(`La IA quedó configurada y activada con ${nombreProveedor(proveedor)}.`)
     } catch (error) { onError(mensaje(error, 'No se pudo guardar la configuración de IA.')) } finally { setOcupado(null) }
   }
   const alternarComparar = async () => {
@@ -150,12 +169,16 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Proveedor</span>
-          <select value={proveedor} onChange={(evento) => { setProveedor(evento.target.value); olvidarLista() }} className="input" aria-label="Proveedor">{PROVEEDORES_IA.map((p) => <option key={p.id} value={p.id} disabled={!p.disponible}>{p.nombre}</option>)}</select></label>
+          <select value={proveedor} onChange={(evento) => cambiarProveedor(evento.target.value)} className="input" aria-label="Proveedor" disabled={ocupado !== null}>{PROVEEDORES_IA.map((p) => <option key={p.id} value={p.id} disabled={!p.disponible}>{p.nombre}</option>)}</select>
+          <div className="mt-1 flex min-h-4 flex-wrap items-center gap-2">
+            {config?.verificado === false && <span data-testid="sin-verificar" title="Esta integración solo se ha probado con un servidor simulado. Se quita cuando una prueba de conexión con una API key real funciona." className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">Sin verificar con una llave real</span>}
+            {estado && estado.proveedor !== proveedor && <span data-testid="proveedor-activo" className="text-[11px] text-slate-500">Activo ahora: {nombreProveedor(estado.proveedor)}. Al guardar, este queda activo en su lugar.</span>}
+          </div></label>
         <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">API key</span>
-          <input type="password" value={apiKey} onChange={(evento) => { setApiKey(evento.target.value); olvidarLista() }} className="input" placeholder={estado?.maskedKey ?? 'Pega aquí tu API key'} autoComplete="new-password" aria-label="API key" /></label>
+          <input type="password" value={apiKey} onChange={(evento) => { setApiKey(evento.target.value); olvidarLista() }} className="input" placeholder={config?.maskedKey ?? 'Pega aquí tu API key'} autoComplete="new-password" aria-label="API key" /></label>
       </div>
-      {estado?.configured && <p className="mt-3 text-xs text-slate-500">Key guardada: <span data-testid="key-guardada">{estado.maskedKey}</span> · modelo <span className="font-semibold text-slate-600" data-testid="modelo-guardado">{estado.model}</span>
-        {estado.respaldos?.length ? <> · respaldos {estado.respaldos.join(', ')}</> : null}{apiKey.trim() ? ' · se usará la key escrita' : ''}</p>}
+      {config?.configured && <p className="mt-3 text-xs text-slate-500">Key guardada: <span data-testid="key-guardada">{config.maskedKey}</span> · modelo <span className="font-semibold text-slate-600" data-testid="modelo-guardado">{config.model}</span>
+        {config.respaldos?.length ? <> · respaldos {config.respaldos.join(', ')}</> : null}{apiKey.trim() ? ' · se usará la key escrita' : ''}</p>}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => void buscar()} className="btn-soft" disabled={ocupado !== null}>{ocupado === 'buscar' ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}Buscar modelos</button>
         {lista && <span className="text-[11px] text-slate-500">{lista.modelos.length} modelos para esta key</span>}
@@ -197,7 +220,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   </div>
 }
 
-const ERRORES: Record<string, string> = { unavailable: 'saturado', model_unavailable: 'no disponible', retirado: 'retirado', timeout: 'tiempo agotado', quota: 'cuota', llave_invalida: 'llave inválida', authentication: 'llave inválida', sin_red: 'sin red' }
+const ERRORES: Record<string, string> = { unavailable: 'saturado', model_unavailable: 'no disponible', retirado: 'retirado', timeout: 'tiempo agotado', quota: 'cuota', llave_invalida: 'llave inválida', authentication: 'llave inválida', sin_red: 'sin red', parametros_no_soportados: 'parámetro rechazado', version_api: 'versión de API' }
 
 /** Confiabilidad por modelo (registro de llamadas de los últimos 7 días): llamadas, éxito, tiempo promedio y errores. */
 function SeccionConfiabilidad() {
@@ -217,7 +240,7 @@ function SeccionConfiabilidad() {
       : <table className="mt-4 w-full text-left text-xs" aria-label="Confiabilidad por modelo">
         <thead className="text-[11px] text-slate-500"><tr><th className="py-1.5 font-semibold">Modelo</th><th className="font-semibold">Llamadas</th><th className="font-semibold">Éxito</th><th className="font-semibold">Tiempo promedio</th><th className="font-semibold">Errores</th></tr></thead>
         <tbody className="divide-y divide-slate-100">{datos.resumen.map((fila) => <tr key={`${fila.proveedor}-${fila.modelo}`}>
-          <td className="py-1.5 font-semibold text-ink">{fila.modelo}</td><td>{fila.llamadas}</td><td>{Math.round(fila.tasa_exito * 100)} %</td>
+          <td className="py-1.5 font-semibold text-ink">{fila.modelo}{fila.proveedor !== 'gemini' && <span className="ml-1 font-normal text-slate-400">· {nombreProveedor(fila.proveedor)}</span>}</td><td>{fila.llamadas}</td><td>{Math.round(fila.tasa_exito * 100)} %</td>
           <td>{fila.ms_promedio_ok === null ? '—' : `${(fila.ms_promedio_ok / 1000).toFixed(1)} s`}</td>
           <td>{Object.entries(fila.errores).map(([codigo, n]) => `${ERRORES[codigo] ?? codigo} ×${n}`).join(', ') || '—'}</td>
         </tr>)}</tbody>

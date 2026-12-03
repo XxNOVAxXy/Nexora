@@ -32,14 +32,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.clearAllMocks() })
 
 describe('Configuración de IA', () => {
-  it('muestra la key enmascarada y el modelo guardado; Claude aparece pero no se puede elegir todavía', async () => {
+  it('muestra la key enmascarada y el modelo guardado; Gemini y Claude se pueden elegir', async () => {
     pintar()
     expect(await screen.findByTestId('key-guardada')).toHaveProperty('textContent', '....wxyz')
     expect(screen.getByTestId('modelo-guardado').textContent).toBe('gemini-3.5-flash-lite')
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('')
     const opciones = Array.from(selector('Proveedor').options)
-    expect(opciones.map((o) => o.textContent)).toEqual(['Google Gemini', 'Claude (Anthropic) · próximamente'])
-    expect(opciones.map((o) => o.disabled)).toEqual(PROVEEDORES_IA.map((p) => !p.disponible))
+    expect(opciones.map((o) => o.textContent)).toEqual(['Google Gemini', 'Claude (Anthropic)'])
+    expect(opciones.map((o) => o.disabled)).toEqual([false, false])
+    expect(PROVEEDORES_IA.every((p) => p.disponible)).toBe(true)
+    expect(screen.queryByTestId('sin-verificar')).toBeNull()
     expect(screen.getByTestId('estado-ia').textContent).toBe('Activa')
   })
 
@@ -98,7 +100,7 @@ describe('Configuración de IA', () => {
     const guardar = screen.getByRole('button', { name: 'Guardar y activar' }) as HTMLButtonElement
     await waitFor(() => expect(guardar.disabled).toBe(false))
     fireEvent.click(guardar)
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('La IA quedó configurada y activada.'))
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('La IA quedó configurada y activada con Google Gemini.'))
     expect(saveMock).toHaveBeenCalledWith('AIzaNueva-1234567890', 'gemini-3.8-flash', ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite'], 'gemini')
     expect(probarMock.mock.calls.map((c) => c[1])).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite'])
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('')
@@ -156,5 +158,63 @@ describe('Configuración de IA', () => {
     await waitFor(() => expect(interruptor.getAttribute('aria-checked')).toBe('false'))
     expect(compararAutoMock).toHaveBeenCalledWith(false)
     expect(onNotice).toHaveBeenCalledWith('La comparación automática con IA quedó apagada: el ciclo usará solo las reglas.')
+  })
+})
+
+describe('Configuración de IA con Claude (Anthropic)', () => {
+  const claude: GeminiStatus = { proveedor: 'anthropic', activo: false, configured: false, enabled: false, model: '', maskedKey: null, respaldos: null, pruebas: {}, verificado: false }
+  const listaClaude: ModelosEncontrados = { proveedor: 'anthropic', clave: 'escrita', modelos: [
+    { id: 'claude-opus-5-5', nombre: 'Claude Opus 5.5', descartado: false, motivo: null },
+    { id: 'claude-sonnet-5-5', nombre: 'Claude Sonnet 5.5', descartado: false, motivo: null },
+  ] }
+
+  it('al elegir Claude lee su configuración, muestra «Sin verificar con una llave real» y guarda con ese proveedor', async () => {
+    statusMock.mockImplementation((p?: string) => Promise.resolve(p === 'anthropic' ? claude : guardado))
+    buscarMock.mockResolvedValue(listaClaude)
+    saveMock.mockResolvedValue({ ...claude, activo: true, configured: true, enabled: true, model: 'claude-opus-5-5', maskedKey: '....cdef' })
+    const { onNotice } = pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(selector('Proveedor'), { target: { value: 'anthropic' } })
+    expect(await screen.findByTestId('sin-verificar')).toHaveProperty('textContent', 'Sin verificar con una llave real')
+    expect(statusMock).toHaveBeenCalledWith('anthropic')
+    expect(screen.getByTestId('proveedor-activo').textContent).toContain('Google Gemini')
+    expect(screen.queryByTestId('key-guardada')).toBeNull()
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-ant-api03-Nueva-1234567890' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(buscarMock).toHaveBeenCalledWith('sk-ant-api03-Nueva-1234567890', 'anthropic'))
+    await waitFor(() => expect(selector('Modelo').disabled).toBe(false))
+    fireEvent.change(selector('Modelo'), { target: { value: 'claude-opus-5-5' } })
+    await waitFor(() => expect(probarMock).toHaveBeenCalledWith('sk-ant-api03-Nueva-1234567890', 'claude-opus-5-5', 'anthropic'))
+    await screen.findByText(/Conectado/)
+    fireEvent.click(screen.getByRole('button', { name: /Guardar y activar/ }))
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('La IA quedó configurada y activada con Claude (Anthropic).'))
+    expect(saveMock).toHaveBeenCalledWith('sk-ant-api03-Nueva-1234567890', 'claude-opus-5-5', [], 'anthropic')
+    expect(screen.queryByTestId('proveedor-activo')).toBeNull()
+  })
+
+  it('una prueba que falla por la versión de la API muestra el motivo y no deja guardar', async () => {
+    statusMock.mockImplementation((p?: string) => Promise.resolve(p === 'anthropic' ? claude : guardado))
+    buscarMock.mockResolvedValue(listaClaude)
+    probarMock.mockResolvedValue({ ok: false, proveedor: 'anthropic', modelo: 'claude-opus-5-5', latencia_ms: null, codigo: 'version_api',
+      mensaje: 'Anthropic no aceptó la versión de la API «2099-01-01» (cabecera anthropic-version).', clave: 'escrita' })
+    pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(selector('Proveedor'), { target: { value: 'anthropic' } })
+    await screen.findByTestId('sin-verificar')
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-ant-api03-Nueva-1234567890' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(selector('Modelo').disabled).toBe(false))
+    fireEvent.change(selector('Modelo'), { target: { value: 'claude-opus-5-5' } })
+    expect((await screen.findByTestId('prueba-claude-opus-5-5')).textContent).toContain('anthropic-version')
+    expect(screen.getByTestId('bloqueo-guardar')).toBeTruthy()
+    expect((screen.getByRole('button', { name: /Guardar y activar/ }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('sin la etiqueta cuando Claude ya se verificó con una llave real', async () => {
+    statusMock.mockResolvedValue({ ...claude, activo: true, configured: true, enabled: true, model: 'claude-opus-5-5', maskedKey: '....cdef', verificado: true })
+    pintar()
+    expect(await screen.findByTestId('key-guardada')).toHaveProperty('textContent', '....cdef')
+    expect(selector('Proveedor').value).toBe('anthropic')
+    expect(screen.queryByTestId('sin-verificar')).toBeNull()
   })
 })

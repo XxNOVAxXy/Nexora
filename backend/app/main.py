@@ -261,8 +261,9 @@ def _rate_limited(error: GmailRateLimitError) -> HTTPException:
 GEMINI_API_KEY_MIN = 10
 
 
-# Proveedores de IA que se pueden elegir en Configuración de IA (por ahora solo Google Gemini).
-PROVEEDORES_IA = ("gemini",)
+# Proveedores de IA que se pueden elegir en Configuración de IA: uno solo activo a la vez.
+PROVEEDORES_IA = ("gemini", "anthropic")
+NOMBRES_PROVEEDOR_IA = {"gemini": "Gemini", "anthropic": "Anthropic"}
 
 
 class GeminiConfigRequest(BaseModel):
@@ -274,9 +275,10 @@ class GeminiConfigRequest(BaseModel):
     respaldos: list[str] | None = Field(default=None, max_length=5)
 
 
-def _validar_proveedor(proveedor: str) -> None:
+def _validar_proveedor(proveedor: str) -> str:
     if proveedor not in PROVEEDORES_IA:
-        raise HTTPException(status_code=422, detail="Por ahora solo se puede elegir Google Gemini como proveedor de IA.")
+        raise HTTPException(status_code=422, detail="Proveedor de IA desconocido: elige Google Gemini o Claude (Anthropic).")
+    return NOMBRES_PROVEEDOR_IA[proveedor]
 
 
 class GeminiExtractionRequest(BaseModel):
@@ -335,24 +337,27 @@ def estado_correo() -> dict[str, Any]:
 
 
 @app.get("/api/gemini/status")
-def gemini_status() -> dict[str, Any]:
-    return gemini.status()
+def gemini_status(proveedor: str | None = None) -> dict[str, Any]:
+    """Estado del proveedor activo; con ``?proveedor=`` el de ese proveedor (al elegirlo en Configuración de IA)."""
+    if proveedor is not None:
+        _validar_proveedor(proveedor)
+    return gemini.status(proveedor)
 
 
 @app.post("/api/gemini/config")
 def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
-    _validar_proveedor(payload.proveedor)
+    nombre = _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     model = payload.model.strip()
     if not model:
-        raise HTTPException(status_code=422, detail="Selecciona un modelo de Gemini.")
+        raise HTTPException(status_code=422, detail=f"Selecciona un modelo de {nombre}.")
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
-        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
-    if api_key is None and not gemini.status()["configured"]:
-        raise HTTPException(status_code=422, detail="Escribe una API key de Gemini para activar la integracion.")
-    logger.info("Gemini configuration saved with model=%s new_key=%s", model, api_key is not None)
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
+    if api_key is None and not gemini.status(payload.proveedor)["configured"]:
+        raise HTTPException(status_code=422, detail=f"Escribe una API key de {nombre} para activar la integracion.")
+    logger.info("IA configuration saved proveedor=%s model=%s new_key=%s", payload.proveedor, model, api_key is not None)
     try:
-        return _guardar_config_ia(lambda: gemini.save(api_key, model, payload.respaldos))
+        return _guardar_config_ia(lambda: gemini.save(api_key, model, payload.respaldos, proveedor=payload.proveedor))
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -378,12 +383,12 @@ def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
 
     No guarda nada. La respuesta nunca incluye la key; un fallo de Gemini responde 200 con ``ok: false`` y el motivo.
     """
-    _validar_proveedor(payload.proveedor)
+    nombre = _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
-        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
     try:
-        return gemini.probar(api_key, payload.model)
+        return gemini.probar(api_key, payload.model, proveedor=payload.proveedor)
     except GeminiUnavailableError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -410,12 +415,12 @@ class BuscarModelosRequest(BaseModel):
 def buscar_modelos_ia(payload: BuscarModelosRequest) -> dict[str, Any]:
     """Configuración de IA > «Buscar modelos»: los modelos que la key (escrita o guardada) puede usar para generar
     contenido. Hasta que esta consulta funcione, la pantalla no deja elegir modelo. No guarda nada ni devuelve la key."""
-    _validar_proveedor(payload.proveedor)
+    nombre = _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
-        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
     try:
-        return gemini.buscar_modelos(api_key)
+        return gemini.buscar_modelos(api_key, proveedor=payload.proveedor)
     except GeminiUnavailableError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except GeminiRequestError as error:
@@ -1356,10 +1361,13 @@ ERRORES_ESTRUCTURA_IA = {
     "llave_invalida": ("clave_invalida", 502, "llave inválida", "Revisa la API key en Configuración de IA."),
     "quota": ("cuota_agotada", 429, "cuota agotada", "Espera unos minutos o revisa el plan de Gemini."),
     "model_unavailable": ("modelo_no_disponible", 502, "modelo no disponible", "Elige otro modelo en Configuración de IA."),
-    "unavailable": ("ia_saturada", 503, "Gemini saturado o caído", "Intenta de nuevo en unos minutos."),
+    "unavailable": ("ia_saturada", 503, "IA saturada o caída", "Intenta de nuevo en unos minutos."),
     "timeout": ("tiempo_agotado", 504, "tiempo agotado", "Intenta de nuevo o con una imagen más pequeña."),
     "sin_red": ("sin_red", 503, "sin conexión", "Revisa la conexión a internet del servidor."),
-    "parametros_no_soportados": ("parametros_no_soportados", 502, "parámetros no soportados", "Actualiza google-genai o elige otro modelo."),
+    "parametros_no_soportados": ("parametros_no_soportados", 502, "parámetro rechazado", "Elige otro modelo o revisa la configuración del proveedor."),
+    "version_api": ("version_api", 502, "versión de API no aceptada", "Revisa ANTHROPIC_VERSION en el servidor."),
+    "solicitud_rechazada": ("solicitud_rechazada", 502, "solicitud rechazada", "Revisa la cuenta del proveedor."),
+    "facturacion": ("facturacion", 502, "facturación", "Revisa el pago en la consola del proveedor."),
     "estructura_invalida": ("respuesta_no_valida", 422, "respuesta no válida", ""),
     "invalid_response": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta de nuevo."),
     "respuesta_truncada": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta con una imagen más pequeña."),

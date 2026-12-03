@@ -100,14 +100,14 @@ class GenerarEstructuraTests(_Base):
 
     def test_cada_falla_de_gemini_da_su_motivo_real_y_no_ia_no_disponible(self) -> None:
         casos = {
-            "unavailable": (503, "ia_saturada", "Gemini saturado o caído"),
+            "unavailable": (503, "ia_saturada", "IA saturada o caída"),
             "sin_red": (503, "sin_red", "sin conexión"),
             "sdk_missing": (503, "ia_no_configurada", "IA no instalada"),
             "quota": (429, "cuota_agotada", "cuota agotada"),
             "llave_invalida": (502, "clave_invalida", "llave inválida"),
             "model_unavailable": (502, "modelo_no_disponible", "modelo no disponible"),
             "timeout": (504, "tiempo_agotado", "tiempo agotado"),
-            "parametros_no_soportados": (502, "parametros_no_soportados", "parámetros no soportados"),
+            "parametros_no_soportados": (502, "parametros_no_soportados", "parámetro rechazado"),
             "invalid_response": (502, "respuesta_no_valida", "respuesta no válida"),
         }
         for codigo, (estado, esperado, motivo) in casos.items():
