@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0011_conector_por_defecto
+-- Versión de la estructura: 0012_ia_llamadas
 --
--- Crea las 12 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 13 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -239,9 +239,27 @@ CREATE TABLE `nexora_tipo_siniestro_versiones` (
   CONSTRAINT `nexora_fk_tipo_siniestro_versiones` FOREIGN KEY (`tipo_siniestro_id`) REFERENCES `nexora_tipos_siniestro`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versiones de la plantilla de cada tipo de siniestro (los campos que se llenan)';
 
--- 11. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
+-- 11. REGISTRO DE LLAMADAS A LA IA (Alembic 0012) --------------------------------------------------------------------
+-- Un renglón por intento. Nunca guarda contenido de documentos, prompts, respuestas ni la API key.
+CREATE TABLE `nexora_ia_llamadas` (
+  `id`           BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `fecha`        DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo terminó el intento (UTC)',
+  `proveedor`    VARCHAR(20)  NOT NULL COMMENT 'Proveedor de IA: gemini',
+  `modelo`       VARCHAR(100) NOT NULL COMMENT 'Modelo que se llamó (gemini-3.1-flash-lite…)',
+  `operacion`    VARCHAR(20)  NOT NULL COMMENT 'extraccion, clasificacion, campo, estructura, prueba o modelos',
+  `intento`      INT          NOT NULL DEFAULT 1 COMMENT 'Número de intento con ese modelo: 1, 2, 3',
+  `milisegundos` INT          NOT NULL COMMENT 'Duración del intento en milisegundos',
+  `resultado`    VARCHAR(10)  NOT NULL COMMENT 'ok o error',
+  `codigo`       VARCHAR(40)  NULL COMMENT 'Código del error: authentication, model_unavailable, unavailable, quota, timeout…',
+  `estado_http`  INT          NULL COMMENT 'Estado HTTP que respondió el proveedor (401, 404, 429, 503…), si lo hubo',
+  `detalle`      LONGTEXT     NULL COMMENT 'JSON (texto): tokens de entrada, salida y razonamiento. Nunca contenido ni la API key'
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: registro de llamadas a la IA (un renglón por intento, sin contenido de documentos ni llaves)';
+CREATE INDEX `nexora_ix_ia_llamadas_fecha` ON `nexora_ia_llamadas` (`fecha`);
+CREATE INDEX `nexora_ix_ia_llamadas_modelo` ON `nexora_ia_llamadas` (`proveedor`, `modelo`, `fecha`);
+
+-- 12. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0011_conector_por_defecto');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0012_ia_llamadas');

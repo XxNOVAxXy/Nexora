@@ -15,7 +15,8 @@ y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, `
 la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña); la ``0008``
 agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerpos`` y ``cuerpo_versiones`` (la estructura
 del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
-``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno).
+``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno); la
+``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -51,7 +52,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -334,3 +335,27 @@ class TipoSiniestroVersion(Base):
     origen: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'manual'"), comment="Quién la creó: ia (primer correo), manual o migrado")
     nota: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Qué cambió en esta versión")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se guardó (UTC)")
+
+
+class IaLlamada(Base):
+    """Alembic 0012: un renglón por intento de llamada a la IA (también la prueba de conexión y la consulta de modelos).
+    Nunca guarda el contenido de los documentos, los prompts, las respuestas ni la API key."""
+
+    __tablename__ = tabla("ia_llamadas")
+    __table_args__ = (
+        Index(nombre("ix_ia_llamadas_fecha"), "fecha"),
+        Index(nombre("ix_ia_llamadas_modelo"), "proveedor", "modelo", "fecha"),
+        {"comment": "Nexora: registro de llamadas a la IA (un renglón por intento, sin contenido de documentos ni llaves)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    fecha: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo terminó el intento (UTC)")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    modelo: Mapped[str] = mapped_column(String(100), nullable=False, comment="Modelo que se llamó (gemini-3.1-flash-lite…)")
+    operacion: Mapped[str] = mapped_column(String(20), nullable=False, comment="extraccion, clasificacion, campo, estructura, prueba o modelos")
+    intento: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"), comment="Número de intento con ese modelo: 1, 2, 3")
+    milisegundos: Mapped[int] = mapped_column(Integer, nullable=False, comment="Duración del intento en milisegundos")
+    resultado: Mapped[str] = mapped_column(String(10), nullable=False, comment="ok o error")
+    codigo: Mapped[str | None] = mapped_column(String(40), nullable=True, comment="Código del error: authentication, model_unavailable, unavailable, quota, timeout…")
+    estado_http: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="Estado HTTP que respondió el proveedor (401, 404, 429, 503…), si lo hubo")
+    detalle: Mapped[Any] = mapped_column(JSONNexora(), nullable=True, comment="JSON (texto): tokens de entrada, salida y razonamiento. Nunca contenido ni la API key")

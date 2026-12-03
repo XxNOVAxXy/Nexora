@@ -50,6 +50,8 @@ class Repositorios:
     cuerpos: Any = None
     # Catálogo de tipos de siniestro y sus plantillas (json o tablas tipos_siniestro y tipo_siniestro_versiones, Alembic 0010).
     siniestros: Any = None
+    # Registro de llamadas a la IA (json o tabla ia_llamadas, Alembic 0012).
+    ia_llamadas: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -68,6 +70,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
         imap = CuentaCorreoJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
         from .repos.conectores import ConectoresJson
         from .repos.cuerpos import CuerposJson
+        from .repos.ia import LlamadasIaJson
         from .repos.siniestros import SiniestrosJson
 
         acceso = acceso_path or documentos_path.parent / "acceso"
@@ -76,7 +79,8 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                             propietarios=PropietariosJson(acceso / "propietarios.json"), pestanas=PestanasJson(acceso / "pestanas.json"),
                             conectores=ConectoresJson(conectores_path or documentos_path.parent / "conectores.json"),
                             cuerpos=CuerposJson((conectores_path or documentos_path.parent / "conectores.json").with_name("cuerpos.json")),
-                            siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")))
+                            siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")),
+                            ia_llamadas=LlamadasIaJson(documentos_path.parent / "ia_llamadas.json"))
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
     from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, PestanasDb, PropietariosDb, SesionesDb, UsuariosDb
@@ -93,6 +97,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .cuenta_correo import CuentaCorreoDb
     from .repos.conectores import ConectoresDb
     from .repos.cuerpos import CuerposDb
+    from .repos.ia import LlamadasIaDb
     from .repos.siniestros import SiniestrosDb
 
     # conectores.json (de cuando los conectores iban en archivo) se importa a la tabla la primera vez.
@@ -100,7 +105,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                         cuenta_correo=CuentaCorreoDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
                         conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones),
-                        siniestros=SiniestrosDb(sesiones))
+                        siniestros=SiniestrosDb(sesiones), ia_llamadas=LlamadasIaDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

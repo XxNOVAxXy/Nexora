@@ -40,6 +40,8 @@ class GeminiRequestError(RuntimeError):
         self.code = code
         self.status_code = status_code
         self.retryable = retryable
+        # Estado HTTP que respondió el proveedor (401, 404, 503…), si lo hubo: va al registro de llamadas.
+        self.estado_http: int | None = None
 
 
 # Cambia esta versión cada vez que cambie el prompt o el esquema: invalida los resultados en caché.
@@ -264,7 +266,13 @@ class GeminiSettings:
         key = values.get("apiKey", "")
         if not key:
             raise GeminiUnavailableError("No hay una API key guardada: guarda una para consultar los modelos.")
-        disponibles = _listar_modelos_sdk(key)
+        marca = time.perf_counter()
+        try:
+            disponibles = _listar_modelos_sdk(key)
+        except GeminiRequestError as error:
+            _registrar_llamada("(lista de modelos)", "modelos", 1, marca, error)
+            raise
+        _registrar_llamada("(lista de modelos)", "modelos", 1, marca)
         ids = {item["id"] for item in disponibles}
         configurado = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
         revisados = []
@@ -284,9 +292,12 @@ class GeminiSettings:
         if not key:
             raise GeminiUnavailableError("No hay una API key guardada: escribe una para probar la conexion.")
         inicio = time.monotonic()
+        marca = time.perf_counter()
         try:
             _probar_sdk(key, model.strip())
+            _registrar_llamada(model.strip(), "prueba", 1, marca)
         except GeminiRequestError as error:
+            _registrar_llamada(model.strip(), "prueba", 1, marca, error)
             logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", model, error.code)
             if error.code == "model_unavailable":
                 descartar_modelo(model.strip(), str(error))
@@ -383,7 +394,7 @@ class GeminiSettings:
                 except (ValueError, TypeError) as error:
                     raise GeminiRequestError("Gemini no devolvio una clasificacion valida.", code="invalid_response") from error
 
-            respuesta = _con_reintentos(model, llamar)[0]
+            respuesta = _con_reintentos(model, llamar, operacion="clasificacion")[0]
             codigo = respuesta.codigo.strip().upper()
             return {
                 "codigo": codigo if codigo in codigos else "",
@@ -466,7 +477,7 @@ class GeminiSettings:
             except (ValueError, TypeError) as error:
                 raise GeminiRequestError("Gemini no devolvio una respuesta valida para el campo.", code="invalid_response") from error
 
-        respuesta = _con_reintentos(model, llamar)[0]
+        respuesta = _con_reintentos(model, llamar, operacion="campo")[0]
         return resultado_llenado(campos[0], respuesta, len(filas))
 
     def estructura_desde_imagen(self, data: bytes, mime_type: str) -> dict[str, Any]:
@@ -486,7 +497,7 @@ class GeminiSettings:
         # Tope total (modelos de respaldo y reintentos incluidos) para que la pantalla nunca se quede en «Generando…».
         ejemplo, usado = _con_reintentos(model, lambda candidato, restante_ms: parse_estructura(
             _call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None, espera_ms=restante_ms)),
-            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS)
+            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS, operacion="estructura")
         return {"ejemplo": ejemplo, "modelo": usado}
 
     def _read(self) -> dict[str, Any]:
@@ -586,6 +597,33 @@ def timeout_ms() -> int:
     return max(5, min(segundos, 600)) * 1000
 
 
+# --- Registro de llamadas (tabla ia_llamadas, Alembic 0012) -------------------------------------------------------
+# Un renglón por intento: proveedor, modelo, operación, milisegundos, resultado, código de error y tokens. Nunca el
+# contenido del documento, el prompt, la respuesta ni la API key. Sin repositorio configurado (pruebas) no se registra.
+_registro: Any = None
+_uso_local = threading.local()
+
+
+def configurar_registro(repositorio: Any) -> None:
+    """``main`` le da el repositorio (``LlamadasIaJson`` o ``LlamadasIaDb``); ``None`` lo apaga."""
+    global _registro
+    _registro = repositorio
+
+
+def _registrar_llamada(modelo: str, operacion: str, intento: int, inicio: float, error: GeminiRequestError | None = None) -> None:
+    milisegundos = round((time.perf_counter() - inicio) * 1000)
+    uso = getattr(_uso_local, "tokens", None)
+    _uso_local.tokens = None
+    if _registro is None:
+        return
+    try:
+        _registro.registrar({"proveedor": PROVEEDOR, "modelo": modelo, "operacion": operacion, "intento": intento, "milisegundos": milisegundos,
+                             "resultado": "ok" if error is None else "error", "codigo": None if error is None else error.code,
+                             "estado_http": None if error is None else error.estado_http, "detalle": uso if error is None else None})
+    except Exception as falla:  # El registro nunca detiene una extracción.
+        logger.warning("No se pudo registrar la llamada a la IA: %s", type(falla).__name__)
+
+
 def descartar_modelo(modelo: str, motivo: str) -> None:
     with _descartados_lock:
         if modelo not in _descartados:
@@ -616,7 +654,7 @@ def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
     return errores[0]
 
 
-def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None) -> tuple[Any, str]:
+def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None, operacion: str = "extraccion") -> tuple[Any, str]:
     """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios. Los
     modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API.
 
@@ -639,13 +677,16 @@ def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = Non
             if fin is not None and fin - time.monotonic() < 1:
                 raise sin_tiempo()
             inicio = time.perf_counter()
+            _uso_local.tokens = None
             try:
                 resultado = llamar(candidate) if fin is None else llamar(candidate, int((fin - time.monotonic()) * 1000))
                 logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=ok", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000))
+                _registrar_llamada(candidate, operacion, attempt + 1, inicio)
                 return resultado, candidate
             except GeminiRequestError as error:
                 # Medición: cuánto se va en cada modelo que falla antes de pasar al siguiente.
                 logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=%s", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
+                _registrar_llamada(candidate, operacion, attempt + 1, inicio, error)
                 errores.append(error)
                 if error.code == "model_unavailable":
                     descartar_modelo(candidate, str(error))
@@ -674,7 +715,7 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
 
     try:
         espera = timeout_ms() if espera_ms is None else max(1000, min(espera_ms, timeout_ms()))
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=espera))
+        client = _cliente(genai, types, api_key, espera)
         if es_cuerpo(data):
             # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
             # Con ``solo_texto`` (Aviso de siniestro) nunca se mandan las imágenes: son logos y banners, no datos.
@@ -715,6 +756,7 @@ def _traducir_error_sdk(error: Exception, model: str) -> GeminiRequestError:
     La causa real queda en el log (tipo, estado HTTP y mensaje del SDK, sin la clave ni el documento)."""
     message = str(error) or "Error no especificado"
     traducido = _clasificar_error_sdk(error, message, model)
+    traducido.estado_http = _estado_http(error)
     logger.warning("Gemini error modelo=%s codigo=%s tipo=%s http=%s detalle=%s", model, traducido.code, type(error).__name__,
                    _estado_http(error), _sin_clave(message)[:400])
     return traducido
@@ -758,6 +800,14 @@ def _clasificar_error_sdk(error: Exception, message: str, model: str) -> GeminiR
 PRUEBA_TIMEOUT_MS = 20000
 
 
+def _cliente(genai: Any, types: Any, api_key: str, timeout: int) -> Any:
+    """Cliente de google-genai. ``GEMINI_BASE_URL`` (opcional) cambia el servidor: un proxy, o el servidor simulado de
+    las pruebas. Sin la variable se usa el de Google."""
+    base_url = os.getenv("GEMINI_BASE_URL", "").strip()
+    opciones = types.HttpOptions(timeout=timeout, **({"base_url": base_url} if base_url else {}))
+    return genai.Client(api_key=api_key, http_options=opciones)
+
+
 def _listar_modelos_sdk(api_key: str) -> list[dict[str, Any]]:
     """Modelos que la API key puede usar para generar contenido: [{id, nombre}] (sin el prefijo ``models/``)."""
     try:
@@ -766,7 +816,7 @@ def _listar_modelos_sdk(api_key: str) -> list[dict[str, Any]]:
     except ImportError as error:
         raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        client = _cliente(genai, types, api_key, PRUEBA_TIMEOUT_MS)
         salida: list[dict[str, Any]] = []
         for modelo in client.models.list():
             acciones = [str(a) for a in (getattr(modelo, "supported_actions", None) or [])]
@@ -790,7 +840,7 @@ def _probar_sdk(api_key: str, model: str) -> None:
     except ImportError as error:
         raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        client = _cliente(genai, types, api_key, PRUEBA_TIMEOUT_MS)
         client.models.generate_content(model=model, contents=["Responde solo: OK"], config=types.GenerateContentConfig(temperature=0, max_output_tokens=5))
     except GeminiRequestError:
         raise
@@ -839,6 +889,10 @@ def _verificar_finalizacion(response: Any) -> None:
 
 def _registrar_uso(model: str, response: Any) -> None:
     uso = getattr(response, "usage_metadata", None)
+    # Solo los números de tokens pasan al registro de llamadas.
+    tokens = {"entrada": getattr(uso, "prompt_token_count", None), "salida": getattr(uso, "candidates_token_count", None),
+              "razonamiento": getattr(uso, "thoughts_token_count", None)}
+    _uso_local.tokens = {clave: valor for clave, valor in tokens.items() if isinstance(valor, int)} or None
     logger.info(
         "Gemini response model=%s finish_reason=%s output_tokens=%s thoughts_tokens=%s limit=%d",
         model,

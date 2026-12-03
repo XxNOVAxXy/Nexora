@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from .adjuntos import content_disposition
 from .marca import NOMBRE_PRODUCTO
@@ -63,7 +64,7 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
-from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError
+from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_registro
 from .multipart import archivo_multipart
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
@@ -139,6 +140,8 @@ def campos_del_documento(email: str, documento: dict[str, Any]) -> list[dict[str
 repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_path=settings.documentos_path, eventos_path=settings.eventos_path,
                                   database_url=settings.database_url, llave_cifrado=settings.llave_cifrado,
                                   imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
+# Registro de cada llamada a la IA (tabla ia_llamadas; en modo json, ia_llamadas.json): sin contenido ni llaves.
+configurar_registro(repositorios.ia_llamadas)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.
@@ -367,6 +370,18 @@ def modelos_gemini() -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except GeminiRequestError as error:
         raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+
+
+@app.get("/api/gemini/llamadas")
+def llamadas_ia(dias: int = 7, limite: int = 50) -> dict[str, Any]:
+    """Configuración de IA > registro de llamadas: por modelo, llamadas, tasa de éxito, tiempo promedio y errores por
+    código en los últimos ``dias``; y las últimas ``limite`` llamadas. Nunca contenido de documentos ni llaves."""
+    dias = max(1, min(dias, 365))
+    desde = datetime.now(timezone.utc) - timedelta(days=dias)
+    try:
+        return {"dias": dias, "resumen": repositorios.ia_llamadas.resumen(desde), "recientes": repositorios.ia_llamadas.recientes(max(1, min(limite, 500)))}
+    except (OperationalError, ProgrammingError) as error:
+        raise HTTPException(status_code=503, detail="No existe la tabla del registro de llamadas: aplica la migración 0012_ia_llamadas (ver docs/db/LEEME.md).") from error
 
 
 class CompararAutoRequest(BaseModel):
