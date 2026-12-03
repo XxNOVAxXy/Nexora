@@ -28,6 +28,10 @@ export type GeminiStatus = {
   pruebas?: Record<string, PruebaModelo>
   /** El ciclo automático compara el mapeo manual con la IA (encendido por defecto). */
   compararAuto?: boolean
+  /** Estado de la llave: `llave_invalida` = el proveedor respondió 401/403 (aviso persistente hasta corregirla). */
+  estado?: 'sin_llave' | 'sin_probar' | 'ok' | 'llave_invalida'
+  estadoMensaje?: string | null
+  estadoFecha?: string | null
 }
 
 /** «Buscar modelos»: los modelos que la key puede usar para generar contenido (texto, imágenes y PDF). */

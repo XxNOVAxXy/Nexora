@@ -80,6 +80,17 @@ def _acceso_temporal(_recepcion_temporal):
 
 
 @pytest.fixture(autouse=True)
+def esperas_ia(monkeypatch):
+    """Los reintentos de la IA esperan 1, 3 y 8 s: en las pruebas no se espera de verdad. La lista guarda las esperas
+    pedidas, en orden, para revisarlas."""
+    from backend.app import gemini
+
+    pedidas: list[float] = []
+    monkeypatch.setattr(gemini, "_dormir", pedidas.append)
+    return pedidas
+
+
+@pytest.fixture(autouse=True)
 def _modelos_gemini_sin_descartes():
     """Los modelos descartados por la sesión (404) son estado del proceso: cada prueba empieza sin ninguno."""
     from backend.app.gemini import rehabilitar_modelo

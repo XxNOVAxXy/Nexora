@@ -17,7 +17,7 @@ agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerp
 del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
 ``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno); la
 ``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA); la ``0013``, ``ia_modelos_descartados`` (modelos que
-respondieron 404 o están retirados).
+respondieron 404 o están retirados); la ``0014``, ``ia_proveedores`` (un renglón por proveedor de IA, uno solo activo).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -53,7 +53,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "IaProveedor", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -379,3 +379,31 @@ class IaModeloDescartado(Base):
                                         comment="Por qué: model_unavailable (respondió 404) o retirado (ya no está en la lista del proveedor)")
     motivo: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Mensaje del error, sin la API key")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se descartó (UTC)")
+
+
+class IaProveedor(Base):
+    """Alembic 0014: un renglón por proveedor de IA (gemini, más adelante claude…). Solo uno está activo: el que usa la
+    extracción. La API key va cifrada con Fernet (NEXORA_LLAVE_CIFRADO), nunca en texto plano."""
+
+    __tablename__ = tabla("ia_proveedores")
+    __table_args__ = (
+        UniqueConstraint("proveedor", name=nombre("uq_ia_proveedores")),
+        {"comment": "Nexora: proveedores de IA (uno solo activo), con su llave cifrada, modelo, respaldos y estado"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="El proveedor que usa la extracción (solo uno en 1)")
+    habilitado: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="Si la IA está encendida (0 tras «Desconectar»)")
+    api_key_cifrada: Mapped[str | None] = mapped_column(Text, nullable=True, comment="API key cifrada con Fernet (NEXORA_LLAVE_CIFRADO); nunca en texto plano")
+    modelo: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="Modelo principal (gemini-flash-lite-latest…)")
+    respaldos: Mapped[Any] = mapped_column(JSONNexora(), nullable=True,
+                                           comment="JSON (texto): hasta 2 modelos de respaldo, en orden; NULL = los del servidor (GEMINI_FALLBACK_MODELS)")
+    estado: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'sin_probar'"),
+                                        comment="sin_probar, ok o llave_invalida (el proveedor respondió 401/403: aviso en pantalla)")
+    estado_mensaje: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Motivo del estado, sin la API key")
+    estado_fecha: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="Cuándo cambió el estado (UTC)")
+    opciones: Mapped[Any] = mapped_column(JSONNexora(), nullable=True,
+                                          comment="JSON (texto): otras opciones (comparar automáticamente, pruebas de cada modelo con la huella de la key)")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se creó (UTC)")
+    actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Último cambio (UTC)")

@@ -178,7 +178,7 @@ class CausaRealTests(unittest.TestCase):
             "429 RESOURCE_EXHAUSTED. quota exceeded": "quota",
             "503 UNAVAILABLE. This model is currently experiencing high demand.": "unavailable",
             "404 NOT_FOUND. This model models/gemini-2.5-flash-lite is no longer available to new users.": "model_unavailable",
-            "400 INVALID_ARGUMENT. API key not valid: AIzaSyFALSA1234567890abcdef": "authentication",
+            "400 INVALID_ARGUMENT. API key not valid: AIzaSyFALSA1234567890abcdef": "llave_invalida",
             "The read operation timed out": "timeout",
         }
         for mensaje, codigo in casos.items():

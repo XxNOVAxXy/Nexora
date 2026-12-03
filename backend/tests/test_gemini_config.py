@@ -118,6 +118,9 @@ class ProbarConexionTests(_Base):
         self.assertEqual(llamadas, [(CLAVE, "modelo-b")])
         despues = self.guardado()
         prueba = despues.pop("pruebas")["modelo-b"]
+        # La prueba correcta con la key guardada deja la llave en «ok» (sin aviso de llave inválida).
+        self.assertEqual((despues.pop("estado"), despues.pop("estadoMensaje")), ("ok", None))
+        despues.pop("estadoFecha")
         self.assertEqual(despues, antes)
         self.assertEqual((prueba["ok"], prueba["latencia_ms"]), (True, r.json()["latencia_ms"]))
         self.assertNotIn(CLAVE, r.text)
@@ -136,8 +139,8 @@ class ProbarConexionTests(_Base):
         error = _traducir_error_sdk(Exception(f"403 PERMISSION_DENIED API key not valid: {CLAVE}"), "modelo-a")
         r, _ = self.probar({"apiKey": CLAVE, "model": "modelo-a"}, fallo=error)
         self.assertIsInstance(error, GeminiRequestError)
-        self.assertEqual((r.status_code, r.json()["ok"], r.json()["codigo"]), (200, False, "authentication"))
-        self.assertIn("no es valida", r.json()["mensaje"])
+        self.assertEqual((r.status_code, r.json()["ok"], r.json()["codigo"]), (200, False, "llave_invalida"))
+        self.assertIn("Llave inválida", r.json()["mensaje"])
         self.assertNotIn(CLAVE, r.text)
 
     def test_errores_de_modelo_y_de_red_se_explican(self) -> None:

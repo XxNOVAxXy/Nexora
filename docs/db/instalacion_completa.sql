@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0013_ia_modelos_descartados
+-- Versión de la estructura: 0014_ia_proveedores
 --
--- Crea las 14 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 15 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -269,9 +269,28 @@ CREATE TABLE `nexora_ia_modelos_descartados` (
   CONSTRAINT `nexora_uq_ia_modelos_descartados` UNIQUE (`proveedor`, `modelo`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: modelos de IA no disponibles (404 o retirados), se limpia al cambiar de llave o de proveedor';
 
--- 13. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
+-- 13. PROVEEDORES DE IA (Alembic 0014) -------------------------------------------------------------------------------
+-- Un renglón por proveedor de IA (uno solo activo, lo cuida Nexora): llave cifrada, modelo, respaldos y estado.
+CREATE TABLE `nexora_ia_proveedores` (
+  `id`              BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `proveedor`       VARCHAR(20)  NOT NULL COMMENT 'Proveedor de IA: gemini',
+  `activo`          BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'El proveedor que usa la extracción (solo uno en 1)',
+  `habilitado`      BOOLEAN      NOT NULL DEFAULT FALSE COMMENT 'Si la IA está encendida (0 tras «Desconectar»)',
+  `api_key_cifrada` TEXT         NULL COMMENT 'API key cifrada con Fernet (NEXORA_LLAVE_CIFRADO); nunca en texto plano',
+  `modelo`          VARCHAR(100) NULL COMMENT 'Modelo principal (gemini-flash-lite-latest…)',
+  `respaldos`       LONGTEXT     NULL COMMENT 'JSON (texto): hasta 2 modelos de respaldo, en orden; NULL = los del servidor (GEMINI_FALLBACK_MODELS)',
+  `estado`          VARCHAR(30)  NOT NULL DEFAULT 'sin_probar' COMMENT 'sin_probar, ok o llave_invalida (el proveedor respondió 401/403: aviso en pantalla)',
+  `estado_mensaje`  VARCHAR(300) NULL COMMENT 'Motivo del estado, sin la API key',
+  `estado_fecha`    DATETIME     NULL COMMENT 'Cuándo cambió el estado (UTC)',
+  `opciones`        LONGTEXT     NULL COMMENT 'JSON (texto): otras opciones (comparar automáticamente, pruebas de cada modelo con la huella de la key)',
+  `creado`          DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo se creó (UTC)',
+  `actualizado`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Último cambio (UTC)',
+  CONSTRAINT `nexora_uq_ia_proveedores` UNIQUE (`proveedor`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: proveedores de IA (uno solo activo), con su llave cifrada, modelo, respaldos y estado';
+
+-- 14. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0013_ia_modelos_descartados');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0014_ia_proveedores');

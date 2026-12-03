@@ -16,9 +16,9 @@ from ..config import settings
 NOMBRES_BASE: tuple[str, ...] = ("usuarios", "cuentas_correo", "documentos", "envios", "eventos", "sesiones")
 # Tablas creadas después de la 0004: nacen ya con el prefijo (la 0004 no las toca). 0005: usuario_pestanas; 0008: conectores;
 # 0009: cuerpos y cuerpo_versiones; 0010: tipos_siniestro y tipo_siniestro_versiones; 0012: ia_llamadas;
-# 0013: ia_modelos_descartados.
+# 0013: ia_modelos_descartados; 0014: ia_proveedores.
 TABLAS_NUEVAS: tuple[str, ...] = ("usuario_pestanas", "conectores", "cuerpos", "cuerpo_versiones", "tipos_siniestro", "tipo_siniestro_versiones",
-                                  "ia_llamadas", "ia_modelos_descartados")
+                                  "ia_llamadas", "ia_modelos_descartados", "ia_proveedores")
 VERSIONES_BASE = "alembic_version"
 
 

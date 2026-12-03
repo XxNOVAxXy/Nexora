@@ -34,6 +34,7 @@ incluyen email, asunto, nombres de archivo ni importes.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -83,7 +84,7 @@ MAX_INTENTOS = 3
 ESPERAS_REINTENTO = (timedelta(minutes=10), timedelta(minutes=30))
 CODIGOS_HTTP_TEMPORALES = {429, 500, 502, 503, 504}
 # Errores de Gemini que no se arreglan esperando (configuración o documento): nunca son temporales.
-CODIGOS_NO_TEMPORALES = {"authentication", "empty_document", "invalid_document", "unsupported_mime", "campo_invalido", "sdk_missing"}
+CODIGOS_NO_TEMPORALES = {"authentication", "llave_invalida", "empty_document", "invalid_document", "unsupported_mime", "campo_invalido", "sdk_missing"}
 MAX_CORREOS_POR_CICLO = 100
 # Margen hacia atrás sobre el último correo procesado: Gmail no garantiza el orden exacto de llegada.
 MARGEN_BUSQUEDA = timedelta(days=1)
@@ -854,14 +855,18 @@ class ExtractorAutomatico:
         ctx: dict[str, Any] = {"resumen": _resumen_vacio(), "descartes": [], "claves": {"enviado": [], "requiere_revision": [], "error": [], "incierto": []}}
         resumen = ctx["resumen"]
         resultado, error = "ok", None
+        # Proveedor, key, modelo y respaldos quedan fijos desde el inicio del ciclo para cada documento: lo que se guarde
+        # en Configuración de IA mientras corre se aplica en el siguiente ciclo.
+        fijar = getattr(self.gemini, "fijar", None)
         try:
-            # Reintentos de envío pendientes: no dependen de Gmail ni de Gemini.
-            self._procesar_envios(email, ctx)
-            if not self.gemini.status().get("enabled") and all(tipo.get("modo") == "ia" for tipo in self.tipos.leer(email)):
-                # Sin Gemini y todos los tipos en modo IA: no hay con qué extraer. En modo manual se sigue sin IA.
-                resultado, error = "sin_gemini", "Gemini no esta configurado."
-            else:
-                self._procesar(email, estado, activado, ctx)
+            with fijar() if callable(fijar) else contextlib.nullcontext():
+                # Reintentos de envío pendientes: no dependen de Gmail ni de Gemini.
+                self._procesar_envios(email, ctx)
+                if not self.gemini.status().get("enabled") and all(tipo.get("modo") == "ia" for tipo in self.tipos.leer(email)):
+                    # Sin Gemini y todos los tipos en modo IA: no hay con qué extraer. En modo manual se sigue sin IA.
+                    resultado, error = "sin_gemini", "Gemini no esta configurado."
+                else:
+                    self._procesar(email, estado, activado, ctx)
         except _CortarCiclo as corte:
             resultado, error = ("interrumpido_reinicio", INTERRUMPIDO_REINICIO) if self._parar.is_set() else ("interrumpido", str(corte) or None)
         except GmailRateLimitError as fallo:

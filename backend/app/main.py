@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -64,7 +65,7 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
-from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_descartados, configurar_registro
+from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_descartados, configurar_eventos, configurar_registro
 from .multipart import archivo_multipart
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
@@ -80,6 +81,8 @@ async def lifespan(_: FastAPI):
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
     # 0011: la sucursal predeterminada y SAVEDATA_URL pasan al conector (Configuración → SaveData ya no existe).
     migracion_savedata.migrar(settings.savedata_settings_path, conectores, cuerpos, settings.savedata_url)
+    # 0014 (modo db): gemini_settings.json pasa a la tabla ia_proveedores (renglón «gemini» activo) y queda como .migrado.
+    gemini.migrar_a_base()
     # La API key de la IA que quedaba en texto plano en gemini_settings.json se cifra (NEXORA_LLAVE_CIFRADO).
     gemini.migrar_llave()
     automatico.iniciar()
@@ -144,6 +147,8 @@ repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_
 configurar_registro(repositorios.ia_llamadas)
 # Modelos que respondieron 404 o están retirados: no se intentan en cada documento, tampoco tras reiniciar.
 configurar_descartados(repositorios.ia_descartados)
+# Configuración de la IA: un renglón por proveedor en la tabla ia_proveedores (modo db); en modo json, gemini_settings.json.
+gemini.configurar_almacen(repositorios.ia_proveedores)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.
@@ -152,6 +157,9 @@ cuerpos = AlmacenCuerpos(repositorios.cuerpos, lambda conector_id: conectores.ob
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
 recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path, lambda: Cifrador(settings.llave_cifrado)))
+# Llave inválida (401/403) y su corrección quedan en la bitácora de configuración.
+configurar_eventos(lambda codigo, mensaje, detalle: recepcion.eventos.registrar(None, etapa="configuracion", codigo=codigo, mensaje=mensaje,
+                                                                                origen="automatico", detalle=detalle))
 # Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
 almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
@@ -446,7 +454,9 @@ def disable_gemini_config() -> dict[str, Any]:
 @app.post("/api/gemini/extract")
 def extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]:
     """«Extraer» a mano (IA). Cuánto tarda cada etapa queda en el log ``nexora.tiempos`` (ver ``tiempos.py``)."""
-    with medir_extraccion("manual_ia", forzar=payload.forzar or None):
+    # Proveedor y modelo quedan fijos para todo el documento (detectar el tipo y extraer usan los mismos).
+    fijar = getattr(gemini, "fijar", None)
+    with medir_extraccion("manual_ia", forzar=payload.forzar or None), (fijar() if callable(fijar) else contextlib.nullcontext()):
         return _extract_gemini_document(payload)
 
 
@@ -1343,7 +1353,7 @@ TEXTO_IA_NO_DISPONIBLE = "La IA no está disponible. Puedes armar la estructura 
 # código de gemini → (código para la pantalla, estado HTTP, motivo corto, qué hacer)
 ERRORES_ESTRUCTURA_IA = {
     "sdk_missing": ("ia_no_configurada", 503, "IA no instalada", "Falta google-genai en el backend."),
-    "authentication": ("clave_invalida", 502, "clave no válida", "Revisa la API key en Configuración de IA."),
+    "llave_invalida": ("clave_invalida", 502, "llave inválida", "Revisa la API key en Configuración de IA."),
     "quota": ("cuota_agotada", 429, "cuota agotada", "Espera unos minutos o revisa el plan de Gemini."),
     "model_unavailable": ("modelo_no_disponible", 502, "modelo no disponible", "Elige otro modelo en Configuración de IA."),
     "unavailable": ("ia_saturada", 503, "Gemini saturado o caído", "Intenta de nuevo en unos minutos."),

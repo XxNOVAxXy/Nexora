@@ -54,6 +54,9 @@ class Repositorios:
     ia_llamadas: Any = None
     # Modelos de IA descartados: 404 o retirados (json o tabla ia_modelos_descartados, Alembic 0013).
     ia_descartados: Any = None
+    # Proveedores de IA, un renglón cada uno y uno solo activo (tabla ia_proveedores, Alembic 0014). En modo json, None:
+    # la configuración sigue en gemini_settings.json.
+    ia_proveedores: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -100,7 +103,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .cuenta_correo import CuentaCorreoDb
     from .repos.conectores import ConectoresDb
     from .repos.cuerpos import CuerposDb
-    from .repos.ia import DescartadosIaDb, LlamadasIaDb
+    from .repos.ia import DescartadosIaDb, LlamadasIaDb, ProveedoresIaDb
     from .repos.siniestros import SiniestrosDb
 
     # conectores.json (de cuando los conectores iban en archivo) se importa a la tabla la primera vez.
@@ -109,7 +112,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
                         conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones),
                         siniestros=SiniestrosDb(sesiones), ia_llamadas=LlamadasIaDb(sesiones),
-                        ia_descartados=DescartadosIaDb(sesiones))
+                        ia_descartados=DescartadosIaDb(sesiones), ia_proveedores=ProveedoresIaDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

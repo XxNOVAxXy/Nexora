@@ -77,7 +77,7 @@ class BuscarModelosTests(_Base):
         self.servidor.estado_lista = 401
         r = self.api.post("/api/gemini/modelos/buscar", json={"apiKey": OTRA})
         self.assertNotEqual(r.status_code, 200)
-        self.assertEqual(r.json()["detail"]["code"], "authentication")
+        self.assertEqual(r.json()["detail"]["code"], "llave_invalida")
         self.assertNotIn(OTRA, r.text)
 
     def test_sin_key_y_otro_proveedor_dan_422(self) -> None:

@@ -12,6 +12,11 @@ Modelos descartados (404 o retirados), persistentes: ``todos(proveedor)`` → ``
 modelo, motivo, codigo)`` y ``rehabilitar(proveedor, modelo | None)`` (sin modelo, todos los del proveedor).
 ``DescartadosIaDb``: tabla ``<prefijo>ia_modelos_descartados`` (Alembic 0013). ``DescartadosIaJson``:
 ``<datos>/ia_descartados.json``.
+
+Proveedores de IA (Alembic 0014): un renglón por proveedor, uno solo activo. ``ProveedoresIaDb(sesiones, proveedor)``
+lee y escribe el renglón de ``proveedor`` con la misma forma que ``gemini_settings.json`` (``apiKeyCifrada``, ``model``,
+``respaldos``, ``enabled``, ``estado``…): ``leer()`` → dict o None (sin renglón) y ``escribir(datos)``, que además lo deja
+como el único activo. En modo json la configuración sigue en ``gemini_settings.json``.
 """
 
 from __future__ import annotations
@@ -23,10 +28,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..db import IaLlamada, IaModeloDescartado, a_iso, a_utc, ahora_utc
+from ..db import IaLlamada, IaModeloDescartado, IaProveedor, a_iso, a_utc, ahora_utc
 
 logger = logging.getLogger("nexora.repos.ia")
 
@@ -198,3 +203,69 @@ class DescartadosIaDb:
             consulta = consulta.where(IaModeloDescartado.modelo == modelo)
         with self.sesiones.begin() as sesion:
             sesion.execute(consulta)
+
+
+# Campos de ``gemini_settings.json`` que tienen columna propia; lo demás (compararAuto, pruebas…) va en ``opciones``.
+COLUMNAS_PROVEEDOR = {"apiKeyCifrada", "model", "respaldos", "enabled", "estado", "estadoMensaje", "estadoFecha", "proveedor", "apiKey"}
+ESTADOS_PROVEEDOR = ("sin_probar", "ok", "llave_invalida")
+
+
+def _fecha_iso(valor: Any) -> datetime | None:
+    if not valor:
+        return None
+    try:
+        return a_utc(datetime.fromisoformat(str(valor).replace("Z", "+00:00")))
+    except ValueError:
+        return None
+
+
+class ProveedoresIaDb:
+    def __init__(self, sesiones: sessionmaker[Session], proveedor: str = "gemini") -> None:
+        self.sesiones = sesiones
+        self.proveedor = proveedor
+
+    def _fila(self, sesion: Session) -> IaProveedor | None:
+        return sesion.scalars(select(IaProveedor).where(IaProveedor.proveedor == self.proveedor)).first()
+
+    def leer(self) -> dict[str, Any] | None:
+        with self.sesiones.begin() as sesion:
+            fila = self._fila(sesion)
+            if fila is None:
+                return None
+            datos: dict[str, Any] = dict(fila.opciones) if isinstance(fila.opciones, dict) else {}
+            datos.update(model=fila.modelo or "", enabled=bool(fila.habilitado), estado=fila.estado, estadoMensaje=fila.estado_mensaje,
+                         estadoFecha=a_iso(fila.estado_fecha), activo=bool(fila.activo))
+            if fila.api_key_cifrada:
+                datos["apiKeyCifrada"] = fila.api_key_cifrada
+            if isinstance(fila.respaldos, list):
+                datos["respaldos"] = list(fila.respaldos)
+            return datos
+
+    def escribir(self, datos: dict[str, Any]) -> None:
+        """Guarda el renglón del proveedor y lo deja como el único activo (los demás quedan en 0)."""
+        estado = str(datos.get("estado") or "sin_probar")
+        opciones = {clave: valor for clave, valor in datos.items() if clave not in COLUMNAS_PROVEEDOR and clave != "activo"}
+        with self.sesiones.begin() as sesion:
+            fila = self._fila(sesion)
+            ahora = ahora_utc()
+            if fila is None:
+                fila = IaProveedor(proveedor=self.proveedor, creado=ahora)
+                sesion.add(fila)
+            fila.activo = True
+            fila.habilitado = bool(datos.get("enabled"))
+            fila.api_key_cifrada = str(datos["apiKeyCifrada"]) if datos.get("apiKeyCifrada") else None
+            fila.modelo = str(datos.get("model") or "")[:100] or None
+            fila.respaldos = list(datos["respaldos"]) if isinstance(datos.get("respaldos"), list) else None
+            fila.estado = estado if estado in ESTADOS_PROVEEDOR else "sin_probar"
+            fila.estado_mensaje = str(datos["estadoMensaje"])[:300] if datos.get("estadoMensaje") else None
+            fila.estado_fecha = _fecha_iso(datos.get("estadoFecha"))
+            fila.opciones = opciones or None
+            fila.actualizado = ahora
+            sesion.flush()
+            # Uno solo activo: el que se acaba de guardar.
+            sesion.execute(update(IaProveedor).where(IaProveedor.proveedor != self.proveedor, IaProveedor.activo.is_(True)).values(activo=False))
+
+    def activo(self) -> str | None:
+        """El proveedor activo, si hay alguno."""
+        with self.sesiones.begin() as sesion:
+            return sesion.scalars(select(IaProveedor.proveedor).where(IaProveedor.activo.is_(True))).first()

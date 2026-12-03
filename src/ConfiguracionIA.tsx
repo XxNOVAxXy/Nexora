@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Activity, Check, CheckCircle2, CircleAlert, Gem, Loader2, RefreshCw, Search, ShieldCheck, X } from 'lucide-react'
+import { avisarEstadoIa } from './AvisoLlaveIa'
 import { geminiApi, type GeminiStatus, type ModelosEncontrados, type PruebaConexionIa, type PruebaModelo, type ResumenLlamadasIa } from './services/geminiApi'
 
 /** Proveedores de IA. Solo Google Gemini está implementado; Claude queda listado para cuando se agregue. */
@@ -10,7 +11,7 @@ export const PROVEEDORES_IA = [
 
 export const MAX_RESPALDOS = 2
 /** Una prueba que falla con estos códigos no se puede guardar: la key o el modelo no sirven (no es algo pasajero). */
-const BLOQUEAN = new Set(['authentication', 'model_unavailable', 'parametros_no_soportados', 'sin_llave'])
+const BLOQUEAN = new Set(['llave_invalida', 'authentication', 'model_unavailable', 'parametros_no_soportados', 'sin_llave'])
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 
@@ -52,6 +53,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   const aplicar = (valor: GeminiStatus) => {
     setEstado(valor)
     onEstado?.(valor)
+    avisarEstadoIa(valor)
   }
 
   useEffect(() => {
@@ -144,7 +146,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
       <div className="mb-5 flex items-start justify-between gap-4">
         <div className="flex gap-3"><div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-violet-600"><Gem size={19} /></div>
           <div><h3 id="titulo-config-ia" className="font-display text-base font-bold text-ink">Proveedor de IA</h3><p className="mt-1 text-xs text-slate-500">La IA extrae los campos de los documentos y los compara con el mapeo manual.</p></div></div>
-        <span data-testid="estado-ia" className={`rounded-full px-3 py-1 text-xs font-semibold ${estado?.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{estado === null ? 'Consultando…' : estado.enabled ? 'Activa' : 'Desactivada'}</span>
+        <span data-testid="estado-ia" className={`rounded-full px-3 py-1 text-xs font-semibold ${estado?.estado === 'llave_invalida' ? 'bg-red-50 text-red-700' : estado?.enabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>{estado === null ? 'Consultando…' : estado.estado === 'llave_invalida' ? 'Llave inválida' : estado.enabled ? 'Activa' : 'Desactivada'}</span>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Proveedor</span>
@@ -195,7 +197,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
   </div>
 }
 
-const ERRORES: Record<string, string> = { unavailable: 'saturado', model_unavailable: 'no disponible', retirado: 'retirado', timeout: 'tiempo agotado', quota: 'cuota', authentication: 'llave inválida', sin_red: 'sin red' }
+const ERRORES: Record<string, string> = { unavailable: 'saturado', model_unavailable: 'no disponible', retirado: 'retirado', timeout: 'tiempo agotado', quota: 'cuota', llave_invalida: 'llave inválida', authentication: 'llave inválida', sin_red: 'sin red' }
 
 /** Confiabilidad por modelo (registro de llamadas de los últimos 7 días): llamadas, éxito, tiempo promedio y errores. */
 function SeccionConfiabilidad() {
