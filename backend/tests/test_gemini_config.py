@@ -108,7 +108,7 @@ class ProbarConexionTests(_Base):
         with patch("backend.app.gemini._probar_sdk", falso):
             return self.cliente.post("/api/gemini/probar", json=cuerpo), llamadas
 
-    def test_sin_key_escrita_prueba_la_guardada_y_no_guarda_nada(self) -> None:
+    def test_sin_key_escrita_prueba_la_guardada_y_solo_guarda_estado_y_latencia(self) -> None:
         self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"})
         antes = self.guardado()
         r, llamadas = self.probar({"model": "modelo-b"})
@@ -116,7 +116,10 @@ class ProbarConexionTests(_Base):
         self.assertEqual((r.json()["ok"], r.json()["clave"], r.json()["modelo"]), (True, "guardada", "modelo-b"))
         self.assertIsInstance(r.json()["latencia_ms"], int)
         self.assertEqual(llamadas, [(CLAVE, "modelo-b")])
-        self.assertEqual(self.guardado(), antes)
+        despues = self.guardado()
+        prueba = despues.pop("pruebas")["modelo-b"]
+        self.assertEqual(despues, antes)
+        self.assertEqual((prueba["ok"], prueba["latencia_ms"]), (True, r.json()["latencia_ms"]))
         self.assertNotIn(CLAVE, r.text)
 
     def test_con_key_escrita_prueba_esa_sin_guardarla(self) -> None:

@@ -13,7 +13,7 @@ let conectores: Conector[]
 let estadoAuto: EstadoAutomatico
 const { estadoMock, configurarMock } = vi.hoisted(() => ({ estadoMock: vi.fn(), configurarMock: vi.fn() }))
 vi.mock('./services/automaticoApi', () => ({ automaticoApi: { estado: estadoMock, configurar: configurarMock, configurarEnvio: vi.fn(), revisarAhora: vi.fn(), marcarAvisosLeidos: vi.fn(async () => undefined) } }))
-vi.mock('./services/geminiApi', () => ({ geminiApi: { status: vi.fn(async () => gemini), save: vi.fn(), disable: vi.fn(), probar: vi.fn() } }))
+vi.mock('./services/geminiApi', () => ({ geminiApi: { status: vi.fn(async () => gemini), save: vi.fn(), disable: vi.fn(), probar: vi.fn(), llamadas: vi.fn(async () => ({ dias: 7, resumen: [] })) } }))
 vi.mock('./services/conectoresApi', async (importOriginal) => {
   const real = await importOriginal<typeof import('./services/conectoresApi')>()
   return { ...real, conectoresApi: { ...real.conectoresApi, listar: vi.fn(async () => ({ conectores })) } }
@@ -118,7 +118,7 @@ describe('Configuración por secciones', () => {
     expect(enlace('Tipos de documento').getAttribute('aria-current')).toBeNull()
     expect(visible('ia')).toBe(true)
     expect(visible('tipos-documento')).toBe(false)
-    expect(await within(seccion('ia')).findByRole('button', { name: 'Probar conexión' })).toBeTruthy()
+    expect(await within(seccion('ia')).findByRole('button', { name: 'Buscar modelos' })).toBeTruthy()
     fireEvent.click(enlace('Automatización'))
     expect(screen.getByTestId('ruta').textContent).toBe('/configuracion/automatizacion')
     expect(await screen.findByRole('switch', { name: 'Extracción automática' })).toBeTruthy()

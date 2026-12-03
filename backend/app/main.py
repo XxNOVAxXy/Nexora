@@ -253,10 +253,22 @@ def _rate_limited(error: GmailRateLimitError) -> HTTPException:
 GEMINI_API_KEY_MIN = 10
 
 
+# Proveedores de IA que se pueden elegir en Configuración de IA (por ahora solo Google Gemini).
+PROVEEDORES_IA = ("gemini",)
+
+
 class GeminiConfigRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
     # Vacía, solo espacios o ausente: se conserva la key guardada (p. ej. al cambiar solo el modelo).
     apiKey: str | None = Field(default=None, max_length=512)
     model: str = Field(min_length=1, max_length=200)
+    # Modelos de respaldo, en orden (hasta 2). Ausente: se conservan los guardados.
+    respaldos: list[str] | None = Field(default=None, max_length=5)
+
+
+def _validar_proveedor(proveedor: str) -> None:
+    if proveedor not in PROVEEDORES_IA:
+        raise HTTPException(status_code=422, detail="Por ahora solo se puede elegir Google Gemini como proveedor de IA.")
 
 
 class GeminiExtractionRequest(BaseModel):
@@ -321,6 +333,7 @@ def gemini_status() -> dict[str, Any]:
 
 @app.post("/api/gemini/config")
 def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
+    _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     model = payload.model.strip()
     if not model:
@@ -330,7 +343,10 @@ def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
     if api_key is None and not gemini.status()["configured"]:
         raise HTTPException(status_code=422, detail="Escribe una API key de Gemini para activar la integracion.")
     logger.info("Gemini configuration saved with model=%s new_key=%s", model, api_key is not None)
-    return _guardar_config_ia(lambda: gemini.save(api_key, model))
+    try:
+        return _guardar_config_ia(lambda: gemini.save(api_key, model, payload.respaldos))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 def _guardar_config_ia(guardar: Any) -> dict[str, Any]:
@@ -342,6 +358,7 @@ def _guardar_config_ia(guardar: Any) -> dict[str, Any]:
 
 
 class GeminiProbarRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
     # Vacía o ausente: se prueba la key guardada.
     apiKey: str | None = Field(default=None, max_length=512)
     model: str = Field(min_length=1, max_length=200)
@@ -353,6 +370,7 @@ def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
 
     No guarda nada. La respuesta nunca incluye la key; un fallo de Gemini responde 200 con ``ok: false`` y el motivo.
     """
+    _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
         raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
@@ -368,6 +386,28 @@ def modelos_gemini() -> dict[str, Any]:
     modelo configurado y sus alternativas existen. Los que no existen ya no se intentan en cada documento."""
     try:
         return gemini.modelos()
+    except GeminiUnavailableError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except GeminiRequestError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+
+
+class BuscarModelosRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
+    # Vacía o ausente: se usa la key guardada.
+    apiKey: str | None = Field(default=None, max_length=512)
+
+
+@app.post("/api/gemini/modelos/buscar")
+def buscar_modelos_ia(payload: BuscarModelosRequest) -> dict[str, Any]:
+    """Configuración de IA > «Buscar modelos»: los modelos que la key (escrita o guardada) puede usar para generar
+    contenido. Hasta que esta consulta funcione, la pantalla no deja elegir modelo. No guarda nada ni devuelve la key."""
+    _validar_proveedor(payload.proveedor)
+    api_key = (payload.apiKey or "").strip() or None
+    if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
+        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
+    try:
+        return gemini.buscar_modelos(api_key)
     except GeminiUnavailableError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except GeminiRequestError as error:

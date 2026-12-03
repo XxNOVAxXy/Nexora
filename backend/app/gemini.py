@@ -225,10 +225,17 @@ class GeminiSettings:
         self._cache: dict[str, dict[str, Any]] = {}
         self._inflight: dict[str, threading.Event] = {}
         self._inflight_errors: dict[str, GeminiRequestError] = {}
+        # Pruebas de modelos hechas con una key todavía sin guardar: se guardan al guardar esa key.
+        self._pruebas_pendientes: dict[str, dict[str, Any]] = {}
 
     def status(self) -> dict[str, Any]:
         values = self._read()
         api_key = values.get("apiKey", "")
+        respaldos = values.get("respaldos")
+        huella = _huella_llave(api_key) if api_key else None
+        # Solo las pruebas hechas con la key guardada (estado y latencia de cada modelo; nunca la key).
+        pruebas = {modelo: {clave: valor for clave, valor in prueba.items() if clave != "huella"}
+                   for modelo, prueba in (values.get("pruebas") or {}).items() if huella and prueba.get("huella") == huella}
         return {
             # Proveedor de IA: por ahora solo Gemini (la pantalla ya tiene el selector para otros).
             "proveedor": PROVEEDOR,
@@ -236,6 +243,9 @@ class GeminiSettings:
             "enabled": bool(api_key) and bool(values.get("enabled", False)),
             "model": values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")),
             "maskedKey": f"....{api_key[-4:]}" if api_key else None,
+            # Modelos de respaldo elegidos (hasta 2). None: configuración de antes; se usan los de GEMINI_FALLBACK_MODELS.
+            "respaldos": list(respaldos) if isinstance(respaldos, list) else None,
+            "pruebas": pruebas,
             # El ciclo automático compara las reglas manuales con la IA (encendido por defecto).
             "compararAuto": values.get("compararAuto", True) is not False,
         }
@@ -250,16 +260,46 @@ class GeminiSettings:
         self._write(values)
         return self.status()
 
-    def save(self, api_key: str | None, model: str) -> dict[str, Any]:
+    def save(self, api_key: str | None, model: str, respaldos: list[str] | None = None) -> dict[str, Any]:
+        """Guarda la key (vacía: conserva la guardada), el modelo y, si vienen, los respaldos (hasta 2, distintos del
+        modelo). Las pruebas hechas con la key que se guarda quedan guardadas con ella."""
         values = self._read()
         anterior = values.get("apiKey", "")
         key = api_key.strip() if api_key and api_key.strip() else anterior
+        nuevos = {"apiKey": key, "model": model.strip(), "enabled": True}
+        if respaldos is not None:
+            nuevos["respaldos"] = validar_respaldos(model, respaldos)
+        huella = _huella_llave(key)
+        pruebas = {modelo: prueba for modelo, prueba in {**(values.get("pruebas") or {}), **self._pruebas_pendientes}.items()
+                   if prueba.get("huella") == huella}
         # Se conservan las demás opciones guardadas (p. ej. la comparación automática).
-        self._write({**values, "apiKey": key, "model": model.strip(), "enabled": True})
+        values = {clave: valor for clave, valor in values.items() if clave != "pruebas"}
+        self._write({**values, **nuevos, **({"pruebas": pruebas} if pruebas else {})})
+        self._pruebas_pendientes.clear()
         if key != anterior:
             # Otra API key: lo que no existía para la anterior se vuelve a intentar.
             rehabilitar_modelo()
         return self.status()
+
+    def buscar_modelos(self, api_key: str | None) -> dict[str, Any]:
+        """«Buscar modelos»: la lista de la API (models.list) con la key escrita o, vacía, la guardada; solo los que generan
+        contenido (``generateContent``) y no son de embeddings, audio, imagen o video. Marca los descartados (404 o
+        retirados) cuando la key es la guardada. No guarda nada ni devuelve la key."""
+        guardada = self._read().get("apiKey", "")
+        key = (api_key or "").strip() or guardada
+        if not key:
+            raise GeminiUnavailableError("Escribe una API key para buscar los modelos.")
+        marca = time.perf_counter()
+        try:
+            disponibles = _listar_modelos_sdk(key)
+        except GeminiRequestError as error:
+            _registrar_llamada("(lista de modelos)", "modelos", 1, marca, error)
+            raise
+        _registrar_llamada("(lista de modelos)", "modelos", 1, marca)
+        descartados = modelos_descartados() if key == guardada else {}
+        modelos = [{**item, "descartado": item["id"] in descartados, "motivo": descartados.get(item["id"])}
+                   for item in sorted(disponibles, key=lambda item: item["id"]) if es_modelo_de_texto(item["id"])]
+        return {"proveedor": PROVEEDOR, "modelos": modelos, "clave": "escrita" if (api_key or "").strip() else "guardada"}
 
     def modelos(self) -> dict[str, Any]:
         """Modelos que la API key guardada puede usar (lista de la API) y, para el configurado y sus alternativas,
@@ -279,7 +319,7 @@ class GeminiSettings:
         ids = {item["id"] for item in disponibles}
         configurado = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
         revisados = []
-        for indice, modelo in enumerate(_model_candidates(configurado)):
+        for indice, modelo in enumerate(_model_candidates(configurado, values.get("respaldos"))):
             existe = modelo in ids
             if not existe:
                 descartar_modelo(modelo, f"El modelo de Gemini ya no esta en la lista de la API para esta key: {modelo}.", codigo="retirado")
@@ -291,27 +331,48 @@ class GeminiSettings:
                 "timeout_segundos": timeout_ms() // 1000}
 
     def probar(self, api_key: str | None, model: str) -> dict[str, Any]:
-        """Prueba de conexión con la key escrita o, si viene vacía, la guardada. No guarda nada ni devuelve la key."""
-        key = (api_key or "").strip() or self._read().get("apiKey", "")
+        """Llamada mínima al modelo (sin documento) con la key escrita o, vacía, la guardada. Guarda el estado y la latencia
+        de ese modelo (con la key guardada al momento; con una key escrita, al guardarla). Nunca devuelve la key."""
+        guardada = self._read().get("apiKey", "")
+        key = (api_key or "").strip() or guardada
         if not key:
             raise GeminiUnavailableError("No hay una API key guardada: escribe una para probar la conexion.")
+        modelo = model.strip()
+        clave = "escrita" if (api_key or "").strip() else "guardada"
         inicio = time.monotonic()
         marca = time.perf_counter()
         try:
-            _probar_sdk(key, model.strip())
-            _registrar_llamada(model.strip(), "prueba", 1, marca)
+            _probar_sdk(key, modelo)
+            _registrar_llamada(modelo, "prueba", 1, marca)
         except GeminiRequestError as error:
-            _registrar_llamada(model.strip(), "prueba", 1, marca, error)
-            logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", model, error.code)
-            if error.code == "model_unavailable":
-                descartar_modelo(model.strip(), str(error))
-            return {"ok": False, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": None, "codigo": error.code, "mensaje": str(error),
-                    "clave": "escrita" if (api_key or "").strip() else "guardada"}
+            _registrar_llamada(modelo, "prueba", 1, marca, error)
+            logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", modelo, error.code)
+            if error.code == "model_unavailable" and key == guardada:
+                descartar_modelo(modelo, str(error))
+            resultado = {"ok": False, "proveedor": PROVEEDOR, "modelo": modelo, "latencia_ms": None, "codigo": error.code, "mensaje": str(error), "clave": clave}
+            self._guardar_prueba(key, guardada, resultado)
+            return resultado
         latencia = int((time.monotonic() - inicio) * 1000)
-        rehabilitar_modelo(model.strip())
-        logger.info("Prueba de conexion de Gemini correcta model=%s latencia_ms=%d", model, latencia)
-        return {"ok": True, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": latencia, "codigo": None,
-                "mensaje": f"Conexion correcta con {model.strip()}.", "clave": "escrita" if (api_key or "").strip() else "guardada"}
+        if key == guardada:
+            rehabilitar_modelo(modelo)
+        logger.info("Prueba de conexion de Gemini correcta model=%s latencia_ms=%d", modelo, latencia)
+        resultado = {"ok": True, "proveedor": PROVEEDOR, "modelo": modelo, "latencia_ms": latencia, "codigo": None,
+                     "mensaje": f"Conexion correcta con {modelo}.", "clave": clave}
+        self._guardar_prueba(key, guardada, resultado)
+        return resultado
+
+    def _guardar_prueba(self, key: str, guardada: str, resultado: dict[str, Any]) -> None:
+        prueba = {"ok": resultado["ok"], "latencia_ms": resultado["latencia_ms"], "codigo": resultado["codigo"], "mensaje": resultado["mensaje"][:300],
+                  "fecha": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "huella": _huella_llave(key)}
+        if key != guardada or not self.path.exists():
+            self._pruebas_pendientes[resultado["modelo"]] = prueba
+            return
+        try:
+            values = self._read()
+            values["pruebas"] = {**(values.get("pruebas") or {}), resultado["modelo"]: prueba}
+            self._write(values)
+        except GeminiRequestError as error:
+            logger.warning("No se pudo guardar el resultado de la prueba: %s", error.code)
 
     def disable(self) -> dict[str, Any]:
         values = self._read()
@@ -359,16 +420,18 @@ class GeminiSettings:
             def producir() -> dict[str, Any]:
                 prompt = _prompt_generico(filename, nombre_tipo, seccion, campos, descubrir=descubrir, por_significado=significado)
                 extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico,
-                                                                                                             **({"solo_texto": True} if solo_texto else {}))))
+                                                                                                             **({"solo_texto": True} if solo_texto else {}))),
+                                                  respaldos=values.get("respaldos"))
                 return _build_result_generico(filename, extraido, usado, campos, seccion, descubrir=descubrir)
             with etapa("ia_extraccion"):
                 return self._con_cache(clave, forzar, producir)
         document_hash = _cache_key(data, model, campos)
         with etapa("ia_extraccion"):
-            return self._con_cache(document_hash, forzar, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos))
+            return self._con_cache(document_hash, forzar, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos, values.get("respaldos")))
 
-    def _extraer_ec(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str]) -> dict[str, Any]:
-        extracted, used_model = self._generate(data, mime_type, filename, api_key, model, campos)
+    def _extraer_ec(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str],
+                    respaldos: list[str] | None = None) -> dict[str, Any]:
+        extracted, used_model = self._generate(data, mime_type, filename, api_key, model, campos, respaldos)
         return _build_result(filename, extracted, used_model, campos)
 
     def clasificar_documento(self, data: bytes, mime_type: str, filename: str, tipos: list[dict[str, Any]]) -> dict[str, Any]:
@@ -398,7 +461,7 @@ class GeminiSettings:
                 except (ValueError, TypeError) as error:
                     raise GeminiRequestError("Gemini no devolvio una clasificacion valida.", code="invalid_response") from error
 
-            respuesta = _con_reintentos(model, llamar, operacion="clasificacion")[0]
+            respuesta = _con_reintentos(model, llamar, operacion="clasificacion", respaldos=values.get("respaldos"))[0]
             codigo = respuesta.codigo.strip().upper()
             return {
                 "codigo": codigo if codigo in codigos else "",
@@ -454,9 +517,11 @@ class GeminiSettings:
                 if current_event is not None:
                     current_event.set()
 
-    def _generate(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str] | tuple[str, ...] = ()) -> tuple[StatementExtraction, str]:
+    def _generate(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str] | tuple[str, ...] = (),
+                  respaldos: list[str] | None = None) -> tuple[StatementExtraction, str]:
         prompt = _extraction_prompt(filename, list(campos))
-        return _con_reintentos(model, lambda candidato: _parse_extraction(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt)))
+        return _con_reintentos(model, lambda candidato: _parse_extraction(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt)),
+                               respaldos=respaldos)
 
     def fill_field(self, data: bytes, mime_type: str, filename: str, nombre: str, filas: list[dict[str, str]]) -> dict[str, Any]:
         """"Llenar con IA": busca una sola columna para las filas actuales, sin re-extraer los movimientos.
@@ -481,7 +546,7 @@ class GeminiSettings:
             except (ValueError, TypeError) as error:
                 raise GeminiRequestError("Gemini no devolvio una respuesta valida para el campo.", code="invalid_response") from error
 
-        respuesta = _con_reintentos(model, llamar, operacion="campo")[0]
+        respuesta = _con_reintentos(model, llamar, operacion="campo", respaldos=values.get("respaldos"))[0]
         return resultado_llenado(campos[0], respuesta, len(filas))
 
     def estructura_desde_imagen(self, data: bytes, mime_type: str) -> dict[str, Any]:
@@ -501,7 +566,7 @@ class GeminiSettings:
         # Tope total (modelos de respaldo y reintentos incluidos) para que la pantalla nunca se quede en «Generando…».
         ejemplo, usado = _con_reintentos(model, lambda candidato, restante_ms: parse_estructura(
             _call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None, espera_ms=restante_ms)),
-            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS, operacion="estructura")
+            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS, operacion="estructura", respaldos=values.get("respaldos"))
         return {"ejemplo": ejemplo, "modelo": usado}
 
     def _read(self) -> dict[str, Any]:
@@ -691,14 +756,15 @@ def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
     return errores[0]
 
 
-def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None, operacion: str = "extraccion") -> tuple[Any, str]:
+def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None, operacion: str = "extraccion",
+                    respaldos: list[str] | None = None) -> tuple[Any, str]:
     """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios. Los
     modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API.
 
     Con ``limite_segundos`` la función recibe además los milisegundos que quedan (``llamar(modelo, restante_ms)``) y
     no empieza otro intento cuando el tiempo se acabó: falla con el error más útil o con «tiempo agotado»."""
     descartados = modelos_descartados()
-    candidates = [candidato for candidato in _model_candidates(model) if candidato not in descartados]
+    candidates = [candidato for candidato in _model_candidates(model, respaldos) if candidato not in descartados]
     if not candidates:
         raise GeminiRequestError(f"El modelo de Gemini no esta disponible: {model} (ni sus alternativas). Elige otro modelo en Configuracion de IA.",
                                  code="model_unavailable", status_code=502)
@@ -1321,9 +1387,38 @@ def _sugerencias_campos(filas: list[tuple[str, list[ValorAdicional]]], documento
 FALLBACKS_PREDETERMINADOS = "gemini-flash-lite-latest,gemini-3.5-flash-lite"
 
 
-def _model_candidates(model: str) -> list[str]:
+MAX_RESPALDOS = 2
+# Modelos que generan contenido pero no sirven para leer documentos (embeddings, audio, imagen, video, tiempo real).
+NO_TEXTO = re.compile(r"embed|aqa|tts|imagen|image|audio|live|veo|robotics|computer-use", re.IGNORECASE)
+
+
+def es_modelo_de_texto(modelo: str) -> bool:
+    return not NO_TEXTO.search(modelo)
+
+
+def validar_respaldos(model: str, respaldos: list[str]) -> list[str]:
+    """Hasta ``MAX_RESPALDOS`` modelos de respaldo, sin repetir ni repetir el principal."""
+    limpios = list(dict.fromkeys(str(valor).strip() for valor in respaldos if str(valor).strip()))
+    if model.strip() in limpios:
+        raise ValueError("Un modelo de respaldo no puede ser el mismo que el modelo principal.")
+    if len(limpios) > MAX_RESPALDOS:
+        raise ValueError(f"Se admiten hasta {MAX_RESPALDOS} modelos de respaldo.")
+    return limpios
+
+
+def _huella_llave(api_key: str) -> str:
+    """Identifica la key sin guardarla (para saber con qué key se hizo una prueba): 16 hex de su sha256."""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+
+
+def _model_candidates(model: str, respaldos: list[str] | None = None) -> list[str]:
+    """El modelo configurado y sus respaldos. ``respaldos`` son los elegidos en Configuración de IA (hasta 2, puede ser una
+    lista vacía); ``None`` (configuración de antes de elegirlos) usa ``GEMINI_FALLBACK_MODELS`` o los predeterminados."""
     configured = [model.strip()] if model.strip() else []
-    fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", FALLBACKS_PREDETERMINADOS).split(",")]
+    if respaldos is None:
+        fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", FALLBACKS_PREDETERMINADOS).split(",")]
+    else:
+        fallbacks = [str(value).strip() for value in respaldos]
     return list(dict.fromkeys(value for value in configured + fallbacks if value))
 
 

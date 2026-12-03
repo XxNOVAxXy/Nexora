@@ -58,7 +58,7 @@ class CamposSolicitadosTests(unittest.TestCase):
         ajustes = GeminiSettings()
         recibido: dict[str, Any] = {}
 
-        def generar(data: bytes, mime: str, filename: str, api_key: str, model: str, campos=()):
+        def generar(data: bytes, mime: str, filename: str, api_key: str, model: str, campos=(), respaldos=None):
             recibido["campos"] = list(campos)
             return _extraccion([_fila("PAGO")], []), model
 

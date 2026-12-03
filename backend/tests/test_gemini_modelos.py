@@ -82,7 +82,11 @@ class Descartados(_Base):
         def falla(_clave: str, modelo: str) -> None:
             raise no_existe(modelo)
         with patch("backend.app.gemini._probar_sdk", falla):
+            # Con una key escrita que no es la guardada, el descarte no aplica (es de otra key).
             self.assertFalse(self.cliente.post("/api/gemini/probar", json={"apiKey": CLAVE, "model": "inexistente"}).json()["ok"])
+            self.assertEqual(modelos_descartados(), {})
+            self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"})
+            self.assertFalse(self.cliente.post("/api/gemini/probar", json={"model": "inexistente"}).json()["ok"])
         self.assertIn("inexistente", modelos_descartados())
 
 
