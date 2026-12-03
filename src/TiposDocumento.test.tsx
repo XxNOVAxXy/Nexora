@@ -317,6 +317,25 @@ describe('Pólizas: datos legibles, sección con su nombre y sin verificación d
     expect(screen.queryByLabelText('Si hay diferencias con la IA')).toBeNull()
   })
 
+  it('palabras clave y adjuntos informativos se editan por renglón y se guardan en el tipo', async () => {
+    const aviso: TipoDocumento = { ...GMM, id: 'tipo-as', nombre: 'Aviso de siniestro', codigo: 'AS', seccion: null, campos: [], modo: 'ia', palabras_clave: ['siniestro'], adjuntos_ignorados: [] }
+    listarMock.mockImplementation(async () => ({ tipos: [EC, aviso], umbral_confianza: 0.7 }))
+    editarMock.mockImplementation(async (_id: string, solicitud: { palabras_clave: string[]; adjuntos_ignorados: string[] }) => {
+      const tipo = { ...aviso, ...solicitud } as TipoDocumento
+      return { tipos: [EC, tipo], umbral_confianza: 0.7, tipo }
+    })
+    render(<TiposDocumentoSeccion onNotice={vi.fn()} onError={vi.fn()} />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'Tipos y reglas' }))
+    fireEvent.click(await screen.findByRole('button', { name: /Aviso de siniestro/ }))
+    expect((screen.getByLabelText('Palabras clave') as HTMLTextAreaElement).value).toBe('siniestro')
+    fireEvent.change(screen.getByLabelText('Palabras clave'), { target: { value: 'siniestro\n Alerta siniestro \nsiniestro\n' } })
+    fireEvent.change(screen.getByLabelText('Adjuntos ignorados'), { target: { value: 'Que sigue despues de tu siniestro' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar tipo' }))
+    await waitFor(() => expect(editarMock).toHaveBeenCalledTimes(1))
+    expect(editarMock.mock.calls[0][1].palabras_clave).toEqual(['siniestro', 'Alerta siniestro'])
+    expect(editarMock.mock.calls[0][1].adjuntos_ignorados).toEqual(['Que sigue despues de tu siniestro'])
+  })
+
   it('en Tipos y reglas se agrega la sección a un tipo existente y sus campos por fila', async () => {
     const sinSeccion: TipoDocumento = { ...GMM, seccion: null, campos: GMM.campos.filter((campo) => campo.alcance === 'documento') }
     listarMock.mockImplementation(async () => ({ tipos: [EC, sinSeccion], umbral_confianza: 0.7 }))

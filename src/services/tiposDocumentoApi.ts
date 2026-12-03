@@ -28,6 +28,12 @@ export type TipoDocumento = {
   modo?: ModoExtraccion
   /** Comparación automática con IA (tipos con mapeo manual): qué hacer si la IA difiere. */
   si_difiere?: SiDifiere
+  /** Palabras o frases que reconocen el tipo en el asunto o en el cuerpo del correo («siniestro»…). */
+  palabras_clave?: string[]
+  /** Adjuntos informativos que se ignoran por su nombre («Que sigue despues de tu siniestro»…). */
+  adjuntos_ignorados?: string[]
+  /** Sin campos, la IA arma la primera estructura (v1) con las etiquetas del primer documento. */
+  estructura_automatica?: boolean
   /** Solo Estado de cuenta: columnas fijas y validación contable. */
   contable: boolean
   configurado: boolean
@@ -87,7 +93,7 @@ export function mensajeConfigurar(resultado: ResultadoConfigurar): { texto: stri
 export type SugerenciaEstructura = { aseguradora: string; clave: string; nombre: string; alcance: CampoPlantilla['alcance']; veces: number; documentos: number; ejemplo: string }
 export type CampoAusente = { aseguradora: string; nombre: string; racha: number }
 
-export type MetodoDeteccion = 'remitente' | 'aseguradora' | 'asunto' | 'ia' | 'manual' | 'texto'
+export type MetodoDeteccion = 'remitente' | 'aseguradora' | 'asunto' | 'ia' | 'manual' | 'texto' | 'palabras'
 
 /** Tipo detectado (o elegido) para un documento. */
 export type TipoDocumentoDetectado = {
@@ -123,7 +129,7 @@ export type ListaTipos = { tipos: TipoDocumento[]; umbral_confianza: number }
 /** enviar_manual: se envía con el valor manual y la diferencia queda registrada; revisar: se detiene y marca para revisión. */
 export type SiDifiere = 'enviar_manual' | 'revisar'
 
-export type SolicitudTipo = { nombre: string; codigo: string; color: string; seccion: { nombre: string } | null; campos: CampoPlantilla[]; modo?: ModoExtraccion; si_difiere?: SiDifiere }
+export type SolicitudTipo = { nombre: string; codigo: string; color: string; seccion: { nombre: string } | null; campos: CampoPlantilla[]; modo?: ModoExtraccion; si_difiere?: SiDifiere; palabras_clave?: string[]; adjuntos_ignorados?: string[] }
 
 export type SolicitudConfigurarDocumento = {
   messageId: string
@@ -207,6 +213,7 @@ export function textoDeteccion(tipo: TipoDocumentoDetectado | null | undefined):
     case 'ia': return `IA${confianza}`
     case 'manual': return 'Elegido a mano'
     case 'texto': return 'Por el texto del documento (sin IA)'
+    case 'palabras': return `Palabra clave${tipo.regla ? ` (${tipo.regla})` : ''}`
   }
 }
 

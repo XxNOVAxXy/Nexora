@@ -290,7 +290,8 @@ class ModoPredeterminado(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("NEXORA_MODO_PREDETERMINADO", None)
             tipos = AlmacenTipos(Path(tempfile.mkdtemp()) / "t", AlmacenPlantillas(Path(tempfile.mkdtemp()) / "p")).leer(EMAIL)
-        self.assertTrue(all(tipo["modo"] == "manual" for tipo in tipos))
+        # Aviso de siniestro nace en modo IA (la IA arma su estructura con el primer correo); los demás, manual.
+        self.assertEqual({tipo["codigo"]: tipo["modo"] for tipo in tipos if tipo["modo"] != "manual"}, {"AS": "ia"})
         os.environ["NEXORA_MODO_PREDETERMINADO"] = "ia"
 
     def test_el_modo_se_guarda_por_tipo(self) -> None:

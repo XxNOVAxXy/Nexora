@@ -185,7 +185,7 @@ class TipoDocumentoGuardado(BaseModel):
     estructura_version: int | None = None
     # Versión de los campos de la estructura con que se extrajo (v1, v2…); en la base, documentos.version.
     version_campos: int | None = None
-    metodo: Literal["remitente", "aseguradora", "asunto", "ia", "manual", "texto"] = "manual"
+    metodo: Literal["remitente", "aseguradora", "asunto", "ia", "manual", "texto", "palabras"] = "manual"
     # Cómo se extrajo: manual (reglas, sin IA) o ia (Gemini); y cuántos campos se encontraron de cuántos.
     modo: Literal["manual", "ia"] | None = None
     encontrados: int | None = None

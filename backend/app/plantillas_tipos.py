@@ -75,7 +75,25 @@ PLANTILLAS: tuple[dict[str, Any], ...] = (
              "Forma de pago", "Método de pago"],
         ),
     },
+    {
+        # Correos de aviso de siniestro (GNP, Qualitas, Capital…): los datos vienen en el cuerpo HTML, sin PDF. No trae
+        # campos: la IA arma la primera estructura (v1) con las etiquetas del primer correo, y el usuario la edita.
+        "codigo": "AS",
+        "nombre": "Aviso de siniestro",
+        "color": "#dc2626",
+        "seccion": None,
+        "descripcion": "Aviso o alerta de un siniestro reportado (choque, robo, daño): número de siniestro o reporte, póliza, fecha y lugar, conductor, vehículo y ajustador.",
+        "campos": [],
+        "modo": "ia",
+        "palabras_clave": ["siniestro", "aviso de reporte", "alerta siniestro"],
+        "adjuntos_ignorados": ["Que sigue despues de tu siniestro"],
+        "estructura_automatica": True,
+        "cuerpo_solo_texto": True,
+    },
 )
+
+# Propiedades de la plantilla que se copian al tipo al crearlo (después el usuario las edita en Tipos de documento).
+EXTRAS_AL_CREAR = ("modo", "palabras_clave", "adjuntos_ignorados", "estructura_automatica", "cuerpo_solo_texto")
 
 # Mismo dato con otro nombre: si el tipo ya tiene alguno de estos campos, el de la plantilla no se agrega.
 EQUIVALENTES: dict[str, dict[str, tuple[str, ...]]] = {
@@ -152,6 +170,9 @@ def completar(tipo: dict[str, Any], base: dict[str, Any], maximo: int) -> list[s
 def nuevo_tipo(base: dict[str, Any], tipo_id: str) -> dict[str, Any]:
     tipo: dict[str, Any] = {"id": tipo_id, "nombre": base["nombre"], "codigo": base["codigo"], "color": base["color"],
                             "seccion": {"nombre": base["seccion"]} if base.get("seccion") else None, "campos": [], "estructuras": []}
+    for clave in EXTRAS_AL_CREAR:
+        if clave in base:
+            tipo[clave] = list(base[clave]) if isinstance(base[clave], list) else base[clave]
     completar(tipo, base, maximo=10_000)
     return tipo
 

@@ -438,6 +438,9 @@ function RestaurarPlantilla({ tipo, onTipos, onNotice, onError }: Avisos & { tip
   </section>
 }
 
+/** Renglones (o comas) → frases sin vacías ni repetidas. */
+const lineas = (texto: string) => [...new Set(texto.split(/[\n,]/).map((linea) => linea.trim()).filter(Boolean))]
+
 function FormularioTipo({ tipo, tipos, onGuardado, onError }: { tipo?: TipoDocumento; tipos: TipoDocumento[]; onGuardado: (tipos: TipoDocumento[], tipo: TipoDocumento) => void; onError: (texto: string) => void }) {
   const [nombre, setNombre] = useState(tipo?.nombre ?? '')
   const [codigo, setCodigo] = useState(tipo?.codigo ?? '')
@@ -445,16 +448,21 @@ function FormularioTipo({ tipo, tipos, onGuardado, onError }: { tipo?: TipoDocum
   const [seccion, setSeccion] = useState(tipo?.seccion?.nombre ?? '')
   const [modo, setModo] = useState<ModoExtraccion>(tipo?.modo ?? 'manual')
   const [siDifiere, setSiDifiere] = useState<SiDifiere>(tipo?.si_difiere ?? 'enviar_manual')
+  const [palabras, setPalabras] = useState((tipo?.palabras_clave ?? []).join('\n'))
+  const [ignorados, setIgnorados] = useState((tipo?.adjuntos_ignorados ?? []).join('\n'))
   const [guardando, setGuardando] = useState(false)
+  const listaPalabras = lineas(palabras)
+  const listaIgnorados = lineas(ignorados)
   const codigoLimpio = codigo.trim().toUpperCase()
   const error = !nombre.trim() ? 'Escribe el nombre del tipo.'
     : !/^[A-Z0-9]{1,5}$/.test(codigoLimpio) ? 'El código admite de 1 a 5 letras o números.'
       : tipos.some((otro) => otro.id !== tipo?.id && otro.codigo === codigoLimpio) ? `El código ${codigoLimpio} ya lo usa otro tipo.` : null
   const cambio = !tipo || nombre !== tipo.nombre || codigoLimpio !== tipo.codigo || color !== tipo.color || seccion.trim() !== (tipo.seccion?.nombre ?? '') || modo !== (tipo.modo ?? 'manual') || siDifiere !== (tipo.si_difiere ?? 'enviar_manual')
+    || listaPalabras.join('\n') !== (tipo.palabras_clave ?? []).join('\n') || listaIgnorados.join('\n') !== (tipo.adjuntos_ignorados ?? []).join('\n')
   const guardar = async () => {
     setGuardando(true)
     try {
-      const solicitud = { nombre: nombre.trim(), codigo: codigoLimpio, color, modo, si_difiere: siDifiere, seccion: seccion.trim() ? { nombre: seccion.trim() } : null, campos: (tipo?.campos ?? []).map((campo) => (seccion.trim() ? campo : { ...campo, alcance: 'documento' as const })) }
+      const solicitud = { nombre: nombre.trim(), codigo: codigoLimpio, color, modo, si_difiere: siDifiere, palabras_clave: listaPalabras, adjuntos_ignorados: listaIgnorados, seccion: seccion.trim() ? { nombre: seccion.trim() } : null, campos: (tipo?.campos ?? []).map((campo) => (seccion.trim() ? campo : { ...campo, alcance: 'documento' as const })) }
       const respuesta = tipo ? await tiposDocumentoApi.editar(tipo.id, solicitud) : await tiposDocumentoApi.crear(solicitud)
       onGuardado(respuesta.tipos, respuesta.tipo)
     } catch (requestError) { onError(mensaje(requestError, 'No se pudo guardar el tipo.')) } finally { setGuardando(false) }
@@ -467,6 +475,8 @@ function FormularioTipo({ tipo, tipos, onGuardado, onError }: { tipo?: TipoDocum
       <label className="text-[11px] font-bold text-slate-500">Sección repetible (opcional)<input aria-label="Sección repetible" value={seccion} maxLength={60} onChange={(event) => setSeccion(event.target.value)} placeholder="Incisos, Asegurados, Coberturas…" className="input mt-1 py-1.5 text-xs" /></label>
       <label className="text-[11px] font-bold text-slate-500">Extracción<select aria-label="Modo de extracción" value={modo} onChange={(event) => setModo(event.target.value as ModoExtraccion)} className="input mt-1 py-1.5 text-xs"><option value="manual">Manual: por reglas, sin IA</option><option value="ia">IA: la extrae Gemini</option></select><span className="mt-0.5 block font-normal text-slate-400">{modo === 'manual' ? 'Extrae con las reglas de cada campo (botón «Reglas»). Si «Comparar automáticamente con IA» está encendido, la IA solo se usa para comparar.' : 'Gemini extrae los campos de este tipo.'}</span></label>
       {modo === 'manual' && <label className="text-[11px] font-bold text-slate-500">Si hay diferencias con la IA<select aria-label="Si hay diferencias con la IA" value={siDifiere} onChange={(event) => setSiDifiere(event.target.value as SiDifiere)} className="input mt-1 py-1.5 text-xs"><option value="enviar_manual">Enviar con el valor manual</option><option value="revisar">Detener y marcar para revisión</option></select><span className="mt-0.5 block font-normal text-slate-400">{siDifiere === 'enviar_manual' ? 'Se envía con lo que extrajeron las reglas; la diferencia queda registrada y visible en el flujo del documento.' : 'No se envía solo: queda como «Requiere revisión» con los campos que difieren.'}</span></label>}
+      <label className="text-[11px] font-bold text-slate-500">Palabras clave (una por renglón)<textarea aria-label="Palabras clave" value={palabras} rows={3} onChange={(event) => setPalabras(event.target.value)} placeholder={'siniestro\naviso de reporte'} className="input mt-1 py-1.5 text-xs" /><span className="mt-0.5 block font-normal text-slate-400">Si aparecen en el asunto o en el cuerpo del correo, el documento es de este tipo (sin distinguir mayúsculas ni acentos).</span></label>
+      <label className="text-[11px] font-bold text-slate-500">Adjuntos informativos que se ignoran (por nombre)<textarea aria-label="Adjuntos ignorados" value={ignorados} rows={3} onChange={(event) => setIgnorados(event.target.value)} placeholder="Que sigue despues de tu siniestro" className="input mt-1 py-1.5 text-xs" /><span className="mt-0.5 block font-normal text-slate-400">Un PDF con este nombre no se extrae; si el correo no trae otro, se lee el cuerpo del correo.</span></label>
       <label className="text-[11px] font-bold text-slate-500">Color<span className="mt-1 flex items-center gap-2"><input type="color" aria-label="Color del tipo" value={color} onChange={(event) => setColor(event.target.value)} className="h-8 w-12 cursor-pointer rounded border border-slate-200" /><EtiquetaTipo nombre={nombre || 'Vista previa'} codigo={codigoLimpio || null} color={color} /></span></label>
     </div>
     {error && (nombre || codigo) && <p role="alert" className="mt-2 text-[10px] text-red-600">{error}</p>}

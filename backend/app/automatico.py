@@ -63,14 +63,16 @@ from .extracciones import (
 )
 from .gemini import GeminiRequestError, GeminiUnavailableError, clave_campo, normalizar_campos_solicitados
 from .gmail import GmailNotConnectedError, GmailRateLimitError
+from .cuerpo_html import es_cuerpo
 from .comparaciones import SI_DIFIERE_PREDETERMINADO, AlmacenComparaciones, comparar_campos, texto_diferencias
 from .orden_fechas import ordenar_por_fecha
 from .plantilla_campos import AlmacenPlantillas, deducir_campos
 from .recepcion import ServicioRecepcion
 from .reglas_extraccion import extraer_por_reglas, leer_documento, ocr_disponible, texto_de
 from .tiempos import medir_extraccion
-from .tipos_documento import (AlmacenTipos, campos_version, detectar_por_reglas, detectar_por_texto, deteccion_manual, direccion, finalizar_deteccion, huella_documento,
-                              modo_predeterminado, para_clasificar, resolver_clasificacion, tipo_para_extraer)
+from .tipos_documento import (AlmacenTipos, aplicar_estructura_inicial, campos_version, detectar_por_palabras_cuerpo, detectar_por_reglas, detectar_por_texto,
+                              deteccion_manual, direccion, finalizar_deteccion, huella_documento, modo_predeterminado, para_clasificar,
+                              resolver_clasificacion, tipo_para_extraer)
 
 logger = logging.getLogger("nexora.automatico")
 
@@ -106,6 +108,7 @@ MOTIVOS: dict[str, str] = {
     "asunto_no_coincide": "El asunto no parece un estado de cuenta ni una poliza, y el remitente no esta en las reglas.",
     "sin_adjunto_valido": "El correo no trae un PDF o imagen extraible.",
     "adjunto_no_extraible": "El adjunto no es PDF ni imagen.",
+    "adjunto_informativo": "Adjunto informativo (por su nombre, en Tipos de documento): no se extrae.",
     "ya_tenia_extraccion": "Ya tenia una extraccion guardada; no se toca.",
     "guardado_por_usuario": "El usuario guardo el documento mientras se extraia.",
     "envio_omitido": "No se envio automaticamente a SaveData.",
@@ -1013,6 +1016,8 @@ class ExtractorAutomatico:
     def _procesar(self, email: str, estado: dict[str, Any], activado: datetime, ctx: dict[str, Any]) -> None:
         campos = self.campos_configurados(email)
         remitentes = self.tipos.remitentes(email)
+        palabras = self.tipos.palabras_clave(email)
+        ignorados = self.tipos.adjuntos_ignorados(email)
         candidatos = self._candidatos(estado, activado, remitentes)
         ctx["resumen"]["correos_encontrados"] = len(candidatos)
         logger.info("Ciclo automatico correos encontrados=%d", len(candidatos))
@@ -1037,13 +1042,20 @@ class ExtractorAutomatico:
             if recibido <= activado:
                 self._descartar(email, ctx, message_id, "anterior_a_activacion", message_id=message_id, mensaje=mensaje)
                 continue
-            if not filtro_estados.es_candidato(mensaje.get("subject", ""), mensaje.get("senderEmail", ""), remitentes):
+            if not filtro_estados.es_candidato(mensaje.get("subject", ""), mensaje.get("senderEmail", ""), remitentes, palabras=palabras, cuerpo=mensaje.get("body") or ""):
                 self._descartar(email, ctx, message_id, "asunto_no_coincide", message_id=message_id, mensaje=mensaje)
                 self._avanzar(email, "revisado_hasta", _iso(recibido))
                 continue
             # El cuerpo del correo como opción secundaria (el correo ya trae un PDF o imagen) no se extrae solo: queda
             # para que el usuario lo elija a mano en Correos.
-            adjuntos = [a for a in (mensaje.get("attachments") or []) if not a.get("secundario")]
+            # Adjuntos informativos (por nombre: «Qué sigue después de tu siniestro», folletos): no se extraen, y si el
+            # correo no trae otro documento, el cuerpo del correo deja de ser secundario y es el documento.
+            todos = filtro_estados.marcar_informativos(mensaje.get("attachments") or [], ignorados)
+            for adjunto in [a for a in todos if a.get("informativo")]:
+                part_id = str(adjunto.get("partId") or "")
+                clave = f"{message_id}__{part_id}" if ID_DOCUMENTO_SEGURO.fullmatch(part_id) else f"{message_id}__invalido"
+                self._descartar(email, ctx, clave, "adjunto_informativo", message_id=message_id, part_id=part_id[:32] or None, mensaje=mensaje)
+            adjuntos = [a for a in todos if not a.get("informativo") and not a.get("secundario")]
             validos = [a for a in adjuntos if filtro_estados.es_documento_extraible(a) and ID_DOCUMENTO_SEGURO.fullmatch(str(a.get("partId") or ""))]
             otros = [a for a in adjuntos if a not in validos]
             if self.recepcion is not None:
@@ -1266,7 +1278,15 @@ class ExtractorAutomatico:
         y, solo si nada coincide y algún tipo está en modo IA, la clasificación de Gemini."""
         tipos = self.tipos.leer(email)
         remitente = mensaje.get("senderEmail", "")
-        deteccion = detectar_por_reglas(tipos, remitente=remitente, asunto=mensaje.get("subject", "")) or detectar_por_texto(tipos, texto)
+        cuerpo = str(mensaje.get("body") or "")
+        if es_cuerpo(data) or filtro_estados.asunto_coincide(mensaje.get("subject", "")) is None:
+            # El documento es el cuerpo del correo, o el asunto no es de póliza ni de estado de cuenta (el correo entró por
+            # su palabra clave): las palabras clave del cuerpo cuentan antes que el texto del documento.
+            deteccion = (detectar_por_reglas(tipos, remitente=remitente, asunto=mensaje.get("subject", ""), cuerpo=cuerpo or texto)
+                         or detectar_por_texto(tipos, texto))
+        else:
+            deteccion = (detectar_por_reglas(tipos, remitente=remitente, asunto=mensaje.get("subject", "")) or detectar_por_texto(tipos, texto)
+                         or detectar_por_palabras_cuerpo(tipos, cuerpo))
         if deteccion is None:
             if any(tipo.get("modo") == "ia" for tipo in tipos) and self.gemini.status().get("enabled"):
                 deteccion = resolver_clasificacion(tipos, self.gemini.clasificar_documento(data, media_type, filename, para_clasificar(tipos)))
@@ -1297,6 +1317,9 @@ class ExtractorAutomatico:
             if not self.gemini.status().get("enabled"):
                 raise GeminiUnavailableError("Gemini no esta configurado y el tipo esta en modo IA.")
             resultado = self.gemini.extract_document(data, media_type, filename, campos_solicitados=[campo["nombre"] for campo in campos], **({} if extraer is None else {"tipo": extraer}))
+            if tipo is not None and (extraer or {}).get("descubrir"):
+                # Tipo sin campos (Aviso de siniestro): la IA leyó las etiquetas; se guardan como v1 del tipo.
+                tipo, deteccion, campos, numero_version, resultado = aplicar_estructura_inicial(self.tipos, email, tipo, deteccion, resultado)
             encontrados = sum(1 for item in resultado.get("resultados_campos") or [] if item.get("encontrado"))
             resultado = {**resultado, "encontrados": encontrados, "total_campos": len(campos), "faltantes": []}
         else:

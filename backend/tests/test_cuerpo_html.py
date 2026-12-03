@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from google import genai
 from google.genai import types
@@ -31,11 +32,14 @@ from backend.app.filtro_estados import es_documento_extraible
 from backend.app.gemini import _call_gemini_sdk
 from backend.app.imap import ClienteImap
 from backend.app.reglas_extraccion import leer_documento
+from backend.app.seguridad import Cifrador
 from backend.tests.pdf_ficticio import pdf_con_texto
 from backend.tests.test_automatico import EMAIL, INICIO
 from backend.tests.test_gemini_truncamiento import JSON_COMPLETO, ClienteFalso, gemini_configurado, respuesta
 from backend.tests.test_imap import datos as datos_imap
 from backend.tests.test_recepcion import BaseRecepcion
+
+LLAVE = Fernet.generate_key().decode("ascii")
 
 TEXTO = "Póliza AUTO-123 a nombre de Ana Pérez, vigencia del 01/11/2026 al 01/11/2027."
 TABLA = "<table><tr><th>Concepto</th><th>Importe</th></tr><tr><td>Prima neta</td><td>$1,234.50</td></tr></table>"
@@ -234,13 +238,18 @@ class CicloAutomaticoConCuerpo(BaseRecepcion):
         adjuntos.append(cuerpo_html.entrada_listado(secundario=con_pdf))
         self.gmail.agregar(message_id, INICIO + timedelta(minutes=5), adjuntos=adjuntos)
 
-    def test_solo_html_se_extrae_y_guarda_el_original_html(self) -> None:
+    def test_solo_html_se_extrae_y_guarda_el_original_cifrado(self) -> None:
+        self.recepcion.originales.cifrador = lambda: Cifrador(LLAVE)
         self.correo("m1", con_pdf=False)
         resumen = self.extractor.ejecutar_ciclo()
         self.assertEqual(resumen["extraidos"], 1)
         registro = self.recepcion.documentos.obtener(EMAIL, "m1", ID_CUERPO)
         self.assertEqual((registro["diagnostico"]["codigo"], registro["mime"]), ("ok", "text/html"))
-        self.assertTrue(registro["ruta"].endswith(".html"))
+        # En disco va cifrado (.enc): ni la marca ni el texto del correo se leen en claro.
+        self.assertTrue(registro["ruta"].endswith(".enc"))
+        en_disco = (self.recepcion.originales.raiz / registro["ruta"]).read_bytes()
+        self.assertNotIn(MARCA, en_disco)
+        self.assertNotIn(TEXTO.split()[0].encode("utf-8"), en_disco)
         self.assertTrue(self.recepcion.originales.leer(registro["ruta"]).startswith(MARCA))
         self.assertEqual(self.estado_adjunto("m1", ID_CUERPO)["estado"], "extraido")
 
@@ -278,6 +287,7 @@ class Api(unittest.TestCase):
         assert documento is not None
         self.documento = documento
         self.parches = [patch.object(main, "correo", GmailDeUnCuerpo(documento)), patch.object(main, "gemini", gemini_configurado(self.tmp.name)),
+                        patch.object(main.recepcion.originales, "cifrador", lambda: Cifrador(LLAVE)),
                         patch.object(genai, "Client", return_value=ClienteFalso(respuesta(JSON_COMPLETO, types.FinishReason.STOP)))]
         for parche in self.parches:
             parche.start()

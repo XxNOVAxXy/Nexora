@@ -69,7 +69,7 @@ class Base(unittest.TestCase):
 class ConfiguracionVacia(Base):
     def test_se_crean_los_cuatro_tipos_con_su_plantilla_y_ec_queda_igual(self) -> None:
         tipos = self.tipos.leer(EMAIL)
-        self.assertEqual([tipo["codigo"] for tipo in tipos], ["EC", "A", "G", "F", "RF"])
+        self.assertEqual([tipo["codigo"] for tipo in tipos], ["EC", "A", "G", "F", "RF", "AS"])
         ec = tipos[0]
         self.assertEqual((ec["id"], ec["plantilla"], ec["campos"]), (TIPO_EC_ID, None, []))
         for base in PLANTILLAS:
@@ -77,7 +77,8 @@ class ConfiguracionVacia(Base):
             self.assertEqual(tipo["nombre"], base["nombre"])
             self.assertEqual(_nombres(tipo), [campo["nombre"] for campo in base["campos"]])
             self.assertEqual((tipo["seccion"] or {}).get("nombre"), base["seccion"])
-            self.assertTrue(tipo["configurado"])
+            # Aviso de siniestro nace sin campos: la IA arma su v1 con el primer correo.
+            self.assertEqual(tipo["configurado"], bool(base["campos"]))
             self.assertEqual(tipo["plantilla"]["codigo"], base["codigo"])
             self.assertEqual(tipo["plantilla_faltantes"], [])
         self.assertEqual(_nombres(self.por_codigo("A"), "movimiento"), ["Cobertura", "Suma asegurada", "Deducible"])
@@ -86,7 +87,7 @@ class ConfiguracionVacia(Base):
         self.assertIn("Fecha", _nombres(self.por_codigo("RF")))
         # Quedó guardado: otra instancia lee lo mismo y no los duplica.
         otra = AlmacenTipos(self.raiz / "tipos", self.plantillas)
-        self.assertEqual([tipo["codigo"] for tipo in otra.leer(EMAIL)], ["EC", "A", "G", "F", "RF"])
+        self.assertEqual([tipo["codigo"] for tipo in otra.leer(EMAIL)], ["EC", "A", "G", "F", "RF", "AS"])
 
     def test_la_ia_recibe_la_descripcion_de_cada_tipo(self) -> None:
         lista = {item["codigo"]: item for item in para_clasificar(self.tipos.leer(EMAIL))}
@@ -126,7 +127,7 @@ class CompletarExistentes(Base):
             self.assertIn(nombre, _nombres(g, "documento"))
         self.assertEqual((a["plantilla_faltantes"], g["plantilla_faltantes"]), ([], []))
         # F y RF no existían: se crean.
-        self.assertEqual([tipo["codigo"] for tipo in self.tipos.leer(EMAIL)], ["EC", "A", "G", "F", "RF"])
+        self.assertEqual([tipo["codigo"] for tipo in self.tipos.leer(EMAIL)], ["EC", "A", "G", "F", "RF", "AS"])
 
     def test_un_campo_borrado_no_regresa_solo_y_restaurar_lo_agrega(self) -> None:
         a = self.por_codigo("A")

@@ -53,7 +53,9 @@ from .tipos_documento import (
     para_clasificar,
     tipo_para_extraer,
     campos_version,
+    aplicar_estructura_inicial,
 )
+from .cuerpo_html import es_cuerpo
 from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
@@ -138,7 +140,7 @@ cuerpos = AlmacenCuerpos(repositorios.cuerpos, lambda conector_id: conectores.ob
 # La cuenta de correo de Nexora: una sola, por IMAP (también Gmail). Sin cuenta configurada, todo responde "sin cuenta".
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
-recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path))
+recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path, lambda: Cifrador(settings.llave_cifrado)))
 # Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
 almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
@@ -164,6 +166,15 @@ def _destino_conector(clave: str, tipo: dict[str, Any] | None, estructura: dict[
     return Destino(conector, url, headers, estructura, raiz_xml or "Documento", version, None, tipo)
 
 
+def _conector_unico() -> str | None:
+    try:
+        listos = [conector["id"] for conector in conectores.listar() if conector.get("activo") and conector.get("configurado")]
+    except Exception:
+        logger.exception("No se pudieron leer los conectores")
+        return None
+    return listos[0] if len(listos) == 1 else None
+
+
 def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
     """Conector y estructura del tipo del documento. Sin conector elegido: SaveData con el formato de siempre. Con
     conector pero sin estructura guardada: ese conector con el formato de siempre."""
@@ -176,7 +187,8 @@ def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
         cuerpo = None
     clave = (cuerpo or {}).get("conector_id")
     if not clave:
-        return _destino_conector(CONECTOR_SAVEDATA_ID, tipo)
+        # Sin conector elegido para el tipo: el único conector activo y configurado (si hay uno solo); si no, SaveData.
+        return _destino_conector(_conector_unico() or CONECTOR_SAVEDATA_ID, tipo)
     activa = cuerpo.get("version_activa") if cuerpo else None
     estructura = cuerpo.get("estructura") if activa and (cuerpo.get("estructura") or {}).get("propiedades") else None
     return _destino_conector(clave, tipo, estructura, cuerpo.get("raiz_xml") or "Documento", activa if estructura else None)
@@ -488,13 +500,22 @@ def _extraer_con_tipo(payload: GeminiExtractionRequest, data: bytes, media_type:
             raise HTTPException(status_code=404, detail="El tipo de documento no existe.")
         deteccion = {**deteccion_manual(tipo), "remitente": direccion(mensaje.get("senderEmail", ""))}
     else:
+        # Las palabras clave del cuerpo del correo cuentan si el documento es el cuerpo o si el asunto no es de póliza ni
+        # de estado de cuenta (una póliza cuyo correo dice «en caso de siniestro» sigue siendo póliza).
         deteccion = detectar_tipo(lista, remitente=mensaje.get("senderEmail", ""), asunto=mensaje.get("subject", ""),
-                                  clasificar=lambda: gemini.clasificar_documento(data, media_type, filename, para_clasificar(lista)))
+                                  clasificar=lambda: gemini.clasificar_documento(data, media_type, filename, para_clasificar(lista)),
+                                  cuerpo=str(mensaje.get("body") or "")
+                                  if es_cuerpo(data) or filtro_estados.asunto_coincide(mensaje.get("subject", "")) is None else "")
         tipo = next((item for item in lista if item["id"] == deteccion.get("tipo_id")), None)
     contable = tipo is not None and tipo.get("contable")
     campos = list(payload.campos_solicitados) if contable else [campo["nombre"] for campo in (tipo or {}).get("campos") or []]
     extraer = tipo_para_extraer(tipo)
     result = gemini.extract_document(data, media_type, filename, forzar=payload.forzar, campos_solicitados=campos, **({} if extraer is None else {"tipo": extraer}))
+    if tipo is not None and (extraer or {}).get("descubrir"):
+        # Tipo sin campos (Aviso de siniestro): las etiquetas que leyó la IA se guardan como v1 del tipo.
+        tipo, deteccion, campos_v1, numero, result = aplicar_estructura_inicial(tipos, email, tipo, deteccion, result)
+        deteccion["version_campos"] = numero
+        tipo = {**tipo, "campos": campos_v1}
     if not deteccion.get("aseguradora") and result.get("aseguradora"):
         deteccion["aseguradora"] = result["aseguradora"]
     if tipo is not None and not contable:
@@ -585,13 +606,16 @@ def listar_mensajes(
     reglas = config["remitentes"]
     # El filtro de documentos también toma lo que llega de los remitentes de las reglas de los tipos.
     reglas_tipos = tipos.remitentes(email) if filtro == "estados" else []
+    # Y lo que traiga una palabra clave de los tipos (Aviso de siniestro: «siniestro»…) en el asunto o en el cuerpo.
+    palabras = tipos.palabras_clave(email) if filtro == "estados" else []
+    ignorados = tipos.adjuntos_ignorados(email)
     firma = filtro_estados.firma_filtro(reglas_tipos) if filtro == "estados" else config["firma"]
     base = {"folder": carpeta, "filtro": filtro, "firmaFiltro": firma, "remitentes": len(reglas)}
     if filtro == "remitentes" and not reglas:
         # Sin remitentes no se consulta el correo: la interfaz pide configurarlos o ver todos los correos.
         return {**base, "sinRemitentes": True, "messages": [], "nextPageToken": None, "descartados": 0, "count": 0}
     if filtro == "estados":
-        candidato: Any = lambda asunto, remitente: filtro_estados.es_candidato(asunto, remitente, reglas_tipos)  # noqa: E731
+        candidato: Any = lambda asunto, remitente: filtro_estados.es_candidato(asunto, remitente, reglas_tipos, palabras=palabras)  # noqa: E731
     elif filtro == "remitentes":
         candidato = lambda _asunto, remitente: coincide(remitente, reglas) is not None  # noqa: E731
     else:
@@ -608,7 +632,8 @@ def listar_mensajes(
         if filtro == "remitentes" and regla is None:
             descartados += 1
             continue
-        candidato_ok = filtro_estados.es_candidato(message.get("subject", ""), message.get("senderEmail", ""), reglas_tipos)
+        candidato_ok = filtro_estados.es_candidato(message.get("subject", ""), message.get("senderEmail", ""), reglas_tipos, palabras=palabras, cuerpo=message.get("body") or "")
+        message = {**message, "attachments": filtro_estados.marcar_informativos(message.get("attachments") or [], ignorados)}
         if filtro == "estados" and (not candidato_ok or not filtro_estados.tiene_documento(message.get("attachments", []))):
             descartados += 1  # Se exige la frase completa en el asunto (o un remitente de las reglas) y un PDF o imagen.
             continue

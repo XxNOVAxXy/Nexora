@@ -323,12 +323,16 @@ class GeminiSettings:
         if tipo is not None:
             seccion = _limpiar_texto(str(tipo.get("seccion") or ""), 60)
             nombre_tipo = _limpiar_texto(str(tipo.get("nombre") or "Documento"), 80)
-            clave = f"gen:{_cache_key(data, model, campos)}:{clave_campo(nombre_tipo)}:{clave_campo(seccion)}"
+            solo_texto = bool(tipo.get("solo_texto")) and es_cuerpo(data)
+            descubrir = bool(tipo.get("descubrir")) and not campos
+            clave = (f"gen:{_cache_key(data, model, campos)}:{clave_campo(nombre_tipo)}:{clave_campo(seccion)}"
+                     f"{':txt' if solo_texto else ''}{':descubrir' if descubrir else ''}")
 
             def producir() -> dict[str, Any]:
-                prompt = _prompt_generico(filename, nombre_tipo, seccion, campos)
-                extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico)))
-                return _build_result_generico(filename, extraido, usado, campos, seccion)
+                prompt = _prompt_generico(filename, nombre_tipo, seccion, campos, descubrir=descubrir)
+                extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico,
+                                                                                                             **({"solo_texto": True} if solo_texto else {}))))
+                return _build_result_generico(filename, extraido, usado, campos, seccion, descubrir=descubrir)
             with etapa("ia_extraccion"):
                 return self._con_cache(clave, forzar, producir)
         document_hash = _cache_key(data, model, campos)
@@ -584,7 +588,7 @@ def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = Non
 
 
 def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, filename: str, prompt: str | None = None, schema: Any = StatementExtraction,
-                     espera_ms: int | None = None) -> str:
+                     espera_ms: int | None = None, solo_texto: bool = False) -> str:
     try:
         from google import genai
         from google.genai import types
@@ -600,8 +604,9 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
         client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=espera))
         if es_cuerpo(data):
             # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
+            # Con ``solo_texto`` (Aviso de siniestro) nunca se mandan las imágenes: son logos y banners, no datos.
             texto, imagenes = partes_para_ia(data)
-            documento = [types.Part.from_text(text=texto), *(types.Part.from_bytes(data=imagen, mime_type=mime) for imagen, mime in imagenes)]
+            documento = [types.Part.from_text(text=texto), *(() if solo_texto else (types.Part.from_bytes(data=imagen, mime_type=mime) for imagen, mime in imagenes))]
         else:
             documento = [types.Part.from_bytes(data=data, mime_type=mime_type)]
         response = client.models.generate_content(
@@ -844,7 +849,17 @@ Devuelve unicamente un objeto JSON que cumpla el esquema recibido:
 No inventes datos: usa solo lo que se ve en el documento."""
 
 
-def _prompt_generico(filename: str, nombre_tipo: str, seccion: str, campos: list[str]) -> str:
+INSTRUCCION_DESCUBRIR = (
+    "El tipo todavia no tiene campos configurados: con este documento se arma su estructura. En `datos` agrega CADA dato del aviso que "
+    "tenga una etiqueta visible, con `nombre` = la etiqueta EXACTAMENTE como aparece en el documento (sin los dos puntos finales, sin "
+    "traducirla, abreviarla ni renombrarla) y `valor` = el texto que la acompana. Si una etiqueta aparece sin valor, incluyela con "
+    "`valor` vacio. Si un renglon junta varias etiquetas (por ejemplo `Poliza: X Inciso: Y`), separa cada una. No incluyas los datos "
+    "del encabezado del correo (De, Para, Asunto, Fecha del mensaje), saludos, avisos legales o de privacidad, firmas, direcciones de "
+    "la aseguradora ni textos sin etiqueta."
+)
+
+
+def _prompt_generico(filename: str, nombre_tipo: str, seccion: str, campos: list[str], *, descubrir: bool = False) -> str:
     pedidos = "\n".join(f"- {json.dumps(nombre, ensure_ascii=False)}" for nombre in campos) or "- (ninguno: el tipo aun no tiene campos configurados)"
     if seccion:
         filas = (f"Seccion repetible `{seccion}`: el documento puede listar varias filas de {seccion!r} (por ejemplo cada vehiculo, persona o "
@@ -868,7 +883,7 @@ Para cada uno agrega un elemento en `campos_solicitados` con `nombre` (exactamen
 
 `datos`: ademas, agrega cada dato que el documento muestra una sola vez y que no este en la lista (por ejemplo numero de poliza, vigencia, contratante, prima total), con `nombre` y `valor` tal como estan impresos. En las filas incluye tambien las columnas visibles que no esten en la lista. Nunca inventes nombres ni valores.
 
-Lee todas las paginas necesarias: algunos PDF empiezan con un aviso de cobro, una carta o una hoja de asistencia, y la caratula o la tabla vienen en paginas posteriores. No te detengas en la primera pagina si los datos pedidos no estan ahi. Cuenta cada fila una sola vez aunque la tabla continue en otra pagina. Incluye en `notas` cualquier advertencia de lectura."""
+{INSTRUCCION_DESCUBRIR + chr(10) + chr(10) if descubrir else ""}Lee todas las paginas necesarias: algunos PDF empiezan con un aviso de cobro, una carta o una hoja de asistencia, y la caratula o la tabla vienen en paginas posteriores. No te detengas en la primera pagina si los datos pedidos no estan ahi. Cuenta cada fila una sola vez aunque la tabla continue en otra pagina. Incluye en `notas` cualquier advertencia de lectura."""
 
 
 def _parse_generico(value: str) -> DocumentoGenerico:
@@ -878,7 +893,22 @@ def _parse_generico(value: str) -> DocumentoGenerico:
         raise GeminiRequestError("Gemini no devolvio un JSON valido para el documento.", code="invalid_response") from error
 
 
-def _build_result_generico(filename: str, extraido: DocumentoGenerico, model: str, campos: list[str], seccion: str) -> dict[str, Any]:
+def datos_descubiertos(extraido: DocumentoGenerico) -> list[dict[str, str]]:
+    """Etiquetas del documento en su orden, con su valor (vacío si la etiqueta venía sola), sin repetidas: la estructura
+    inicial de un tipo sin campos."""
+    vistos: set[str] = set()
+    datos: list[dict[str, str]] = []
+    for dato in extraido.datos:
+        nombre = _limpiar_texto(dato.nombre, MAX_NOMBRE_CAMPO).rstrip(":").strip()
+        clave = clave_campo(nombre)
+        if not clave or clave in vistos:
+            continue
+        vistos.add(clave)
+        datos.append({"nombre": nombre, "valor": _limpiar_texto(dato.valor, MAX_VALOR_CAMPO)})
+    return datos
+
+
+def _build_result_generico(filename: str, extraido: DocumentoGenerico, model: str, campos: list[str], seccion: str, *, descubrir: bool = False) -> dict[str, Any]:
     """Resultado con la misma forma que el de un estado de cuenta: la sección repetible va en ``transacciones``
     (sin columnas fijas: solo sus campos, como columnas adicionales) y no hay validación contable."""
     transacciones: list[dict[str, Any]] = []
@@ -916,6 +946,7 @@ def _build_result_generico(filename: str, extraido: DocumentoGenerico, model: st
         "sugerencias_campos": _sugerencias_campos(adicionales_por_fila, documento, excluir={clave_campo(nombre) for nombre in campos}, estandar=False, limite=MAX_SUGERENCIAS_GENERICAS),
         "resultados_campos": _resultados_campos(list(campos), adicionales_por_fila, extraido.campos_solicitados),
         "warnings": _unique_text(avisos),
+        **({"datos_descubiertos": datos_descubiertos(extraido)} if descubrir else {}),
     }
 
 

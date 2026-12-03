@@ -15,8 +15,12 @@ hoy funciona con estados de cuenta sigue igual, incluida la precarga deducida mi
 
 Detección (``detectar_tipo``), de lo más específico a lo menos:
 1. Reglas de remitente (la dirección exacta gana al dominio; el dominio más largo gana al más corto).
-2. Asunto de estado de cuenta → Estado de cuenta, salvo que el asunto también mencione una póliza.
-3. Gemini clasifica (tipo, confianza y aseguradora). Si la aseguradora coincide con una regla, manda la regla.
+2. Palabras clave del tipo (``palabras_clave``, configurables) en el asunto del correo.
+3. Asunto de estado de cuenta → Estado de cuenta, salvo que el asunto también mencione una póliza.
+4. Palabras clave del tipo en el cuerpo del correo. Si el documento es el cuerpo, o el asunto no es de póliza ni de
+   estado de cuenta, aquí mismo; si no, después de la detección por el texto del adjunto (una póliza con asunto «póliza»
+   cuyo correo dice «en caso de siniestro…» sigue siendo póliza).
+5. Gemini clasifica (tipo, confianza y aseguradora). Si la aseguradora coincide con una regla, manda la regla.
 Queda "Requiere revisión" (se extrae, pero no se envía solo) si no hay tipo, si la confianza es menor a
 ``UMBRAL_CONFIANZA`` o si el tipo no tiene campos configurados.
 """
@@ -54,6 +58,9 @@ MAX_REGLAS = 50
 MAX_ASEGURADORA = 120
 COLOR_EC = "#2563eb"
 COLORES = ("#7c3aed", "#059669", "#d97706", "#db2777", "#0891b2", "#dc2626", "#4f46e5", "#65a30d")
+
+MAX_PALABRAS = 30
+MAX_PALABRA = 80
 
 MOTIVOS = {
     "sin_tipo": "No se reconoció el tipo de documento: configúralo con este documento.",
@@ -150,6 +157,10 @@ class TipoRequest(BaseModel):
     color: str = Field(default="#7c3aed", pattern=r"^#[0-9a-fA-F]{6}$")
     seccion: SeccionTipo | None = None
     campos: list[CampoPlantilla] = Field(default_factory=list, max_length=MAX_CAMPOS_EXTRA)
+    # Palabras o frases que reconocen el tipo en el asunto o en el cuerpo del correo. Sin valor: se quedan las que tenía.
+    palabras_clave: list[str] | None = Field(default=None, max_length=MAX_PALABRAS)
+    # Adjuntos informativos que se ignoran por su nombre (folletos, «Qué sigue después de tu siniestro»). Sin valor: igual.
+    adjuntos_ignorados: list[str] | None = Field(default=None, max_length=MAX_PALABRAS)
 
     @field_validator("nombre")
     @classmethod
@@ -158,6 +169,11 @@ class TipoRequest(BaseModel):
         if not texto:
             raise ValueError("El tipo necesita un nombre.")
         return texto
+
+    @field_validator("palabras_clave", "adjuntos_ignorados")
+    @classmethod
+    def _frases(cls, valores: list[str] | None) -> list[str] | None:
+        return None if valores is None else limpiar_frases(valores)
 
     @field_validator("codigo")
     @classmethod
@@ -175,6 +191,16 @@ class TipoRequest(BaseModel):
         if self.seccion is None and any(campo.alcance != "documento" for campo in self.campos):
             raise ValueError("Sin sección repetible, todos los campos deben ser «Una vez».")
         return self
+
+
+def limpiar_frases(valores: list[str]) -> list[str]:
+    """Frases sin espacios de más, sin vacías ni repetidas (sin distinguir mayúsculas ni acentos)."""
+    limpias: list[str] = []
+    for valor in valores:
+        texto = _texto(str(valor or ""), MAX_PALABRA)
+        if texto and comparable(texto) and comparable(texto) not in {comparable(item) for item in limpias}:
+            limpias.append(texto)
+    return limpias[:MAX_PALABRAS]
 
 
 class ConflictoTipos(ValueError):
@@ -265,6 +291,11 @@ class AlmacenTipos:
             # Si la comparación automática con IA encuentra diferencias: enviar con el valor manual (predeterminado) o detener.
             "si_difiere": tipo.get("si_difiere") if tipo.get("si_difiere") in SI_DIFIERE else SI_DIFIERE_PREDETERMINADO,
             "contable": ec,
+            "palabras_clave": list(tipo.get("palabras_clave") or []),
+            "adjuntos_ignorados": list(tipo.get("adjuntos_ignorados") or []),
+            # Sin campos, la IA arma la estructura (v1) con las etiquetas del primer documento (Aviso de siniestro).
+            "estructura_automatica": bool(tipo.get("estructura_automatica")),
+            "cuerpo_solo_texto": bool(tipo.get("cuerpo_solo_texto")),
             # Estado de cuenta funciona aunque no tenga campos adicionales (como siempre).
             "configurado": ec or bool(campos),
             # Tipos precargados: su plantilla, la descripción para clasificar y los campos que le faltan.
@@ -341,6 +372,10 @@ class AlmacenTipos:
                 si_difiere=solicitud.si_difiere or actual.get("si_difiere") or SI_DIFIERE_PREDETERMINADO,
                 campos=[] if ec else [campo.model_dump(exclude_none=True) for campo in solicitud.campos],
             )
+            if solicitud.palabras_clave is not None:
+                actual["palabras_clave"] = solicitud.palabras_clave
+            if solicitud.adjuntos_ignorados is not None:
+                actual["adjuntos_ignorados"] = solicitud.adjuntos_ignorados
             self._validar_unicos(tipos)
             if ec:
                 self.plantillas.guardar(email, PlantillaRequest(campos=solicitud.campos))
@@ -530,6 +565,58 @@ class AlmacenTipos:
             estructuras.append(estructura)
         return estructura
 
+    def crear_estructura_inicial(self, email: str, tipo_id: str, nombres: list[str], *, nota: str | None = None) -> dict[str, Any] | None:
+        """Primera estructura de un tipo sin campos: un campo «Una vez» por cada nombre (las etiquetas del documento, tal
+        cual), guardada como v1 de la estructura «Predeterminada» y editable como cualquier otra. Devuelve el tipo
+        público, o None si el tipo ya tiene campos (otro documento la creó antes: se usa esa) o no hay nombres."""
+        with self._lock:
+            datos = self._leer_archivo(email)
+            tipo = next((item for item in datos["tipos"] if item["id"] == tipo_id), None)
+            if tipo is None or tipo_id == TIPO_EC_ID:
+                raise KeyError(tipo_id)
+            if tipo.get("campos"):
+                return None
+            campos: list[dict[str, Any]] = []
+            vistos: set[str] = set()
+            ids: set[str] = set()
+            for nombre in nombres:
+                limpio = _texto(str(nombre or ""), 60).rstrip(":").strip()
+                if not limpio or not comparable(limpio) or comparable(limpio) in vistos or len(campos) >= MAX_CAMPOS_EXTRA:
+                    continue
+                nuevo_id = plantillas_tipos.id_campo(limpio).replace("pd-", "pl-", 1)
+                while nuevo_id in ids:
+                    nuevo_id = f"{nuevo_id}-{len(campos) + 1}"
+                campos.append({"id": nuevo_id, "nombre": limpio, "origen": "ia", "alcance": "documento"})
+                vistos.add(comparable(limpio))
+                ids.add(nuevo_id)
+            if not campos:
+                return None
+            TipoRequest.model_validate({**tipo, "campos": campos})
+            tipo["campos"] = campos
+            estructura = self._estructura_para_versiones(tipo, None)
+            ahora = _ahora()
+            estructura["versiones"] = [{"numero": 1, "campos": [dict(campo) for campo in campos], "creado": ahora, "origen": "ia",
+                                        "nota": (nota or "Creada por la IA con las etiquetas del primer documento.")[:300]}]
+            estructura["version_activa"] = 1
+            estructura["actualizado"] = ahora
+            self._escribir(email, datos)
+            logger.info("Estructura inicial creada por la IA tipo=%s campos=%d", tipo_id, len(campos))
+            return self._publico(email, tipo)
+
+    def adjuntos_ignorados(self, email: str) -> list[str]:
+        """Nombres de adjuntos informativos de todos los tipos (se ignoran antes de saber el tipo del correo)."""
+        nombres: list[str] = []
+        for tipo in self.leer(email):
+            nombres.extend(nombre for nombre in tipo.get("adjuntos_ignorados") or [] if nombre not in nombres)
+        return nombres
+
+    def palabras_clave(self, email: str) -> list[str]:
+        """Palabras clave de todos los tipos (para el filtro de correos candidatos)."""
+        palabras: list[str] = []
+        for tipo in self.leer(email):
+            palabras.extend(palabra for palabra in tipo.get("palabras_clave") or [] if palabra not in palabras)
+        return palabras
+
     def color_libre(self, email: str) -> str:
         usados = {tipo.get("color") for tipo in self.leer(email)}
         return next((color for color in COLORES if color not in usados), COLORES[0])
@@ -610,18 +697,48 @@ def direccion(remitente: str) -> str | None:
     return valor if valor.count("@") == 1 else None
 
 
-def detectar_por_reglas(tipos: list[dict[str, Any]], *, remitente: str, asunto: str) -> dict[str, Any] | None:
-    """Pasos 1 y 2 (sin IA): regla de remitente o asunto de estado de cuenta. None si hay que preguntar a la IA."""
+def palabra_en(tipos: list[dict[str, Any]], texto: str) -> tuple[dict[str, Any], str] | None:
+    """(tipo, palabra) de la palabra clave más larga que aparece completa en el texto (sin mayúsculas ni acentos)."""
+    normal = comparable(texto or "")
+    if not normal:
+        return None
+    mejor: tuple[int, dict[str, Any], str] | None = None
+    for tipo in tipos:
+        for palabra in tipo.get("palabras_clave") or []:
+            if _contiene(normal, palabra) and (mejor is None or len(comparable(palabra)) > mejor[0]):
+                mejor = (len(comparable(palabra)), tipo, palabra)
+    return None if mejor is None else (mejor[1], mejor[2])
+
+
+def _por_palabra(tipos: list[dict[str, Any]], texto: str, donde: str) -> dict[str, Any] | None:
+    encontrada = palabra_en(tipos, texto)
+    if encontrada is None:
+        return None
+    tipo, palabra = encontrada
+    return finalizar_deteccion(tipo, metodo="palabras", estructura=estructura_de(tipo, None) or next(iter(tipo.get("estructuras") or []), None),
+                               regla=f"{palabra} ({donde})")
+
+
+def detectar_por_palabras_cuerpo(tipos: list[dict[str, Any]], cuerpo: str) -> dict[str, Any] | None:
+    return _por_palabra(tipos, cuerpo, "cuerpo")
+
+
+def detectar_por_reglas(tipos: list[dict[str, Any]], *, remitente: str, asunto: str, cuerpo: str = "") -> dict[str, Any] | None:
+    """Pasos 1 a 4 (sin IA): regla de remitente, palabra clave en el asunto, asunto de estado de cuenta o palabra clave
+    en el cuerpo del correo. None si hay que preguntar a la IA."""
     encontrada = _regla_remitente(tipos, remitente)
     if encontrada:
         tipo, estructura, regla = encontrada
         return finalizar_deteccion(tipo, metodo="remitente", estructura=estructura, regla=regla)
+    por_asunto = _por_palabra(tipos, asunto, "asunto")
+    if por_asunto is not None:
+        return por_asunto
     if filtro_estados.asunto_es_estado_de_cuenta(asunto) and not filtro_estados.asunto_menciona_poliza(asunto):
         ec = next((tipo for tipo in tipos if tipo["id"] == TIPO_EC_ID), None)
         if ec is not None:
             estructura = next((item for item in ec.get("estructuras") or [] if item["id"] == ESTRUCTURA_EC_ID), None)
             return finalizar_deteccion(ec, metodo="asunto", estructura=estructura, regla=filtro_estados.asunto_coincide(asunto))
-    return None
+    return _por_palabra(tipos, cuerpo, "cuerpo")
 
 
 PALABRAS_TIPO: dict[str, tuple[str, ...]] = {
@@ -674,9 +791,9 @@ def resolver_clasificacion(tipos: list[dict[str, Any]], clasificacion: dict[str,
     return finalizar_deteccion(tipo, metodo="ia", estructura=_estructura_por_nombre(tipo, aseguradora), confianza=confianza, aseguradora=aseguradora)
 
 
-def detectar_tipo(tipos: list[dict[str, Any]], *, remitente: str, asunto: str, clasificar: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+def detectar_tipo(tipos: list[dict[str, Any]], *, remitente: str, asunto: str, clasificar: Callable[[], dict[str, Any]], cuerpo: str = "") -> dict[str, Any]:
     """Detección completa: reglas primero; la IA solo si ninguna regla coincide."""
-    deteccion = detectar_por_reglas(tipos, remitente=remitente, asunto=asunto) or resolver_clasificacion(tipos, clasificar())
+    deteccion = detectar_por_reglas(tipos, remitente=remitente, asunto=asunto, cuerpo=cuerpo) or resolver_clasificacion(tipos, clasificar())
     return {**deteccion, "remitente": direccion(remitente)}
 
 
@@ -694,6 +811,19 @@ def para_clasificar(tipos: list[dict[str, Any]]) -> list[dict[str, Any]]:
         **({"descripcion": tipo["descripcion"]} if tipo.get("descripcion") else {}),
         "campos": [campo["nombre"] for campo in tipo.get("campos") or []][:15],
     } for tipo in tipos]
+
+
+def es_adjunto_ignorado(nombre: str, ignorados: list[str]) -> str | None:
+    """El nombre configurado que coincide con el del adjunto (sin extensión, mayúsculas ni acentos), o None."""
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", nombre or "")
+    normal = comparable(base)
+    return next((item for item in ignorados if normal and comparable(item) and (normal == comparable(item) or _contiene(normal, item))), None)
+
+
+def necesita_estructura_inicial(tipo: dict[str, Any] | None) -> bool:
+    """Tipo en modo IA, marcado para armar su estructura con la IA y todavía sin campos."""
+    return bool(tipo and not tipo.get("contable") and tipo.get("estructura_automatica") and (tipo.get("modo") or modo_predeterminado()) == "ia"
+                and not tipo.get("campos"))
 
 
 def huella_documento(data: bytes) -> str:
@@ -731,4 +861,41 @@ def tipo_para_extraer(tipo: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     if tipo is None:
         return {"codigo": "", "nombre": "Documento", "seccion": "Filas"}
-    return {"codigo": tipo["codigo"], "nombre": tipo["nombre"], "seccion": (tipo.get("seccion") or {}).get("nombre")}
+    extraer = {"codigo": tipo["codigo"], "nombre": tipo["nombre"], "seccion": (tipo.get("seccion") or {}).get("nombre")}
+    if tipo.get("cuerpo_solo_texto"):
+        # Del cuerpo del correo solo se manda el texto: nunca logos ni imágenes incrustadas.
+        extraer["solo_texto"] = True
+    if necesita_estructura_inicial(tipo):
+        extraer["descubrir"] = True
+    return extraer
+
+
+def aplicar_estructura_inicial(almacen: "AlmacenTipos", email: str, tipo: dict[str, Any], deteccion: dict[str, Any],
+                               resultado: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]], int, dict[str, Any]]:
+    """Después de extraer con la IA un documento de un tipo sin campos (``necesita_estructura_inicial``): crea la v1 del
+    tipo con las etiquetas que la IA encontró (o, si otro documento ya la creó, usa esa) y llena sus campos con los
+    valores de este documento. Devuelve (tipo, detección recalculada, campos, número de versión, resultado)."""
+    from .gemini import clave_campo
+
+    datos = list(resultado.get("datos_descubiertos") or [])
+    if not datos:
+        datos = [{"nombre": str(item.get("nombre") or ""), "valor": str(item.get("valor_documento") or "")}
+                 for item in resultado.get("sugerencias_campos") or [] if not item.get("valores")]
+    almacen.crear_estructura_inicial(email, tipo["id"], [dato["nombre"] for dato in datos])
+    actual = almacen.obtener(email, tipo["id"]) or tipo
+    estructura = estructura_de(actual, deteccion.get("estructura_id"))
+    campos, numero = campos_version(actual, (estructura or {}).get("id"))
+    valores = {clave_campo(dato["nombre"]): dato["valor"] for dato in datos if dato.get("valor")}
+    resultados = []
+    for campo in campos:
+        clave = clave_campo(campo["nombre"])
+        valor = valores.get(clave, "")
+        resultados.append({"nombre": campo["nombre"], "clave": clave, "encontrado": bool(valor), "valores": [], **({"valor_documento": valor} if valor else {})})
+    en_campos = {clave_campo(campo["nombre"]) for campo in campos}
+    resultado = {**resultado, "resultados_campos": resultados,
+                 "sugerencias_campos": [item for item in resultado.get("sugerencias_campos") or [] if clave_campo(str(item.get("nombre") or "")) not in en_campos],
+                 "encontrados": sum(1 for item in resultados if item["encontrado"]), "total_campos": len(campos)}
+    nueva = finalizar_deteccion(actual, metodo=str(deteccion.get("metodo") or "manual"), estructura=estructura, confianza=deteccion.get("confianza"),
+                                aseguradora=str(deteccion.get("aseguradora") or ""), regla=deteccion.get("regla"))
+    conservar = {clave: deteccion[clave] for clave in ("remitente",) if clave in deteccion}
+    return actual, {**nueva, **conservar}, campos, numero, resultado

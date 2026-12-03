@@ -106,9 +106,24 @@ def asunto_menciona_poliza(asunto: str) -> bool:
     return any(patron.search(normalizado) for termino, patron in _PATRONES if termino in TERMINOS_POLIZA)
 
 
-def es_candidato(asunto: str, remitente: str, remitentes: Sequence[str] = ()) -> bool:
-    """El correo entra al filtro si el asunto coincide o si el remitente coincide con una regla (comparación exacta)."""
-    return asunto_coincide(asunto) is not None or (bool(remitentes) and coincide(remitente, remitentes) is not None)
+def palabra_presente(texto: str, palabras: Sequence[str]) -> str | None:
+    """Primera palabra clave (de Tipos de documento) que aparece como frase completa en el texto, o ``None``."""
+    normalizado = normalizar_asunto(texto)
+    if not normalizado:
+        return None
+    for palabra in palabras:
+        buscada = normalizar_asunto(palabra)
+        if buscada and re.search(rf"(?:^| ){re.escape(buscada)}(?: |$)", normalizado):
+            return palabra
+    return None
+
+
+def es_candidato(asunto: str, remitente: str, remitentes: Sequence[str] = (), *, palabras: Sequence[str] = (), cuerpo: str = "") -> bool:
+    """El correo entra al filtro si el asunto coincide, si el remitente coincide con una regla (comparación exacta) o si
+    alguna palabra clave de los tipos aparece en el asunto o en el cuerpo (``cuerpo``: solo si ya se descargó)."""
+    if asunto_coincide(asunto) is not None or (bool(remitentes) and coincide(remitente, remitentes) is not None):
+        return True
+    return bool(palabras) and (palabra_presente(asunto, palabras) is not None or palabra_presente(cuerpo, palabras) is not None)
 
 
 def tiene_pdf(adjuntos: Iterable[dict[str, Any]]) -> bool:
@@ -145,3 +160,17 @@ def construir_query(folder: str, remitentes: Sequence[str] = ()) -> str:
 def firma_filtro(remitentes: Sequence[str] = ()) -> str:
     """Firma del filtro (clave de caché del listado): cambia con los términos y con las reglas de remitente."""
     return FIRMA_FILTRO if not remitentes else f"{FIRMA_FILTRO}-{firma_remitentes(remitentes)}"
+
+
+def marcar_informativos(adjuntos: Sequence[dict[str, Any]], ignorados: Sequence[str]) -> list[dict[str, Any]]:
+    """Marca ``informativo`` los adjuntos cuyo nombre está en ``ignorados`` (Tipos de documento) y, si fuera de ellos el
+    correo no trae otro PDF o imagen, el «Cuerpo del correo» deja de ser secundario: es el documento."""
+    from .tipos_documento import es_adjunto_ignorado
+
+    marcados = [{**adjunto, "informativo": True} if not adjunto.get("cuerpo") and es_adjunto_ignorado(str(adjunto.get("filename") or ""), list(ignorados))
+                else dict(adjunto) for adjunto in adjuntos]
+    con_documento = any(es_documento_extraible(adjunto) for adjunto in marcados if not adjunto.get("cuerpo") and not adjunto.get("informativo"))
+    for adjunto in marcados:
+        if adjunto.get("cuerpo"):
+            adjunto["secundario"] = con_documento
+    return marcados
