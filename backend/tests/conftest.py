@@ -37,9 +37,27 @@ for _variable in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_GEMINI_API
 os.environ["NEXORA_ALMACEN"] = "json"
 os.environ["DATABASE_URL"] = ""
 os.environ["NEXORA_LLAVE_CIFRADO"] = ""
+# Ninguna prueba llega a la API real de Anthropic: por omisión apunta a un puerto cerrado (sin red). Las pruebas de
+# Claude usan su servidor simulado (``anthropic_falso.py``); la versión y la temperatura son las predeterminadas.
+os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
+for _variable in ("ANTHROPIC_VERSION", "ANTHROPIC_TEMPERATURA", "ANTHROPIC_MAX_TOKENS", "ANTHROPIC_TIMEOUT_SEGUNDOS"):
+    os.environ[_variable] = ""
 # Las pruebas de antes de la Fase 3 prueban el flujo con IA (Gemini doble de prueba): sus tipos usan modo "ia".
 # Las del modo manual (el predeterminado de verdad) lo fijan en cada tipo; test_reglas_sin_ia revisa el predeterminado.
 os.environ["NEXORA_MODO_PREDETERMINADO"] = "ia"
+
+
+_LLAVE_IA_PRUEBAS = "pZ0c3bL1sK6m7v8Q9wE0rT1yU2iO3pA4sD5fG6hJ7kM="
+
+
+@pytest.fixture(autouse=True)
+def _llave_ia_de_prueba(monkeypatch):
+    """La API key de la IA se guarda cifrada: las pruebas usan una llave Fernet de prueba (nunca la del .env). Las que
+    prueban «sin llave» pasan su propio cifrador a GeminiSettings."""
+    from backend.app import gemini
+    from backend.app.seguridad import Cifrador
+
+    monkeypatch.setattr(gemini, "_cifrador_predeterminado", lambda: Cifrador(_LLAVE_IA_PRUEBAS))
 
 
 @pytest.fixture(autouse=True)
@@ -64,6 +82,17 @@ def _acceso_temporal(_recepcion_temporal):
     finally:
         main.servicio_acceso = anterior
         main.repositorios.propietarios = propietarios_anterior
+
+
+@pytest.fixture(autouse=True)
+def esperas_ia(monkeypatch):
+    """Los reintentos de la IA esperan 1, 3 y 8 s: en las pruebas no se espera de verdad. La lista guarda las esperas
+    pedidas, en orden, para revisarlas."""
+    from backend.app import gemini
+
+    pedidas: list[float] = []
+    monkeypatch.setattr(gemini, "_dormir", pedidas.append)
+    return pedidas
 
 
 @pytest.fixture(autouse=True)

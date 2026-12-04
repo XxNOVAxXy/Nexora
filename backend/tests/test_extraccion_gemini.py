@@ -56,12 +56,12 @@ class CacheExtraccionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.settings = GeminiSettings()
         self.valores = {"apiKey": "k" * 12, "enabled": True, "model": "modelo-a"}
-        read = patch.object(self.settings, "_read", side_effect=lambda: dict(self.valores))
+        read = patch.object(self.settings, "_read", side_effect=lambda *_: dict(self.valores))
         read.start()
         self.addCleanup(read.stop)
         self.llamadas = 0
 
-        def generar(data: bytes, mime: str, filename: str, api_key: str, model: str, campos=()):
+        def generar(data: bytes, mime: str, filename: str, api_key: str, model: str, campos=(), respaldos=None):
             self.llamadas += 1
             return _extraccion(f"{100 * self.llamadas}.00"), model
 

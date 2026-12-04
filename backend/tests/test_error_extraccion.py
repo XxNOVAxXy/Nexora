@@ -185,7 +185,7 @@ class ErroresTemporales(unittest.TestCase):
     def test_cuales_son_temporales(self) -> None:
         temporales = [GeminiRequestError("x", status_code=codigo) for codigo in (429, 500, 502, 503, 504)] + [GeminiRequestError("x", code="timeout", status_code=504)]
         self.assertTrue(all(es_error_temporal(error) for error in temporales))
-        self.assertFalse(es_error_temporal(GeminiRequestError("x", code="authentication", status_code=502)))
+        self.assertFalse(es_error_temporal(GeminiRequestError("x", code="llave_invalida", status_code=502)))
         self.assertFalse(es_error_temporal(GeminiRequestError("x", code="invalid_document", status_code=422)))
         self.assertFalse(es_error_temporal(ValueError("x")))
 
@@ -209,7 +209,8 @@ class ErroresTemporales(unittest.TestCase):
 
         with patch.dict("os.environ", {"GEMINI_FALLBACK_MODELS": "respaldo-1,respaldo-2"}), patch.object(modulo_gemini.time, "sleep"):
             self.assertEqual(modulo_gemini._con_reintentos("principal", llamar), ("ok", "respaldo-2"))
-        self.assertEqual(llamados, ["principal", "principal", "respaldo-1", "respaldo-1", "respaldo-2"])
+        # 503: el mismo modelo 4 veces (esperas de 1, 3 y 8 s) y después el respaldo.
+        self.assertEqual(llamados, ["principal"] * 4 + ["respaldo-1"] * 4 + ["respaldo-2"])
 
     def test_si_todos_los_modelos_fallan_sale_el_ultimo_error(self) -> None:
         def llamar(_modelo: str) -> str:

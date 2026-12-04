@@ -52,6 +52,13 @@ class Repositorios:
     siniestros: Any = None
     # Extracciones (json en backend/data/extracciones o columna datos de nexora_documentos en modo db).
     extracciones: Any = None
+    # Registro de llamadas a la IA (json o tabla ia_llamadas, Alembic 0012).
+    ia_llamadas: Any = None
+    # Modelos de IA descartados: 404 o retirados (json o tabla ia_modelos_descartados, Alembic 0013).
+    ia_descartados: Any = None
+    # Proveedores de IA, un renglón cada uno y uno solo activo (tabla ia_proveedores, Alembic 0014). En modo json, None:
+    # la configuración sigue en gemini_settings.json.
+    ia_proveedores: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -70,6 +77,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
         imap = CuentaCorreoJson(imap_path or documentos_path.parent / "imap" / "cuentas.json", lambda: Cifrador(llave_cifrado))
         from .repos.conectores import ConectoresJson
         from .repos.cuerpos import CuerposJson
+        from .repos.ia import DescartadosIaJson, LlamadasIaJson
         from .repos.siniestros import SiniestrosJson
 
         acceso = acceso_path or documentos_path.parent / "acceso"
@@ -79,7 +87,9 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                             conectores=ConectoresJson(conectores_path or documentos_path.parent / "conectores.json"),
                             cuerpos=CuerposJson((conectores_path or documentos_path.parent / "conectores.json").with_name("cuerpos.json")),
                             siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")),
-                            extracciones=almacen)
+                            extracciones=almacen,
+                            ia_llamadas=LlamadasIaJson(documentos_path.parent / "ia_llamadas.json"),
+                            ia_descartados=DescartadosIaJson(documentos_path.parent / "ia_descartados.json"))
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
     from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, PestanasDb, PropietariosDb, SesionesDb, UsuariosDb
@@ -97,6 +107,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .cuenta_correo import CuentaCorreoDb
     from .repos.conectores import ConectoresDb
     from .repos.cuerpos import CuerposDb
+    from .repos.ia import DescartadosIaDb, LlamadasIaDb, ProveedoresIaDb
     from .repos.siniestros import SiniestrosDb
 
     envios_db = EnviosDb(sesiones, cuentas)
@@ -106,7 +117,8 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                         cuenta_correo=CuentaCorreoDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
                         conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones),
-                        siniestros=SiniestrosDb(sesiones), extracciones=extracciones_db)
+                        siniestros=SiniestrosDb(sesiones), extracciones=extracciones_db, ia_llamadas=LlamadasIaDb(sesiones),
+                        ia_descartados=DescartadosIaDb(sesiones), ia_proveedores=ProveedoresIaDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

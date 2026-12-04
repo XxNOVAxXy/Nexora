@@ -34,6 +34,7 @@ import { ConectoresSeccion } from './Conectores'
 import { EstructuraDesdeImagen } from './EstructuraDesdeImagen'
 import type { Conector } from './services/conectoresApi'
 import { SeccionConfiguracionIA } from './ConfiguracionIA'
+import { AvisoLlaveIa } from './AvisoLlaveIa'
 import { EditorIntervalo, textoIntervalo } from './IntervaloAutomatico'
 import { FlujoDocumentoPage } from './FlujoDocumento'
 import { urlFlujo } from './services/flujoApi'
@@ -164,6 +165,7 @@ function App() {
         {/* Ancho completo: en 1920 px el contenido ocupa todo lo que deja la barra lateral (antes se cortaba en 1440 px). */}
         <main data-testid="contenido-principal" className="w-full max-w-none px-5 pb-10 pt-6 sm:px-8 lg:px-10 2xl:px-12">
           <AvisoSinPermiso />
+          <AvisoLlaveIa />
           <Routes>
             <Route path="/" element={<Inicio />} />
             <Route path="/emails" element={<ConPestana id="correos"><FilteredGmailInboxPage /></ConPestana>} />

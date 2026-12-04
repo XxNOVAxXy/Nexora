@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -40,11 +42,43 @@ class GeminiRequestError(RuntimeError):
         self.code = code
         self.status_code = status_code
         self.retryable = retryable
+        # Estado HTTP que respondió el proveedor (401, 404, 503…), si lo hubo: va al registro de llamadas.
+        self.estado_http: int | None = None
+
+
+# 401/403 del proveedor: la API key no sirve. Queda como estado del proveedor (aviso persistente en pantalla) y un evento.
+CODIGO_LLAVE_INVALIDA = "llave_invalida"
+# Errores transitorios que se reintentan con espera creciente: 503 (y 500/502/504), 429 y tiempo agotado.
+CODIGOS_CON_ESPERA = {"unavailable", "quota", "timeout"}
+# Esperas (segundos) antes de cada reintento con el mismo modelo; ``IA_ESPERAS_REINTENTO`` las cambia (p. ej. "1,3,8").
+ESPERAS_REINTENTO_PREDETERMINADAS = (1.0, 3.0, 8.0)
+
+
+def esperas_reintento() -> tuple[float, ...]:
+    valor = os.getenv("IA_ESPERAS_REINTENTO", "").strip()
+    if not valor:
+        return ESPERAS_REINTENTO_PREDETERMINADAS
+    try:
+        esperas = tuple(max(0.0, min(float(parte), 60.0)) for parte in valor.split(",") if parte.strip())
+    except ValueError:
+        logger.warning("IA_ESPERAS_REINTENTO no es una lista de segundos (%r); se usan %s.", valor, ESPERAS_REINTENTO_PREDETERMINADAS)
+        return ESPERAS_REINTENTO_PREDETERMINADAS
+    return esperas[:5]
+
+
+def _dormir(segundos: float) -> None:
+    """Espera entre reintentos (las pruebas la reemplazan para no esperar de verdad)."""
+    time.sleep(segundos)
 
 
 # Cambia esta versión cada vez que cambie el prompt o el esquema: invalida los resultados en caché.
 PROMPT_VERSION = "2026-11-20.1"
 PROVEEDOR = "gemini"
+# Proveedores de IA: un renglón (o archivo) por proveedor, uno solo activo. Gemini usa google-genai; Claude, HTTP directo
+# (``anthropic_ia``).
+PROVEEDOR_ANTHROPIC = "anthropic"
+PROVEEDORES = (PROVEEDOR, PROVEEDOR_ANTHROPIC)
+NOMBRES_PROVEEDOR = {PROVEEDOR: "Gemini", PROVEEDOR_ANTHROPIC: "Claude"}
 CACHE_MAX_ITEMS = 16
 # Máximo de los modelos Flash actuales. Los tokens de razonamiento también cuentan contra este límite.
 MAX_OUTPUT_TOKENS_PREDETERMINADO = 65536
@@ -204,87 +238,298 @@ class StatementExtraction(BaseModel):
     notas: list[str] = Field(default_factory=list)
 
 
+def _cifrador_predeterminado() -> Any:
+    from .seguridad import Cifrador
+
+    return Cifrador(settings.llave_cifrado)
+
+
+# Configuración de la IA fijada para el trabajo en curso (un ciclo automático o un documento): {id del GeminiSettings: valores}.
+_fijada: contextvars.ContextVar[dict[int, dict[str, Any]] | None] = contextvars.ContextVar("nexora_ia_fijada", default=None)
+# Avisos a la bitácora (``main`` da la función): ``(codigo, mensaje, detalle)``. Sin ella no se registra nada.
+_eventos: Any = None
+
+
+def configurar_eventos(registrar: Any) -> None:
+    global _eventos
+    _eventos = registrar
+
+
+def _evento(codigo: str, mensaje: str, detalle: dict[str, Any] | None = None) -> None:
+    if _eventos is None:
+        return
+    try:
+        _eventos(codigo, mensaje, detalle)
+    except Exception as falla:  # La bitácora nunca detiene una extracción.
+        logger.warning("No se pudo registrar el evento %s de la IA: %s", codigo, type(falla).__name__)
+
+
 class GeminiSettings:
-    def __init__(self, path: Path | None = None) -> None:
+    """Configuración de la IA. Se guarda en un renglón por proveedor (tabla ``ia_proveedores``, Alembic 0014) cuando
+    ``main`` le da ese repositorio, o en ``<datos>/gemini_settings.json`` (modo json, pruebas). La API key nunca se
+    guarda en texto plano: va cifrada con Fernet (``NEXORA_LLAVE_CIFRADO``) en ``apiKeyCifrada``; ``_read`` la entrega
+    descifrada solo en memoria.
+
+    ``fijar()`` toma una foto de la configuración (proveedor, key, modelo y respaldos) para un ciclo o un documento: lo
+    que se guarde mientras tanto se aplica en el siguiente."""
+
+    def __init__(self, path: Path | None = None, cifrador: Any = None, almacen: Any = None) -> None:
         self.path = path or settings.gemini_settings_path
+        # Repositorio del renglón del proveedor (``ProveedoresIaDb``); None: el archivo.
+        self._almacen = almacen
+        # Fábrica del Cifrador (se crea en cada uso: así las pruebas y un cambio de llave no requieren reiniciar).
+        self._fabrica_cifrador = cifrador
+        self._archivo_lock = threading.RLock()
         self._lock = threading.Lock()
         self._cache: dict[str, dict[str, Any]] = {}
         self._inflight: dict[str, threading.Event] = {}
         self._inflight_errors: dict[str, GeminiRequestError] = {}
+        # Pruebas de modelos hechas con una key todavía sin guardar: se guardan al guardar esa key.
+        self._pruebas_pendientes: dict[str, dict[str, dict[str, Any]]] = {}
 
-    def status(self) -> dict[str, Any]:
-        values = self._read()
+    def configurar_almacen(self, almacen: Any) -> None:
+        """``main`` le da el repositorio de la tabla ``ia_proveedores`` (modo db); ``None`` vuelve al archivo."""
+        self._almacen = almacen
+
+    @contextlib.contextmanager
+    def fijar(self) -> Any:
+        """Fija proveedor, key, modelo y respaldos para el trabajo en curso (en este hilo): todo lo que se extraiga o
+        clasifique adentro usa esta foto aunque se guarde otra configuración (u otro proveedor); el cambio aplica en el
+        siguiente ciclo o documento. Anidado conserva la foto de afuera."""
+        actuales = _fijada.get() or {}
+        if id(self) in actuales:
+            yield actuales[id(self)]
+            return
+        foto = copy.deepcopy(self._read())
+        token = _fijada.set({**actuales, id(self): foto})
+        try:
+            logger.info("IA fijada proveedor=%s modelo=%s", foto.get("proveedor"), foto.get("model"))
+            yield foto
+        finally:
+            _fijada.reset(token)
+
+    def _vigente(self) -> dict[str, Any]:
+        """La configuración fijada para el trabajo en curso o, fuera de uno, la del proveedor activo."""
+        fijada = (_fijada.get() or {}).get(id(self))
+        if fijada is not None:
+            return fijada
+        return self._read()
+
+    def proveedor_activo(self) -> str:
+        """El proveedor activo (uno solo). Sin ninguno marcado, Gemini (la configuración de antes)."""
+        if self._almacen is not None and hasattr(self._almacen, "activo"):
+            try:
+                activo = self._almacen.activo()
+                if activo in PROVEEDORES:
+                    return activo
+                if activo is None:
+                    return PROVEEDOR
+            except Exception as error:
+                logger.warning("Configuración de IA: no se pudo leer el proveedor activo (%s); se usa el archivo", type(error).__name__)
+        for proveedor in PROVEEDORES[1:]:
+            guardado = self._leer_archivo(proveedor)
+            if guardado and guardado.get("activo") is True:
+                return proveedor
+        return PROVEEDOR
+
+    def status(self, proveedor: str | None = None) -> dict[str, Any]:
+        """Estado del proveedor activo (o del que se pida, p. ej. al elegirlo en Configuración de IA)."""
+        vigente = self._vigente()
+        if proveedor is not None and proveedor != vigente.get("proveedor"):
+            values = guardado = self._read(proveedor)
+        else:
+            values = vigente
+            # El estado de la llave es siempre el guardado (el aviso aparece aunque haya un ciclo en curso).
+            guardado = values if (_fijada.get() or {}).get(id(self)) is None else self._read(values.get("proveedor"))
+        nombre_proveedor = values.get("proveedor") or PROVEEDOR
+        activo = self.proveedor_activo()
         api_key = values.get("apiKey", "")
+        respaldos = values.get("respaldos")
+        huella = _huella_llave(api_key) if api_key else None
+        # Solo las pruebas hechas con la key guardada (estado y latencia de cada modelo; nunca la key).
+        pruebas = {modelo: {clave: valor for clave, valor in prueba.items() if clave != "huella"}
+                   for modelo, prueba in (values.get("pruebas") or {}).items() if huella and prueba.get("huella") == huella}
         return {
-            # Proveedor de IA: por ahora solo Gemini (la pantalla ya tiene el selector para otros).
-            "proveedor": PROVEEDOR,
+            "proveedor": nombre_proveedor,
+            "activo": nombre_proveedor == activo,
             "configured": bool(api_key),
             "enabled": bool(api_key) and bool(values.get("enabled", False)),
-            "model": values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite")),
+            "model": values.get("model") or _modelo_predeterminado(nombre_proveedor),
             "maskedKey": f"....{api_key[-4:]}" if api_key else None,
-            # El ciclo automático compara las reglas manuales con la IA (encendido por defecto).
-            "compararAuto": values.get("compararAuto", True) is not False,
+            # Modelos de respaldo elegidos (hasta 2). None: configuración de antes; se usan los de GEMINI_FALLBACK_MODELS.
+            "respaldos": list(respaldos) if isinstance(respaldos, list) else None,
+            "pruebas": pruebas,
+            # El ciclo automático compara las reglas manuales con la IA (encendido por defecto). Es de toda la IA.
+            "compararAuto": self.comparar_auto(),
+            # sin_probar, ok o llave_invalida (401/403: la pantalla muestra un aviso hasta corregir la key).
+            "estado": (guardado.get("estado") or "sin_probar") if guardado.get("apiKey") else "sin_llave",
+            "estadoMensaje": guardado.get("estadoMensaje") if guardado.get("apiKey") else None,
+            "estadoFecha": guardado.get("estadoFecha") if guardado.get("apiKey") else None,
+            # False mientras no haya una llamada de prueba correcta a la API real («Sin verificar con una llave real»).
+            "verificado": _verificado(nombre_proveedor, guardado),
+            "proveedores": [self._resumen_proveedor(clave, activo) for clave in PROVEEDORES],
         }
 
+    def _resumen_proveedor(self, proveedor: str, activo: str) -> dict[str, Any]:
+        valores = self._read(proveedor)
+        return {"id": proveedor, "activo": proveedor == activo, "configurado": bool(valores.get("apiKey")),
+                "verificado": _verificado(proveedor, valores)}
+
     def comparar_auto(self) -> bool:
-        return self._read().get("compararAuto", True) is not False
+        # Opción de toda la IA: se guarda con la configuración de Gemini (donde estaba antes de haber otros proveedores).
+        return self._read(PROVEEDOR).get("compararAuto", True) is not False
 
     def guardar_comparar_auto(self, activo: bool) -> dict[str, Any]:
         """Interruptor «Comparar automáticamente con IA». Se guarda aunque todavía no haya API key."""
-        values = self._read()
+        values = self._read(PROVEEDOR)
         values["compararAuto"] = bool(activo)
-        self._write(values)
+        self._write(values, PROVEEDOR)
         return self.status()
 
-    def save(self, api_key: str | None, model: str) -> dict[str, Any]:
-        values = self._read()
-        key = api_key.strip() if api_key and api_key.strip() else values.get("apiKey", "")
-        # Se conservan las demás opciones guardadas (p. ej. la comparación automática).
-        self._write({**values, "apiKey": key, "model": model.strip(), "enabled": True})
-        # Configuración nueva (otra key u otro modelo): se vuelve a intentar con todos los modelos.
-        rehabilitar_modelo()
+    def save(self, api_key: str | None, model: str, respaldos: list[str] | None = None, proveedor: str | None = None) -> dict[str, Any]:
+        """Guarda la key del proveedor (vacía: conserva la guardada), el modelo y, si vienen, los respaldos (hasta 2,
+        distintos del modelo), y lo deja como el único proveedor activo. Las pruebas hechas con la key que se guarda
+        quedan guardadas con ella."""
+        proveedor = proveedor or self.proveedor_activo()
+        values = self._read(proveedor)
+        anterior = values.get("apiKey", "")
+        estaba_invalida = values.get("estado") == CODIGO_LLAVE_INVALIDA
+        key = api_key.strip() if api_key and api_key.strip() else anterior
+        nuevos = {"apiKey": key, "model": model.strip(), "enabled": True}
+        if respaldos is not None:
+            nuevos["respaldos"] = validar_respaldos(model, respaldos)
+        huella = _huella_llave(key)
+        pendientes = self._pruebas_pendientes.setdefault(proveedor, {})
+        pruebas = {modelo: prueba for modelo, prueba in {**(values.get("pruebas") or {}), **pendientes}.items()
+                   if prueba.get("huella") == huella}
+        # Se conservan las demás opciones guardadas. Con otra key, el estado de la anterior (p. ej. «llave inválida») ya
+        # no aplica: vuelve a «sin probar».
+        quitar = {"pruebas"} | ({"estado", "estadoMensaje", "estadoFecha"} if key != anterior else set())
+        values = {clave: valor for clave, valor in values.items() if clave not in quitar}
+        self._write({**values, **nuevos, **({"pruebas": pruebas} if pruebas else {})}, proveedor, activar=True)
+        pendientes.clear()
+        if key != anterior:
+            # Otra API key: lo que no existía para la anterior se vuelve a intentar.
+            rehabilitar_modelo(proveedor=proveedor)
+            if estaba_invalida:
+                _evento("ia_llave_reemplazada", "Se guardó otra API key de la IA: se quita el aviso de llave inválida.", {"proveedor": proveedor})
         return self.status()
+
+    def buscar_modelos(self, api_key: str | None, proveedor: str | None = None) -> dict[str, Any]:
+        """«Buscar modelos»: la lista de la API con la key escrita o, vacía, la guardada del proveedor. Gemini: solo los
+        que generan contenido y no son de embeddings, audio, imagen o video. Claude: solo los activos que admiten imagen
+        y PDF. Marca los descartados (404 o retirados) cuando la key es la guardada. No guarda nada ni devuelve la key."""
+        proveedor = proveedor or self.proveedor_activo()
+        guardada = self._read(proveedor).get("apiKey", "")
+        key = (api_key or "").strip() or guardada
+        if not key:
+            raise GeminiUnavailableError("Escribe una API key para buscar los modelos.")
+        marca = time.perf_counter()
+        try:
+            disponibles = _listar_modelos_ia(proveedor, key)
+        except GeminiRequestError as error:
+            _registrar_llamada("(lista de modelos)", "modelos", 1, marca, error, proveedor=proveedor)
+            raise
+        _registrar_llamada("(lista de modelos)", "modelos", 1, marca, proveedor=proveedor)
+        descartados = modelos_descartados(proveedor) if key == guardada else {}
+        modelos = [{**item, "descartado": item["id"] in descartados, "motivo": descartados.get(item["id"])}
+                   for item in sorted(disponibles, key=lambda item: item["id"]) if proveedor != PROVEEDOR or es_modelo_de_texto(item["id"])]
+        return {"proveedor": proveedor, "modelos": modelos, "clave": "escrita" if (api_key or "").strip() else "guardada"}
 
     def modelos(self) -> dict[str, Any]:
-        """Modelos que la API key guardada puede usar (lista de la API) y, para el configurado y sus alternativas,
-        si existen. Los que no existen quedan descartados por la sesión; los que sí, se rehabilitan."""
+        """Modelos que la API key guardada del proveedor activo puede usar (lista de la API) y, para el configurado y
+        sus alternativas, si existen. Los que no están en la lista quedan descartados (retirados). Los que sí están NO se
+        rehabilitan: Gemini lista modelos que ya responden 404 a las keys nuevas; eso solo lo dice una prueba."""
         values = self._read()
+        proveedor = values.get("proveedor") or PROVEEDOR
         key = values.get("apiKey", "")
         if not key:
             raise GeminiUnavailableError("No hay una API key guardada: guarda una para consultar los modelos.")
-        disponibles = _listar_modelos_sdk(key)
+        marca = time.perf_counter()
+        try:
+            disponibles = _listar_modelos_ia(proveedor, key, aptos=False)
+        except GeminiRequestError as error:
+            _registrar_llamada("(lista de modelos)", "modelos", 1, marca, error, proveedor=proveedor)
+            raise
+        _registrar_llamada("(lista de modelos)", "modelos", 1, marca, proveedor=proveedor)
         ids = {item["id"] for item in disponibles}
-        configurado = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        configurado = values.get("model") or _modelo_predeterminado(proveedor)
         revisados = []
-        for indice, modelo in enumerate(_model_candidates(configurado)):
+        for indice, modelo in enumerate(_model_candidates(configurado, values.get("respaldos"), proveedor)):
             existe = modelo in ids
-            if existe:
-                rehabilitar_modelo(modelo)
-            else:
-                descartar_modelo(modelo, f"El modelo de Gemini no existe para esta API key: {modelo}.")
+            if not existe:
+                descartar_modelo(modelo, f"El modelo de {_nombre(proveedor)} ya no esta en la lista de la API para esta key: {modelo}.", codigo="retirado",
+                                 proveedor=proveedor)
             revisados.append({"id": modelo, "rol": "configurado" if indice == 0 else "alternativa", "existe": existe})
-        return {"disponibles": sorted(disponibles, key=lambda item: item["id"]), "modelos": revisados, "descartados": modelos_descartados(),
+        descartados = modelos_descartados(proveedor)
+        for revisado in revisados:
+            revisado["descartado"] = revisado["id"] in descartados
+        return {"disponibles": sorted(disponibles, key=lambda item: item["id"]), "modelos": revisados, "descartados": descartados,
                 "timeout_segundos": timeout_ms() // 1000}
 
-    def probar(self, api_key: str | None, model: str) -> dict[str, Any]:
-        """Prueba de conexión con la key escrita o, si viene vacía, la guardada. No guarda nada ni devuelve la key."""
-        key = (api_key or "").strip() or self._read().get("apiKey", "")
+    def probar(self, api_key: str | None, model: str, proveedor: str | None = None) -> dict[str, Any]:
+        """Llamada mínima al modelo (sin documento) con la key escrita o, vacía, la guardada. Guarda el estado y la latencia
+        de ese modelo (con la key guardada al momento; con una key escrita, al guardarla). Nunca devuelve la key."""
+        proveedor = proveedor or self.proveedor_activo()
+        guardada = self._read(proveedor).get("apiKey", "")
+        key = (api_key or "").strip() or guardada
         if not key:
             raise GeminiUnavailableError("No hay una API key guardada: escribe una para probar la conexion.")
+        modelo = model.strip()
+        clave = "escrita" if (api_key or "").strip() else "guardada"
         inicio = time.monotonic()
+        marca = time.perf_counter()
         try:
-            _probar_sdk(key, model.strip())
+            _probar_ia(proveedor, key, modelo)
+            _registrar_llamada(modelo, "prueba", 1, marca, proveedor=proveedor)
         except GeminiRequestError as error:
-            logger.info("Prueba de conexion de Gemini fallida model=%s code=%s", model, error.code)
-            if error.code == "model_unavailable":
-                descartar_modelo(model.strip(), str(error))
-            return {"ok": False, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": None, "codigo": error.code, "mensaje": str(error),
-                    "clave": "escrita" if (api_key or "").strip() else "guardada"}
+            _registrar_llamada(modelo, "prueba", 1, marca, error, proveedor=proveedor)
+            logger.info("Prueba de conexion de IA fallida proveedor=%s model=%s code=%s", proveedor, modelo, error.code)
+            if error.code == "model_unavailable" and key == guardada:
+                descartar_modelo(modelo, str(error), proveedor=proveedor)
+            if error.code == CODIGO_LLAVE_INVALIDA and key == guardada:
+                self.marcar_llave_invalida(key, str(error), operacion="prueba", proveedor=proveedor)
+            resultado = {"ok": False, "proveedor": proveedor, "modelo": modelo, "latencia_ms": None, "codigo": error.code, "mensaje": str(error), "clave": clave}
+            self._guardar_prueba(key, guardada, resultado, proveedor)
+            return resultado
         latencia = int((time.monotonic() - inicio) * 1000)
-        rehabilitar_modelo(model.strip())
-        logger.info("Prueba de conexion de Gemini correcta model=%s latencia_ms=%d", model, latencia)
-        return {"ok": True, "proveedor": PROVEEDOR, "modelo": model.strip(), "latencia_ms": latencia, "codigo": None,
-                "mensaje": f"Conexion correcta con {model.strip()}.", "clave": "escrita" if (api_key or "").strip() else "guardada"}
+        if key == guardada:
+            rehabilitar_modelo(modelo, proveedor=proveedor)
+            self.marcar_llave_correcta(key, proveedor=proveedor)
+        if _llamada_real(proveedor):
+            self._marcar_verificado(proveedor)
+        logger.info("Prueba de conexion de IA correcta proveedor=%s model=%s latencia_ms=%d", proveedor, modelo, latencia)
+        resultado = {"ok": True, "proveedor": proveedor, "modelo": modelo, "latencia_ms": latencia, "codigo": None,
+                     "mensaje": f"Conexion correcta con {modelo}.", "clave": clave}
+        self._guardar_prueba(key, guardada, resultado, proveedor)
+        return resultado
+
+    def _marcar_verificado(self, proveedor: str) -> None:
+        """Una prueba correcta contra la API real: se quita para siempre «Sin verificar con una llave real»."""
+        with self._archivo_lock:
+            values = self._read(proveedor)
+            if values.get("verificadoReal"):
+                return
+            values["verificadoReal"] = _ahora_iso()
+            try:
+                self._write(values, proveedor)
+            except GeminiRequestError as error:
+                logger.warning("No se pudo guardar la verificación del proveedor: %s", error.code)
+                return
+        logger.info("IA: proveedor %s verificado con una llamada real", proveedor)
+
+    def _guardar_prueba(self, key: str, guardada: str, resultado: dict[str, Any], proveedor: str = PROVEEDOR) -> None:
+        prueba = {"ok": resultado["ok"], "latencia_ms": resultado["latencia_ms"], "codigo": resultado["codigo"], "mensaje": resultado["mensaje"][:300],
+                  "fecha": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "huella": _huella_llave(key)}
+        if key != guardada or self._cargar(proveedor) is None:
+            self._pruebas_pendientes.setdefault(proveedor, {})[resultado["modelo"]] = prueba
+            return
+        try:
+            values = self._read(proveedor)
+            values["pruebas"] = {**(values.get("pruebas") or {}), resultado["modelo"]: prueba}
+            self._write(values, proveedor)
+        except GeminiRequestError as error:
+            logger.warning("No se pudo guardar el resultado de la prueba: %s", error.code)
 
     def disable(self) -> dict[str, Any]:
         values = self._read()
@@ -304,10 +549,11 @@ class GeminiSettings:
         los nombres de las columnas manuales que Gemini debe buscar en el documento.
         """
         campos = normalizar_campos_solicitados(campos_solicitados)
-        values = self._read()
+        values = self._vigente()
+        proveedor = values.get("proveedor") or PROVEEDOR
         api_key = values.get("apiKey", "")
         if not api_key or not values.get("enabled", False):
-            raise GeminiUnavailableError("Gemini no esta conectado o habilitado en FastAPI.")
+            raise GeminiUnavailableError(f"{_nombre(proveedor)} no esta conectado o habilitado en FastAPI.")
         if not data:
             raise GeminiRequestError("El documento adjunto esta vacio.", code="empty_document", status_code=400)
         data, mime_type = _validate_document_input(data, mime_type, filename)
@@ -319,29 +565,33 @@ class GeminiSettings:
             data.startswith(b"%PDF-"),
         )
 
-        model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        model = values.get("model") or _modelo_predeterminado(proveedor)
         if tipo is not None:
             seccion = _limpiar_texto(str(tipo.get("seccion") or ""), 60)
             nombre_tipo = _limpiar_texto(str(tipo.get("nombre") or "Documento"), 80)
             solo_texto = bool(tipo.get("solo_texto")) and es_cuerpo(data)
             descubrir = bool(tipo.get("descubrir")) and not campos
             significado = bool(tipo.get("por_significado")) and bool(campos)
-            clave = (f"gen:{_cache_key(data, model, campos)}:{clave_campo(nombre_tipo)}:{clave_campo(seccion)}"
+            clave = (f"gen:{_cache_key(data, model, campos, proveedor)}:{clave_campo(nombre_tipo)}:{clave_campo(seccion)}"
                      f"{':txt' if solo_texto else ''}{':descubrir' if descubrir else ''}{':significado' if significado else ''}")
 
             def producir() -> dict[str, Any]:
                 prompt = _prompt_generico(filename, nombre_tipo, seccion, campos, descubrir=descubrir, por_significado=significado)
-                extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico,
-                                                                                                             **({"solo_texto": True} if solo_texto else {}))))
+                extraido, usado = _con_reintentos(model, lambda candidato: _parse_generico(_llamar_ia(proveedor)(api_key, candidato, data, mime_type, filename, prompt, DocumentoGenerico,
+                                                                                                             **({"solo_texto": True} if solo_texto else {}))),
+                                                  respaldos=values.get("respaldos"), proveedor=proveedor)
                 return _build_result_generico(filename, extraido, usado, campos, seccion, descubrir=descubrir)
             with etapa("ia_extraccion"):
-                return self._con_cache(clave, forzar, producir)
-        document_hash = _cache_key(data, model, campos)
+                return self._con_cache(clave, forzar, lambda: self._vigilar(api_key, producir, proveedor))
+        document_hash = _cache_key(data, model, campos, proveedor)
         with etapa("ia_extraccion"):
-            return self._con_cache(document_hash, forzar, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos))
+            return self._con_cache(document_hash, forzar, lambda: self._vigilar(api_key, lambda: self._extraer_ec(data, mime_type, filename, api_key, model, campos,
+                                                                                                                values.get("respaldos"), proveedor), proveedor))
 
-    def _extraer_ec(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str]) -> dict[str, Any]:
-        extracted, used_model = self._generate(data, mime_type, filename, api_key, model, campos)
+    def _extraer_ec(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str],
+                    respaldos: list[str] | None = None, proveedor: str = PROVEEDOR) -> dict[str, Any]:
+        extracted, used_model = self._generate(data, mime_type, filename, api_key, model, campos, respaldos,
+                                               **({} if proveedor == PROVEEDOR else {"proveedor": proveedor}))
         return _build_result(filename, extracted, used_model, campos)
 
     def clasificar_documento(self, data: bytes, mime_type: str, filename: str, tipos: list[dict[str, Any]]) -> dict[str, Any]:
@@ -349,29 +599,30 @@ class GeminiSettings:
 
         Un código que no está en la lista se devuelve vacío. Se guarda en caché por documento y por la lista de tipos.
         """
-        values = self._read()
+        values = self._vigente()
+        proveedor = values.get("proveedor") or PROVEEDOR
         api_key = values.get("apiKey", "")
         if not api_key or not values.get("enabled", False):
-            raise GeminiUnavailableError("Gemini no esta conectado o habilitado en FastAPI.")
+            raise GeminiUnavailableError(f"{_nombre(proveedor)} no esta conectado o habilitado en FastAPI.")
         if not data:
             raise GeminiRequestError("El documento adjunto esta vacio.", code="empty_document", status_code=400)
         data, mime_type = _validate_document_input(data, mime_type, filename)
-        model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        model = values.get("model") or _modelo_predeterminado(proveedor)
         descripcion = json.dumps(tipos, ensure_ascii=False, sort_keys=True)
-        clave = f"clas:{_cache_key(data, model)}:{hashlib.sha256(descripcion.encode('utf-8')).hexdigest()[:12]}"
+        clave = f"clas:{_cache_key(data, model, (), proveedor)}:{hashlib.sha256(descripcion.encode('utf-8')).hexdigest()[:12]}"
         codigos = {str(tipo.get("codigo") or "").upper() for tipo in tipos}
 
         def producir() -> dict[str, Any]:
             prompt = _prompt_clasificar(filename, tipos)
 
             def llamar(candidato: str) -> ClasificacionDocumento:
-                texto = _call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, ClasificacionDocumento)
+                texto = _llamar_ia(proveedor)(api_key, candidato, data, mime_type, filename, prompt, ClasificacionDocumento)
                 try:
                     return ClasificacionDocumento.model_validate_json(_strip_json_fences(texto))
                 except (ValueError, TypeError) as error:
                     raise GeminiRequestError("Gemini no devolvio una clasificacion valida.", code="invalid_response") from error
 
-            respuesta = _con_reintentos(model, llamar)[0]
+            respuesta = _con_reintentos(model, llamar, operacion="clasificacion", respaldos=values.get("respaldos"), proveedor=proveedor)[0]
             codigo = respuesta.codigo.strip().upper()
             return {
                 "codigo": codigo if codigo in codigos else "",
@@ -380,7 +631,7 @@ class GeminiSettings:
                 "motivo": _limpiar_texto(respuesta.motivo, 300),
             }
         with etapa("ia_clasificacion"):
-            return self._con_cache(clave, False, producir)
+            return self._con_cache(clave, False, lambda: self._vigilar(api_key, producir, proveedor))
 
     def _con_cache(self, document_hash: str, forzar: bool, producir: Any) -> dict[str, Any]:
         """Caché compartida: una petición en curso del mismo documento se reutiliza; ``forzar`` reemplaza la entrada."""
@@ -427,9 +678,11 @@ class GeminiSettings:
                 if current_event is not None:
                     current_event.set()
 
-    def _generate(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str] | tuple[str, ...] = ()) -> tuple[StatementExtraction, str]:
+    def _generate(self, data: bytes, mime_type: str, filename: str, api_key: str, model: str, campos: list[str] | tuple[str, ...] = (),
+                  respaldos: list[str] | None = None, proveedor: str = PROVEEDOR) -> tuple[StatementExtraction, str]:
         prompt = _extraction_prompt(filename, list(campos))
-        return _con_reintentos(model, lambda candidato: _parse_extraction(_call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt)))
+        return _con_reintentos(model, lambda candidato: _parse_extraction(_llamar_ia(proveedor)(api_key, candidato, data, mime_type, filename, prompt)),
+                               respaldos=respaldos, proveedor=proveedor)
 
     def fill_field(self, data: bytes, mime_type: str, filename: str, nombre: str, filas: list[dict[str, str]]) -> dict[str, Any]:
         """"Llenar con IA": busca una sola columna para las filas actuales, sin re-extraer los movimientos.
@@ -439,22 +692,24 @@ class GeminiSettings:
         campos = normalizar_campos_solicitados([nombre])
         if not campos:
             raise GeminiRequestError("El nombre del campo no es valido.", code="campo_invalido", status_code=400)
-        values = self._read()
+        values = self._vigente()
+        proveedor = values.get("proveedor") or PROVEEDOR
         api_key = values.get("apiKey", "")
         if not api_key or not values.get("enabled", False):
-            raise GeminiUnavailableError("Gemini no esta conectado o habilitado en FastAPI.")
+            raise GeminiUnavailableError(f"{_nombre(proveedor)} no esta conectado o habilitado en FastAPI.")
         data, mime_type = _validate_document_input(data, mime_type, filename)
-        model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        model = values.get("model") or _modelo_predeterminado(proveedor)
         prompt = _prompt_llenar_campo(filename, campos[0], filas)
 
         def llamar(candidato: str) -> CampoLlenado:
-            texto = _call_gemini_sdk(api_key, candidato, data, mime_type, filename, prompt, CampoLlenado)
+            texto = _llamar_ia(proveedor)(api_key, candidato, data, mime_type, filename, prompt, CampoLlenado)
             try:
                 return CampoLlenado.model_validate_json(_strip_json_fences(texto))
             except (ValueError, TypeError) as error:
                 raise GeminiRequestError("Gemini no devolvio una respuesta valida para el campo.", code="invalid_response") from error
 
-        respuesta = _con_reintentos(model, llamar)[0]
+        respuesta = self._vigilar(api_key, lambda: _con_reintentos(model, llamar, operacion="campo", respaldos=values.get("respaldos"), proveedor=proveedor)[0],
+                                  proveedor)
         return resultado_llenado(campos[0], respuesta, len(filas))
 
     def estructura_desde_imagen(self, data: bytes, mime_type: str) -> dict[str, Any]:
@@ -464,42 +719,317 @@ class GeminiSettings:
         ejemplo vacíos. Usa el mismo modelo, reintentos y modelos de respaldo que la extracción. La imagen solo vive en
         memoria durante la llamada: no se guarda, no se cachea y no se escribe en los logs.
         """
-        values = self._read()
+        values = self._vigente()
+        proveedor = values.get("proveedor") or PROVEEDOR
         api_key = values.get("apiKey", "")
         if not api_key or not values.get("enabled", False):
-            raise GeminiUnavailableError("Gemini no esta conectado o habilitado en FastAPI.")
+            raise GeminiUnavailableError(f"{_nombre(proveedor)} no esta conectado o habilitado en FastAPI.")
         mime_type = validar_imagen_estructura(data, mime_type)
-        model = values.get("model", os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+        model = values.get("model") or _modelo_predeterminado(proveedor)
         # Sin esquema: la forma del cuerpo es libre. Se pide JSON y se valida antes de devolverlo.
         # Tope total (modelos de respaldo y reintentos incluidos) para que la pantalla nunca se quede en «Generando…».
-        ejemplo, usado = _con_reintentos(model, lambda candidato, restante_ms: parse_estructura(
-            _call_gemini_sdk(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None, espera_ms=restante_ms)),
-            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS)
+        ejemplo, usado = self._vigilar(api_key, lambda: _con_reintentos(model, lambda candidato, restante_ms: parse_estructura(
+            _llamar_ia(proveedor)(api_key, candidato, data, mime_type, "ejemplo-cuerpo", PROMPT_ESTRUCTURA, None, espera_ms=restante_ms)),
+            limite_segundos=LIMITE_ESTRUCTURA_SEGUNDOS, operacion="estructura", respaldos=values.get("respaldos"), proveedor=proveedor), proveedor)
         return {"ejemplo": ejemplo, "modelo": usado}
 
-    def _read(self) -> dict[str, Any]:
-        if self.path.exists():
+    def _vigilar(self, api_key: str, producir: Any, proveedor: str = PROVEEDOR) -> Any:
+        """Corre una llamada a la IA y anota el estado de la llave: 401/403 → «llave inválida» (aviso persistente y
+        evento); una respuesta correcta lo quita."""
+        try:
+            resultado = producir()
+        except GeminiRequestError as error:
+            if error.code == CODIGO_LLAVE_INVALIDA:
+                self.marcar_llave_invalida(api_key, str(error), proveedor=proveedor)
+            raise
+        self.marcar_llave_correcta(api_key, proveedor=proveedor)
+        return resultado
+
+    def marcar_llave_invalida(self, api_key: str, mensaje: str, operacion: str = "extraccion", proveedor: str | None = None) -> None:
+        """El proveedor respondió 401/403 con ``api_key``. Si sigue siendo la key guardada, queda «llave_invalida» (la
+        pantalla muestra el aviso hasta que se guarde otra key o una llamada funcione) y se registra un evento."""
+        with self._archivo_lock:
+            values = self._read(proveedor)
+            proveedor = values.get("proveedor") or proveedor or PROVEEDOR
+            if not api_key or values.get("apiKey") != api_key or values.get("estado") == CODIGO_LLAVE_INVALIDA:
+                return
+            values.update(estado=CODIGO_LLAVE_INVALIDA, estadoMensaje=_sin_clave(mensaje)[:300], estadoFecha=_ahora_iso())
             try:
-                return json.loads(self.path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                return {}
-        return {
-            "apiKey": os.getenv("GOOGLE_GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
-            "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
-            "enabled": False,
-        }
+                self._write(values, proveedor)
+            except GeminiRequestError as error:
+                logger.warning("No se pudo guardar el estado de la llave: %s", error.code)
+        logger.warning("IA: llave invalida (401/403) proveedor=%s operacion=%s", proveedor, operacion)
+        _evento("ia_llave_invalida", f"La API key de la IA ({proveedor}) fue rechazada (401/403): revísala en Configuración de IA.",
+                {"proveedor": proveedor, "operacion": operacion, "llave": f"....{api_key[-4:]}"})
 
-    def _write(self, values: dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(values, indent=2), encoding="utf-8")
+    def marcar_llave_correcta(self, api_key: str, proveedor: str | None = None) -> None:
+        """Una llamada con la key guardada funcionó: el estado pasa a «ok» (y se quita el aviso de llave inválida)."""
+        with self._archivo_lock:
+            values = self._read(proveedor)
+            proveedor = values.get("proveedor") or proveedor or PROVEEDOR
+            anterior = values.get("estado")
+            if not api_key or values.get("apiKey") != api_key or anterior == "ok":
+                return
+            values.update(estado="ok", estadoMensaje=None, estadoFecha=_ahora_iso())
+            try:
+                self._write(values, proveedor)
+            except GeminiRequestError as error:
+                logger.warning("No se pudo guardar el estado de la llave: %s", error.code)
+                return
+        if anterior == CODIGO_LLAVE_INVALIDA:
+            _evento("ia_llave_valida", f"La API key de la IA ({proveedor}) vuelve a funcionar: se quita el aviso de llave inválida.", {"proveedor": proveedor})
+
+    def _ruta(self, proveedor: str) -> Path:
+        """Modo json: Gemini en ``gemini_settings.json`` (como siempre); cada otro proveedor en ``ia_<proveedor>.json``."""
+        return self.path if proveedor == PROVEEDOR else self.path.with_name(f"ia_{proveedor}.json")
+
+    def _repo(self, proveedor: str) -> Any:
+        para = getattr(self._almacen, "para", None)
+        return para(proveedor) if callable(para) else self._almacen
+
+    def _leer_archivo(self, proveedor: str) -> dict[str, Any] | None:
+        ruta = self._ruta(proveedor)
+        if not ruta.exists():
+            return None
+        try:
+            guardado = json.loads(ruta.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        return guardado if isinstance(guardado, dict) else {}
+
+    def _cargar(self, proveedor: str = PROVEEDOR) -> dict[str, Any] | None:
+        """Lo guardado tal cual (la key cifrada): el renglón del proveedor o su archivo. None: nunca se guardó nada."""
+        if self._almacen is not None:
+            try:
+                return self._repo(proveedor).leer()
+            except Exception as error:
+                # Falta la tabla (migración 0014 sin aplicar) o la base no responde: se usa el archivo.
+                logger.warning("Configuración de IA: no se pudo leer la tabla ia_proveedores (%s); se usa el archivo", type(error).__name__)
+        return self._leer_archivo(proveedor)
+
+    def _guardar(self, datos: dict[str, Any], proveedor: str = PROVEEDOR, activar: bool = False) -> None:
+        from .extracciones import escribir_atomico
+
+        if self._almacen is not None:
+            try:
+                self._repo(proveedor).escribir(datos, activar=activar)
+                return
+            except Exception as error:
+                logger.warning("Configuración de IA: no se pudo escribir en la tabla ia_proveedores (%s); se usa el archivo", type(error).__name__)
+        if proveedor == PROVEEDOR:
+            # El archivo de Gemini conserva su forma de siempre; Gemini está activo si ningún otro lo está.
+            escribir_atomico(self.path, {clave: valor for clave, valor in datos.items() if clave != "activo"})
+        else:
+            escribir_atomico(self._ruta(proveedor), {**datos, "activo": True if activar else datos.get("activo") is True})
+        if activar:
+            for otro in PROVEEDORES[1:]:
+                guardado = self._leer_archivo(otro) if otro != proveedor else None
+                if guardado and guardado.get("activo") is True:
+                    escribir_atomico(self._ruta(otro), {**guardado, "activo": False})
+
+    def migrar_a_base(self) -> bool:
+        """Modo db, al arrancar: si Gemini todavía no tiene renglón y existe ``gemini_settings.json``, su contenido (la key
+        cifrada; si estaba en texto plano se cifra ahora) pasa a su renglón y el archivo se renombra a ``.migrado``. Queda
+        activo si ningún otro proveedor lo está. Devuelve si migró algo."""
+        if self._almacen is None or not self.path.exists():
+            return False
+        with self._archivo_lock:
+            try:
+                repo = self._repo(PROVEEDOR)
+                if repo.leer() is not None:
+                    return False
+                guardado = json.loads(self.path.read_text(encoding="utf-8"))
+            except Exception as error:
+                logger.warning("Configuración de IA: no se pudo migrar %s a la base (%s)", self.path.name, type(error).__name__)
+                return False
+            if not isinstance(guardado, dict):
+                return False
+            valores = {clave: valor for clave, valor in guardado.items() if clave != "apiKey"}
+            if guardado.get("apiKey"):
+                from .seguridad import LlaveCifradoInvalida
+
+                try:
+                    valores["apiKeyCifrada"] = self._cifrador().cifrar(str(guardado["apiKey"]))
+                except LlaveCifradoInvalida as error:
+                    logger.warning("Configuración de IA: la key está en texto plano y no hay llave de cifrado (%s); no se migra", error)
+                    return False
+            try:
+                repo.escribir(valores, activar=self._almacen.activo() is None)
+            except Exception as error:
+                logger.warning("Configuración de IA: no se pudo escribir en la tabla ia_proveedores (%s); se sigue con el archivo", type(error).__name__)
+                return False
+            destino = self.path.with_name(self.path.name + ".migrado")
+            try:
+                self.path.replace(destino)
+            except OSError as error:
+                logger.warning("Configuración de IA: migrada a la base, pero no se pudo renombrar %s (%s)", self.path.name, error)
+        logger.info("Configuración de IA migrada de %s a la tabla ia_proveedores", self.path.name)
+        return True
+
+    def _read(self, proveedor: str | None = None) -> dict[str, Any]:
+        """La configuración del proveedor (sin él, el activo) con la key descifrada solo en memoria y ``proveedor``."""
+        with self._archivo_lock:
+            proveedor = proveedor or self.proveedor_activo()
+            guardado = self._cargar(proveedor)
+            if guardado is None:
+                if proveedor != PROVEEDOR:
+                    return {"apiKey": "", "model": "", "enabled": False, "proveedor": proveedor}
+                return {
+                    "apiKey": os.getenv("GOOGLE_GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", "")),
+                    "model": os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
+                    "enabled": False,
+                    "proveedor": proveedor,
+                }
+            if guardado.get("apiKey"):
+                # Archivo de antes del cifrado: la key en texto plano se cifra ahora (si hay llave) y desaparece del archivo.
+                self._migrar_texto_plano(guardado, proveedor)
+                return {**guardado, "proveedor": proveedor}
+            valores = {clave: valor for clave, valor in guardado.items() if clave != "apiKeyCifrada"}
+            valores["apiKey"] = self._descifrar(guardado.get("apiKeyCifrada"))
+            valores["proveedor"] = proveedor
+            return valores
+
+    def _cifrador(self) -> Any:
+        return (self._fabrica_cifrador or _cifrador_predeterminado)()
+
+    def _descifrar(self, token: Any) -> str:
+        if not isinstance(token, str) or not token:
+            return ""
+        from .seguridad import CredencialIlegible, LlaveCifradoInvalida
+
+        try:
+            return self._cifrador().descifrar(token)
+        except (CredencialIlegible, LlaveCifradoInvalida) as error:
+            # Sin la llave correcta la key no sirve: la IA queda «sin configurar» hasta guardar una key nueva.
+            logger.warning("La API key de la IA no se puede descifrar: %s", error)
+            return ""
+
+    def _migrar_texto_plano(self, guardado: dict[str, Any], proveedor: str = PROVEEDOR) -> bool:
+        """Cifra la key que estaba en texto plano y reescribe el archivo sin ella. Sin llave de cifrado, la deja como
+        está (y avisa en el log) para no dejar la IA sin key."""
+        from .seguridad import LlaveCifradoInvalida
+
+        try:
+            self._write(dict(guardado), proveedor)
+        except (GeminiRequestError, LlaveCifradoInvalida) as error:
+            logger.warning("La API key de la IA sigue en texto plano en %s: %s", self._ruta(proveedor).name, error)
+            return False
+        logger.info("La API key de la IA quedó cifrada en %s (ya no está en texto plano).", self._ruta(proveedor).name)
+        return True
+
+    def migrar_llave(self) -> bool:
+        """Al arrancar: si el archivo todavía tiene la key en texto plano, la cifra. Devuelve si migró algo."""
+        with self._archivo_lock:
+            if not self.path.exists():
+                return False
+            try:
+                guardado = json.loads(self.path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return False
+            return isinstance(guardado, dict) and bool(guardado.get("apiKey")) and self._migrar_texto_plano(guardado)
+
+    def _write(self, values: dict[str, Any], proveedor: str | None = None, activar: bool = False) -> None:
+        """Guarda la configuración del proveedor con la key cifrada (``apiKeyCifrada``); nunca escribe ``apiKey``.
+        ``activar`` lo deja como el único proveedor activo."""
+        from .seguridad import LlaveCifradoInvalida
+
+        proveedor = proveedor or values.get("proveedor") or self.proveedor_activo()
+        datos = {clave: valor for clave, valor in values.items() if clave not in {"apiKey", "apiKeyCifrada", "proveedor"}}
+        api_key = str(values.get("apiKey") or "")
+        if api_key:
+            try:
+                datos["apiKeyCifrada"] = self._cifrador().cifrar(api_key)
+            except LlaveCifradoInvalida as error:
+                raise GeminiRequestError(f"No se puede guardar la API key sin cifrar: {error}", code="sin_llave", status_code=422) from error
+        with self._archivo_lock:
+            self._guardar(datos, proveedor, activar)
 
 
-# --- Modelos descartados por la sesión del backend ----------------------------------------------------
-# Un modelo que respondió "no disponible / no encontrado" (404) no se vuelve a intentar en cada documento: queda aquí
-# hasta que se reinicie el backend, se guarde la configuración de IA, una prueba de conexión con él salga bien o la
-# lista de modelos de la API diga que sí existe.
-_descartados: dict[str, str] = {}
-_descartados_lock = threading.Lock()
+def _nombre(proveedor: str) -> str:
+    return NOMBRES_PROVEEDOR.get(proveedor, proveedor)
+
+
+def _modelo_predeterminado(proveedor: str) -> str:
+    return os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite") if proveedor == PROVEEDOR else ""
+
+
+def _verificado(proveedor: str, valores: dict[str, Any]) -> bool:
+    """Gemini ya se usa con llaves reales. Claude queda «Sin verificar con una llave real» hasta una prueba correcta
+    contra la API real (no el servidor simulado)."""
+    return proveedor == PROVEEDOR or bool(valores.get("verificadoReal"))
+
+
+def _anthropic() -> Any:
+    from . import anthropic_ia
+
+    return anthropic_ia
+
+
+def _llamada_real(proveedor: str) -> bool:
+    return proveedor == PROVEEDOR_ANTHROPIC and _anthropic().es_url_oficial()
+
+
+def _llamar_ia(proveedor: str) -> Any:
+    """La función que manda el documento al proveedor (misma firma que ``_call_gemini_sdk``)."""
+    return _anthropic().llamar if proveedor == PROVEEDOR_ANTHROPIC else _call_gemini_sdk
+
+
+def _listar_modelos_ia(proveedor: str, api_key: str, aptos: bool = True) -> list[dict[str, Any]]:
+    return _anthropic().listar_modelos(api_key, aptos=aptos) if proveedor == PROVEEDOR_ANTHROPIC else _listar_modelos_sdk(api_key)
+
+
+def _probar_ia(proveedor: str, api_key: str, modelo: str) -> None:
+    if proveedor == PROVEEDOR_ANTHROPIC:
+        _anthropic().probar(api_key, modelo)
+    else:
+        _probar_sdk(api_key, modelo)
+
+
+# --- Modelos descartados (tabla ia_modelos_descartados, Alembic 0013) ---------------------------------------------
+# Un modelo que respondió 404 («no longer available to new users») o que ya no está en la lista del proveedor (retirado)
+# no se vuelve a intentar en cada documento, tampoco después de reiniciar: queda guardado hasta que se guarde otra API
+# key o se cambie de proveedor, o hasta que una prueba de conexión con él salga bien. La lista de modelos NO lo
+# rehabilita: Gemini lista modelos que ya responden 404 a las keys nuevas.
+class _DescartadosMemoria:
+    """Mismo trato que los repositorios, en memoria: sin repositorio configurado (pruebas) o si la tabla falta."""
+
+    def __init__(self) -> None:
+        self._datos: dict[tuple[str, str], str] = {}
+        self._lock = threading.Lock()
+
+    def todos(self, proveedor: str) -> dict[str, str]:
+        with self._lock:
+            return {modelo: motivo for (dueno, modelo), motivo in self._datos.items() if dueno == proveedor}
+
+    def descartar(self, proveedor: str, modelo: str, motivo: str, codigo: str = "model_unavailable") -> None:
+        with self._lock:
+            self._datos[(proveedor, modelo)] = motivo
+
+    def rehabilitar(self, proveedor: str, modelo: str | None = None) -> None:
+        with self._lock:
+            for clave in [clave for clave in self._datos if clave[0] == proveedor and (modelo is None or clave[1] == modelo)]:
+                del self._datos[clave]
+
+
+_memoria_descartados = _DescartadosMemoria()
+_descartados: Any = _memoria_descartados
+
+
+def configurar_descartados(repositorio: Any) -> None:
+    """``main`` le da el repositorio (``DescartadosIaJson`` o ``DescartadosIaDb``); ``None`` vuelve a la memoria."""
+    global _descartados
+    _descartados = repositorio or _memoria_descartados
+
+
+def _en_descartados(trabajo: Any) -> Any:
+    """Usa el repositorio; si falla (p. ej. falta la migración 0013), la memoria, para no detener la extracción."""
+    try:
+        return trabajo(_descartados)
+    except Exception as error:
+        if _descartados is _memoria_descartados:
+            raise
+        logger.warning("Modelos descartados: no se pudo usar el repositorio (%s); se usa la memoria", type(error).__name__)
+        return trabajo(_memoria_descartados)
 TIMEOUT_SEGUNDOS_PREDETERMINADO = 30
 
 
@@ -514,25 +1044,47 @@ def timeout_ms() -> int:
     return max(5, min(segundos, 600)) * 1000
 
 
-def descartar_modelo(modelo: str, motivo: str) -> None:
-    with _descartados_lock:
-        if modelo not in _descartados:
-            logger.warning("Gemini: el modelo %s no esta disponible; se descarta por esta sesion", modelo)
-        _descartados[modelo] = motivo[:200]
+# --- Registro de llamadas (tabla ia_llamadas, Alembic 0012) -------------------------------------------------------
+# Un renglón por intento: proveedor, modelo, operación, milisegundos, resultado, código de error y tokens. Nunca el
+# contenido del documento, el prompt, la respuesta ni la API key. Sin repositorio configurado (pruebas) no se registra.
+_registro: Any = None
+_uso_local = threading.local()
 
 
-def rehabilitar_modelo(modelo: str | None = None) -> None:
-    """Quita un modelo (o todos, sin argumento) de los descartados."""
-    with _descartados_lock:
-        if modelo is None:
-            _descartados.clear()
-        else:
-            _descartados.pop(modelo, None)
+def configurar_registro(repositorio: Any) -> None:
+    """``main`` le da el repositorio (``LlamadasIaJson`` o ``LlamadasIaDb``); ``None`` lo apaga."""
+    global _registro
+    _registro = repositorio
 
 
-def modelos_descartados() -> dict[str, str]:
-    with _descartados_lock:
-        return dict(_descartados)
+def _registrar_llamada(modelo: str, operacion: str, intento: int, inicio: float, error: GeminiRequestError | None = None,
+                       proveedor: str = PROVEEDOR) -> None:
+    milisegundos = round((time.perf_counter() - inicio) * 1000)
+    uso = getattr(_uso_local, "tokens", None)
+    _uso_local.tokens = None
+    if _registro is None:
+        return
+    try:
+        _registro.registrar({"proveedor": proveedor, "modelo": modelo, "operacion": operacion, "intento": intento, "milisegundos": milisegundos,
+                             "resultado": "ok" if error is None else "error", "codigo": None if error is None else error.code,
+                             "estado_http": None if error is None else error.estado_http, "detalle": uso if error is None else None})
+    except Exception as falla:  # El registro nunca detiene una extracción.
+        logger.warning("No se pudo registrar la llamada a la IA: %s", type(falla).__name__)
+
+
+def descartar_modelo(modelo: str, motivo: str, codigo: str = "model_unavailable", proveedor: str = PROVEEDOR) -> None:
+    if modelo not in modelos_descartados(proveedor):
+        logger.warning("IA: el modelo %s de %s no esta disponible (%s); ya no se intenta hasta cambiar de llave o probarlo", modelo, proveedor, codigo)
+    _en_descartados(lambda almacen: almacen.descartar(proveedor, modelo, _sin_clave(motivo)[:300], codigo))
+
+
+def rehabilitar_modelo(modelo: str | None = None, proveedor: str = PROVEEDOR) -> None:
+    """Quita un modelo (o todos los del proveedor, sin modelo) de los descartados."""
+    _en_descartados(lambda almacen: almacen.rehabilitar(proveedor, modelo))
+
+
+def modelos_descartados(proveedor: str = PROVEEDOR) -> dict[str, str]:
+    return dict(_en_descartados(lambda almacen: almacen.todos(proveedor)))
 
 
 def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
@@ -544,48 +1096,62 @@ def _error_mas_util(errores: list[GeminiRequestError]) -> GeminiRequestError:
     return errores[0]
 
 
-def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None) -> tuple[Any, str]:
-    """Llama a Gemini con el modelo configurado y sus alternativas; reintenta una vez los errores transitorios. Los
-    modelos descartados por la sesión (404) se saltan; si todos lo están, falla sin llamar a la API.
+def _con_reintentos(model: str, llamar: Any, limite_segundos: float | None = None, operacion: str = "extraccion",
+                    respaldos: list[str] | None = None, proveedor: str = PROVEEDOR) -> tuple[Any, str]:
+    """Llama a Gemini con el modelo configurado y sus alternativas. 503, 429 y tiempo agotado se reintentan con el mismo
+    modelo con espera creciente (``esperas_reintento``: 1, 3 y 8 s) antes de pasar al respaldo; 401/403 (llave inválida)
+    no se reintenta. Los modelos descartados (404) se saltan; si todos lo están, falla sin llamar a la API.
 
     Con ``limite_segundos`` la función recibe además los milisegundos que quedan (``llamar(modelo, restante_ms)``) y
     no empieza otro intento cuando el tiempo se acabó: falla con el error más útil o con «tiempo agotado»."""
-    descartados = modelos_descartados()
-    candidates = [candidato for candidato in _model_candidates(model) if candidato not in descartados]
+    nombre = _nombre(proveedor)
+    descartados = modelos_descartados(proveedor)
+    candidates = [candidato for candidato in _model_candidates(model, respaldos, proveedor) if candidato not in descartados]
     if not candidates:
-        raise GeminiRequestError(f"El modelo de Gemini no esta disponible: {model} (ni sus alternativas). Elige otro modelo en Configuracion de IA.",
+        raise GeminiRequestError(f"El modelo de {nombre} no esta disponible: {model} (ni sus alternativas). Elige otro modelo en Configuracion de IA.",
                                  code="model_unavailable", status_code=502)
     fin = time.monotonic() + limite_segundos if limite_segundos else None
     errores: list[GeminiRequestError] = []
 
     def sin_tiempo() -> GeminiRequestError:
         return errores and _error_mas_util(errores) or GeminiRequestError(
-            f"Gemini no respondio en {round(limite_segundos or 0)} s.", code="timeout", status_code=504, retryable=True)
+            f"{nombre} no respondio en {round(limite_segundos or 0)} s.", code="timeout", status_code=504, retryable=True)
 
+    esperas = esperas_reintento()
     for candidate in candidates:
-        for attempt in range(2):
+        for attempt in range(len(esperas) + 1):
             if fin is not None and fin - time.monotonic() < 1:
                 raise sin_tiempo()
             inicio = time.perf_counter()
+            _uso_local.tokens = None
             try:
                 resultado = llamar(candidate) if fin is None else llamar(candidate, int((fin - time.monotonic()) * 1000))
-                logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=ok", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000))
+                logger.info("%s intento modelo=%s intento=%d ms=%d resultado=ok", nombre, candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000))
+                _registrar_llamada(candidate, operacion, attempt + 1, inicio, proveedor=proveedor)
                 return resultado, candidate
             except GeminiRequestError as error:
                 # Medición: cuánto se va en cada modelo que falla antes de pasar al siguiente.
-                logger.info("Gemini intento modelo=%s intento=%d ms=%d resultado=%s", candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
+                logger.info("%s intento modelo=%s intento=%d ms=%d resultado=%s", nombre, candidate, attempt + 1, round((time.perf_counter() - inicio) * 1000), error.code)
+                _registrar_llamada(candidate, operacion, attempt + 1, inicio, error, proveedor=proveedor)
                 errores.append(error)
                 if error.code == "model_unavailable":
-                    descartar_modelo(candidate, str(error))
+                    descartar_modelo(candidate, str(error), proveedor=proveedor)
                 if error.code in CODIGOS_RESPUESTA_INCOMPLETA:
                     raise
                 if not error.retryable:
                     if _is_model_error(str(error)) and candidate != candidates[-1]:
                         break
                     raise _error_mas_util(errores) if error.code == "model_unavailable" else error
-                if attempt == 0:
-                    time.sleep(0.5)
-    raise _error_mas_util(errores) if errores else GeminiRequestError("Gemini no devolvio una respuesta valida.", code="invalid_response")
+                # 503, 429 y tiempo agotado: espera creciente (1, 3 y 8 s) y otra vez el mismo modelo; agotadas las
+                # esperas se pasa al respaldo. Otros errores transitorios (sin red…) se reintentan una vez.
+                espera = esperas[attempt] if attempt < len(esperas) and (error.code in CODIGOS_CON_ESPERA or attempt == 0) else None
+                if espera is None:
+                    break
+                if fin is not None and fin - time.monotonic() - espera < 1:
+                    raise sin_tiempo()
+                logger.info("IA reintento proveedor=%s modelo=%s codigo=%s espera_s=%s", proveedor, candidate, error.code, espera)
+                _dormir(espera)
+    raise _error_mas_util(errores) if errores else GeminiRequestError(f"{nombre} no devolvio una respuesta valida.", code="invalid_response")
 
 
 def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, filename: str, prompt: str | None = None, schema: Any = StatementExtraction,
@@ -602,7 +1168,7 @@ def _call_gemini_sdk(api_key: str, model: str, data: bytes, mime_type: str, file
 
     try:
         espera = timeout_ms() if espera_ms is None else max(1000, min(espera_ms, timeout_ms()))
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=espera))
+        client = _cliente(genai, types, api_key, espera)
         if es_cuerpo(data):
             # Cuerpo del correo: el HTML limpio va como texto y sus imágenes como imágenes (nunca el HTML crudo).
             # Con ``solo_texto`` (Aviso de siniestro) nunca se mandan las imágenes: son logos y banners, no datos.
@@ -643,13 +1209,19 @@ def _traducir_error_sdk(error: Exception, model: str) -> GeminiRequestError:
     La causa real queda en el log (tipo, estado HTTP y mensaje del SDK, sin la clave ni el documento)."""
     message = str(error) or "Error no especificado"
     traducido = _clasificar_error_sdk(error, message, model)
+    traducido.estado_http = _estado_http(error)
     logger.warning("Gemini error modelo=%s codigo=%s tipo=%s http=%s detalle=%s", model, traducido.code, type(error).__name__,
                    _estado_http(error), _sin_clave(message)[:400])
     return traducido
 
 
+def _ahora_iso() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
 def _sin_clave(texto: str) -> str:
-    return re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza***", texto)
+    texto = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza***", texto)
+    return re.sub(r"sk-ant-[0-9A-Za-z_\-]{6,}", "sk-ant-***", texto)
 
 
 # Parámetros de la llamada que la versión instalada de google-genai (o el modelo) no acepta.
@@ -664,8 +1236,10 @@ def _clasificar_error_sdk(error: Exception, message: str, model: str) -> GeminiR
                                         and "api key" not in lowered):
         return GeminiRequestError(f"La llamada a Gemini usa parametros que el modelo {model} o la version instalada de google-genai no aceptan.",
                                   code="parametros_no_soportados", status_code=502)
-    if "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
-        return GeminiRequestError("La API key de Gemini no es valida o no tiene permisos.", code="authentication", status_code=502)
+    if estado in {401, 403} or "401" in lowered or "403" in lowered or "api key" in lowered or "permission" in lowered:
+        # 401/403: la llave no sirve (inválida, revocada o sin permisos). No se reintenta ni se prueban los respaldos.
+        return GeminiRequestError("Llave inválida: la API key de Gemini no es válida o no tiene permisos. Revísala en Configuración de IA.",
+                                  code=CODIGO_LLAVE_INVALIDA, status_code=502)
     if "429" in lowered or "quota" in lowered or "rate limit" in lowered:
         return GeminiRequestError("Gemini rechazo la solicitud por cuota o limite de velocidad.", code="quota", status_code=429, retryable=True)
     if "timeout" in lowered or "deadline" in lowered or "timed out" in lowered:
@@ -686,6 +1260,14 @@ def _clasificar_error_sdk(error: Exception, message: str, model: str) -> GeminiR
 PRUEBA_TIMEOUT_MS = 20000
 
 
+def _cliente(genai: Any, types: Any, api_key: str, timeout: int) -> Any:
+    """Cliente de google-genai. ``GEMINI_BASE_URL`` (opcional) cambia el servidor: un proxy, o el servidor simulado de
+    las pruebas. Sin la variable se usa el de Google."""
+    base_url = os.getenv("GEMINI_BASE_URL", "").strip()
+    opciones = types.HttpOptions(timeout=timeout, **({"base_url": base_url} if base_url else {}))
+    return genai.Client(api_key=api_key, http_options=opciones)
+
+
 def _listar_modelos_sdk(api_key: str) -> list[dict[str, Any]]:
     """Modelos que la API key puede usar para generar contenido: [{id, nombre}] (sin el prefijo ``models/``)."""
     try:
@@ -694,7 +1276,7 @@ def _listar_modelos_sdk(api_key: str) -> list[dict[str, Any]]:
     except ImportError as error:
         raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        client = _cliente(genai, types, api_key, PRUEBA_TIMEOUT_MS)
         salida: list[dict[str, Any]] = []
         for modelo in client.models.list():
             acciones = [str(a) for a in (getattr(modelo, "supported_actions", None) or [])]
@@ -718,7 +1300,7 @@ def _probar_sdk(api_key: str, model: str) -> None:
     except ImportError as error:
         raise GeminiRequestError("Falta la dependencia google-genai en el backend.", code="sdk_missing", status_code=503) from error
     try:
-        client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=PRUEBA_TIMEOUT_MS))
+        client = _cliente(genai, types, api_key, PRUEBA_TIMEOUT_MS)
         client.models.generate_content(model=model, contents=["Responde solo: OK"], config=types.GenerateContentConfig(temperature=0, max_output_tokens=5))
     except GeminiRequestError:
         raise
@@ -767,6 +1349,10 @@ def _verificar_finalizacion(response: Any) -> None:
 
 def _registrar_uso(model: str, response: Any) -> None:
     uso = getattr(response, "usage_metadata", None)
+    # Solo los números de tokens pasan al registro de llamadas.
+    tokens = {"entrada": getattr(uso, "prompt_token_count", None), "salida": getattr(uso, "candidates_token_count", None),
+              "razonamiento": getattr(uso, "thoughts_token_count", None)}
+    _uso_local.tokens = {clave: valor for clave, valor in tokens.items() if isinstance(valor, int)} or None
     logger.info(
         "Gemini response model=%s finish_reason=%s output_tokens=%s thoughts_tokens=%s limit=%d",
         model,
@@ -962,11 +1548,12 @@ def _build_result_generico(filename: str, extraido: DocumentoGenerico, model: st
     }
 
 
-def _cache_key(data: bytes, model: str, campos: list[str] | tuple[str, ...] = ()) -> str:
+def _cache_key(data: bytes, model: str, campos: list[str] | tuple[str, ...] = (), proveedor: str = PROVEEDOR) -> str:
     digest = hashlib.sha256(data).hexdigest()
-    # Las columnas pedidas cambian el prompt: otra combinación de columnas no reutiliza el resultado.
+    # Las columnas pedidas cambian el prompt: otra combinación de columnas no reutiliza el resultado. Otro proveedor u
+    # otro modelo tampoco: el resultado de uno nunca se entrega como si fuera del otro.
     pedidas = ",".join(sorted(clave_campo(nombre) for nombre in campos))
-    return f"{digest}:{model.strip()}:{PROMPT_VERSION}:{pedidas}"
+    return f"{proveedor}:{digest}:{model.strip()}:{PROMPT_VERSION}:{pedidas}"
 
 
 def _huella(fecha: str, concepto: str, referencia: str, cargo: str, abono: str) -> str:
@@ -1158,9 +1745,40 @@ def _sugerencias_campos(filas: list[tuple[str, list[ValorAdicional]]], documento
 FALLBACKS_PREDETERMINADOS = "gemini-flash-lite-latest,gemini-3.5-flash-lite"
 
 
-def _model_candidates(model: str) -> list[str]:
+MAX_RESPALDOS = 2
+# Modelos que generan contenido pero no sirven para leer documentos (embeddings, audio, imagen, video, tiempo real).
+NO_TEXTO = re.compile(r"embed|aqa|tts|imagen|image|audio|live|veo|robotics|computer-use", re.IGNORECASE)
+
+
+def es_modelo_de_texto(modelo: str) -> bool:
+    return not NO_TEXTO.search(modelo)
+
+
+def validar_respaldos(model: str, respaldos: list[str]) -> list[str]:
+    """Hasta ``MAX_RESPALDOS`` modelos de respaldo, sin repetir ni repetir el principal."""
+    limpios = list(dict.fromkeys(str(valor).strip() for valor in respaldos if str(valor).strip()))
+    if model.strip() in limpios:
+        raise ValueError("Un modelo de respaldo no puede ser el mismo que el modelo principal.")
+    if len(limpios) > MAX_RESPALDOS:
+        raise ValueError(f"Se admiten hasta {MAX_RESPALDOS} modelos de respaldo.")
+    return limpios
+
+
+def _huella_llave(api_key: str) -> str:
+    """Identifica la key sin guardarla (para saber con qué key se hizo una prueba): 16 hex de su sha256."""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:16]
+
+
+def _model_candidates(model: str, respaldos: list[str] | None = None, proveedor: str = PROVEEDOR) -> list[str]:
+    """El modelo configurado y sus respaldos. ``respaldos`` son los elegidos en Configuración de IA (hasta 2, puede ser una
+    lista vacía); ``None`` (configuración de antes de elegirlos) usa ``GEMINI_FALLBACK_MODELS`` o los predeterminados."""
     configured = [model.strip()] if model.strip() else []
-    fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", FALLBACKS_PREDETERMINADOS).split(",")]
+    if respaldos is None and proveedor != PROVEEDOR:
+        fallbacks = []
+    elif respaldos is None:
+        fallbacks = [value.strip() for value in os.getenv("GEMINI_FALLBACK_MODELS", FALLBACKS_PREDETERMINADOS).split(",")]
+    else:
+        fallbacks = [str(value).strip() for value in respaldos]
     return list(dict.fromkeys(value for value in configured + fallbacks if value))
 
 

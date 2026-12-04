@@ -65,11 +65,12 @@ class GenerarEstructuraTests(_Base):
 
     def test_usa_los_reintentos_y_el_modelo_de_respaldo_de_la_extraccion(self) -> None:
         caida = GeminiRequestError("Gemini no esta disponible por ahora (503).", code="unavailable", status_code=503, retryable=True)
-        llamada = self.ia(caida, caida, RESPUESTA_IA)
+        llamada = self.ia(caida, caida, caida, caida, RESPUESTA_IA)
         respuesta = self.subir()
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         self.assertEqual(respuesta.json()["modelo"], "modelo-respaldo")
-        self.assertEqual([c.args[1] for c in llamada.call_args_list], ["modelo-principal", "modelo-principal", "modelo-respaldo"])
+        # 503: el mismo modelo con esperas de 1, 3 y 8 s; después el respaldo.
+        self.assertEqual([c.args[1] for c in llamada.call_args_list], ["modelo-principal"] * 4 + ["modelo-respaldo"])
 
     def test_respuesta_no_valida_da_un_error_claro_y_no_se_reintenta(self) -> None:
         for texto in ("esto no es JSON", "[1, 2]", "{\"Nombre\": "):
@@ -99,14 +100,14 @@ class GenerarEstructuraTests(_Base):
 
     def test_cada_falla_de_gemini_da_su_motivo_real_y_no_ia_no_disponible(self) -> None:
         casos = {
-            "unavailable": (503, "ia_saturada", "Gemini saturado o caído"),
+            "unavailable": (503, "ia_saturada", "IA saturada o caída"),
             "sin_red": (503, "sin_red", "sin conexión"),
             "sdk_missing": (503, "ia_no_configurada", "IA no instalada"),
             "quota": (429, "cuota_agotada", "cuota agotada"),
-            "authentication": (502, "clave_invalida", "clave no válida"),
+            "llave_invalida": (502, "clave_invalida", "llave inválida"),
             "model_unavailable": (502, "modelo_no_disponible", "modelo no disponible"),
             "timeout": (504, "tiempo_agotado", "tiempo agotado"),
-            "parametros_no_soportados": (502, "parametros_no_soportados", "parámetros no soportados"),
+            "parametros_no_soportados": (502, "parametros_no_soportados", "parámetro rechazado"),
             "invalid_response": (502, "respuesta_no_valida", "respuesta no válida"),
         }
         for codigo, (estado, esperado, motivo) in casos.items():
@@ -127,9 +128,9 @@ class GenerarEstructuraTests(_Base):
     def test_el_503_del_modelo_configurado_no_queda_tapado_por_el_404_de_la_alternativa(self) -> None:
         caida = GeminiRequestError("Gemini no esta disponible por ahora (503) con el modelo modelo-principal.", code="unavailable", status_code=503, retryable=True)
         retirado = GeminiRequestError("El modelo de Gemini no esta disponible: modelo-respaldo.", code="model_unavailable", status_code=502)
-        llamada = self.ia(caida, caida, retirado)
+        llamada = self.ia(caida, caida, caida, caida, retirado)
         respuesta = self.subir()
-        self.assertEqual(llamada.call_count, 3)
+        self.assertEqual(llamada.call_count, 5)
         detalle = respuesta.json()["detail"]
         self.assertEqual((respuesta.status_code, detalle["code"]), (503, "ia_saturada"))
         self.assertIn("(503) con el modelo modelo-principal", detalle["message"])

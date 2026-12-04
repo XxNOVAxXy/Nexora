@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError, ProgrammingError
 
 from .adjuntos import content_disposition
 from .marca import NOMBRE_PRODUCTO
@@ -63,7 +65,7 @@ from .plantilla_campos import CampoPlantilla
 from .estado_envio import estado_envio
 from .extracciones import migrar_columnas_unicas
 from .extracciones import ID_DOCUMENTO_SEGURO, AlmacenExtracciones, ConflictoVersion, EnvioEnCurso, ExtraccionDanada, GuardarExtraccionRequest, RevisionConProblemas, cuenta_id
-from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError
+from .gemini import MAX_IMAGEN_ESTRUCTURA, GeminiRequestError, GeminiSettings, GeminiUnavailableError, configurar_descartados, configurar_eventos, configurar_registro
 from .multipart import archivo_multipart
 from .gmail import GmailAttachmentError, GmailNotConnectedError, GmailRateLimitError
 
@@ -79,6 +81,10 @@ async def lifespan(_: FastAPI):
     # El hilo arranca con el backend; si el proceso está pausado, cada ciclo termina sin consultar nada.
     # 0011: la sucursal predeterminada y SAVEDATA_URL pasan al conector (Configuración → SaveData ya no existe).
     migracion_savedata.migrar(settings.savedata_settings_path, conectores, cuerpos, settings.savedata_url)
+    # 0014 (modo db): gemini_settings.json pasa a la tabla ia_proveedores (renglón «gemini» activo) y queda como .migrado.
+    gemini.migrar_a_base()
+    # La API key de la IA que quedaba en texto plano en gemini_settings.json se cifra (NEXORA_LLAVE_CIFRADO).
+    gemini.migrar_llave()
     automatico.iniciar()
     try:
         yield
@@ -138,6 +144,12 @@ def campos_del_documento(email: str, documento: dict[str, Any]) -> list[dict[str
     return plantillas.efectiva(email) if tipo.get("contable") else list(tipo.get("campos") or [])
 
 
+# Registro de cada llamada a la IA (tabla ia_llamadas; en modo json, ia_llamadas.json): sin contenido ni llaves.
+configurar_registro(repositorios.ia_llamadas)
+# Modelos que respondieron 404 o están retirados: no se intentan en cada documento, tampoco tras reiniciar.
+configurar_descartados(repositorios.ia_descartados)
+# Configuración de la IA: un renglón por proveedor en la tabla ia_proveedores (modo db); en modo json, gemini_settings.json.
+gemini.configurar_almacen(repositorios.ia_proveedores)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.
@@ -146,6 +158,9 @@ cuerpos = AlmacenCuerpos(repositorios.cuerpos, lambda conector_id: conectores.ob
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
 recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path, lambda: Cifrador(settings.llave_cifrado)))
+# Llave inválida (401/403) y su corrección quedan en la bitácora de configuración.
+configurar_eventos(lambda codigo, mensaje, detalle: recepcion.eventos.registrar(None, etapa="configuracion", codigo=codigo, mensaje=mensaje,
+                                                                                origen="automatico", detalle=detalle))
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
 def _destino_conector(clave: str, tipo: dict[str, Any] | None, estructura: dict[str, Any] | None = None, raiz_xml: str = "Documento",
                       version: int | None = None) -> Destino:
@@ -245,10 +260,24 @@ def _rate_limited(error: GmailRateLimitError) -> HTTPException:
 GEMINI_API_KEY_MIN = 10
 
 
+# Proveedores de IA que se pueden elegir en Configuración de IA: uno solo activo a la vez.
+PROVEEDORES_IA = ("gemini", "anthropic")
+NOMBRES_PROVEEDOR_IA = {"gemini": "Gemini", "anthropic": "Anthropic"}
+
+
 class GeminiConfigRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
     # Vacía, solo espacios o ausente: se conserva la key guardada (p. ej. al cambiar solo el modelo).
     apiKey: str | None = Field(default=None, max_length=512)
     model: str = Field(min_length=1, max_length=200)
+    # Modelos de respaldo, en orden (hasta 2). Ausente: se conservan los guardados.
+    respaldos: list[str] | None = Field(default=None, max_length=5)
+
+
+def _validar_proveedor(proveedor: str) -> str:
+    if proveedor not in PROVEEDORES_IA:
+        raise HTTPException(status_code=422, detail="Proveedor de IA desconocido: elige Google Gemini o Claude (Anthropic).")
+    return NOMBRES_PROVEEDOR_IA[proveedor]
 
 
 class GeminiExtractionRequest(BaseModel):
@@ -307,25 +336,41 @@ def estado_correo() -> dict[str, Any]:
 
 
 @app.get("/api/gemini/status")
-def gemini_status() -> dict[str, Any]:
-    return gemini.status()
+def gemini_status(proveedor: str | None = None) -> dict[str, Any]:
+    """Estado del proveedor activo; con ``?proveedor=`` el de ese proveedor (al elegirlo en Configuración de IA)."""
+    if proveedor is not None:
+        _validar_proveedor(proveedor)
+    return gemini.status(proveedor)
 
 
 @app.post("/api/gemini/config")
 def save_gemini_config(payload: GeminiConfigRequest) -> dict[str, Any]:
+    nombre = _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     model = payload.model.strip()
     if not model:
-        raise HTTPException(status_code=422, detail="Selecciona un modelo de Gemini.")
+        raise HTTPException(status_code=422, detail=f"Selecciona un modelo de {nombre}.")
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
-        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
-    if api_key is None and not gemini.status()["configured"]:
-        raise HTTPException(status_code=422, detail="Escribe una API key de Gemini para activar la integracion.")
-    logger.info("Gemini configuration saved with model=%s new_key=%s", model, api_key is not None)
-    return gemini.save(api_key, model)
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
+    if api_key is None and not gemini.status(payload.proveedor)["configured"]:
+        raise HTTPException(status_code=422, detail=f"Escribe una API key de {nombre} para activar la integracion.")
+    logger.info("IA configuration saved proveedor=%s model=%s new_key=%s", payload.proveedor, model, api_key is not None)
+    try:
+        return _guardar_config_ia(lambda: gemini.save(api_key, model, payload.respaldos, proveedor=payload.proveedor))
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def _guardar_config_ia(guardar: Any) -> dict[str, Any]:
+    """Guarda la configuración de IA; sin NEXORA_LLAVE_CIFRADO la key no se guarda (422 ``sin_llave``)."""
+    try:
+        return guardar()
+    except GeminiRequestError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
 
 
 class GeminiProbarRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
     # Vacía o ausente: se prueba la key guardada.
     apiKey: str | None = Field(default=None, max_length=512)
     model: str = Field(min_length=1, max_length=200)
@@ -337,11 +382,12 @@ def probar_gemini(payload: GeminiProbarRequest) -> dict[str, Any]:
 
     No guarda nada. La respuesta nunca incluye la key; un fallo de Gemini responde 200 con ``ok: false`` y el motivo.
     """
+    nombre = _validar_proveedor(payload.proveedor)
     api_key = (payload.apiKey or "").strip() or None
     if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
-        raise HTTPException(status_code=422, detail="La API key de Gemini es demasiado corta; revisa que este completa.")
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
     try:
-        return gemini.probar(api_key, payload.model)
+        return gemini.probar(api_key, payload.model, proveedor=payload.proveedor)
     except GeminiUnavailableError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
@@ -358,6 +404,40 @@ def modelos_gemini() -> dict[str, Any]:
         raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
 
 
+class BuscarModelosRequest(BaseModel):
+    proveedor: str = Field(default="gemini", max_length=20)
+    # Vacía o ausente: se usa la key guardada.
+    apiKey: str | None = Field(default=None, max_length=512)
+
+
+@app.post("/api/gemini/modelos/buscar")
+def buscar_modelos_ia(payload: BuscarModelosRequest) -> dict[str, Any]:
+    """Configuración de IA > «Buscar modelos»: los modelos que la key (escrita o guardada) puede usar para generar
+    contenido. Hasta que esta consulta funcione, la pantalla no deja elegir modelo. No guarda nada ni devuelve la key."""
+    nombre = _validar_proveedor(payload.proveedor)
+    api_key = (payload.apiKey or "").strip() or None
+    if api_key is not None and len(api_key) < GEMINI_API_KEY_MIN:
+        raise HTTPException(status_code=422, detail=f"La API key de {nombre} es demasiado corta; revisa que este completa.")
+    try:
+        return gemini.buscar_modelos(api_key, proveedor=payload.proveedor)
+    except GeminiUnavailableError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except GeminiRequestError as error:
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": str(error), "retryable": error.retryable}) from error
+
+
+@app.get("/api/gemini/llamadas")
+def llamadas_ia(dias: int = 7, limite: int = 50) -> dict[str, Any]:
+    """Configuración de IA > registro de llamadas: por modelo, llamadas, tasa de éxito, tiempo promedio y errores por
+    código en los últimos ``dias``; y las últimas ``limite`` llamadas. Nunca contenido de documentos ni llaves."""
+    dias = max(1, min(dias, 365))
+    desde = datetime.now(timezone.utc) - timedelta(days=dias)
+    try:
+        return {"dias": dias, "resumen": repositorios.ia_llamadas.resumen(desde), "recientes": repositorios.ia_llamadas.recientes(max(1, min(limite, 500)))}
+    except (OperationalError, ProgrammingError) as error:
+        raise HTTPException(status_code=503, detail="No existe la tabla del registro de llamadas: aplica la migración 0012_ia_llamadas (ver docs/db/LEEME.md).") from error
+
+
 class CompararAutoRequest(BaseModel):
     activo: bool
 
@@ -366,19 +446,21 @@ class CompararAutoRequest(BaseModel):
 def configurar_comparar_auto(payload: CompararAutoRequest) -> dict[str, Any]:
     """Configuración de IA > «Comparar automáticamente con IA»: el ciclo compara el mapeo manual con la IA."""
     logger.info("Comparacion automatica con IA: %s", "encendida" if payload.activo else "apagada")
-    return gemini.guardar_comparar_auto(payload.activo)
+    return _guardar_config_ia(lambda: gemini.guardar_comparar_auto(payload.activo))
 
 
 @app.delete("/api/gemini/config")
 def disable_gemini_config() -> dict[str, Any]:
     logger.info("Gemini integration disabled")
-    return gemini.disable()
+    return _guardar_config_ia(gemini.disable)
 
 
 @app.post("/api/gemini/extract")
 def extract_gemini_document(payload: GeminiExtractionRequest) -> dict[str, Any]:
     """«Extraer» a mano (IA). Cuánto tarda cada etapa queda en el log ``nexora.tiempos`` (ver ``tiempos.py``)."""
-    with medir_extraccion("manual_ia", forzar=payload.forzar or None):
+    # Proveedor y modelo quedan fijos para todo el documento (detectar el tipo y extraer usan los mismos).
+    fijar = getattr(gemini, "fijar", None)
+    with medir_extraccion("manual_ia", forzar=payload.forzar or None), (fijar() if callable(fijar) else contextlib.nullcontext()):
         return _extract_gemini_document(payload)
 
 
@@ -1275,13 +1357,16 @@ TEXTO_IA_NO_DISPONIBLE = "La IA no está disponible. Puedes armar la estructura 
 # código de gemini → (código para la pantalla, estado HTTP, motivo corto, qué hacer)
 ERRORES_ESTRUCTURA_IA = {
     "sdk_missing": ("ia_no_configurada", 503, "IA no instalada", "Falta google-genai en el backend."),
-    "authentication": ("clave_invalida", 502, "clave no válida", "Revisa la API key en Configuración de IA."),
+    "llave_invalida": ("clave_invalida", 502, "llave inválida", "Revisa la API key en Configuración de IA."),
     "quota": ("cuota_agotada", 429, "cuota agotada", "Espera unos minutos o revisa el plan de Gemini."),
     "model_unavailable": ("modelo_no_disponible", 502, "modelo no disponible", "Elige otro modelo en Configuración de IA."),
-    "unavailable": ("ia_saturada", 503, "Gemini saturado o caído", "Intenta de nuevo en unos minutos."),
+    "unavailable": ("ia_saturada", 503, "IA saturada o caída", "Intenta de nuevo en unos minutos."),
     "timeout": ("tiempo_agotado", 504, "tiempo agotado", "Intenta de nuevo o con una imagen más pequeña."),
     "sin_red": ("sin_red", 503, "sin conexión", "Revisa la conexión a internet del servidor."),
-    "parametros_no_soportados": ("parametros_no_soportados", 502, "parámetros no soportados", "Actualiza google-genai o elige otro modelo."),
+    "parametros_no_soportados": ("parametros_no_soportados", 502, "parámetro rechazado", "Elige otro modelo o revisa la configuración del proveedor."),
+    "version_api": ("version_api", 502, "versión de API no aceptada", "Revisa ANTHROPIC_VERSION en el servidor."),
+    "solicitud_rechazada": ("solicitud_rechazada", 502, "solicitud rechazada", "Revisa la cuenta del proveedor."),
+    "facturacion": ("facturacion", 502, "facturación", "Revisa el pago en la consola del proveedor."),
     "estructura_invalida": ("respuesta_no_valida", 422, "respuesta no válida", ""),
     "invalid_response": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta de nuevo."),
     "respuesta_truncada": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta con una imagen más pequeña."),

@@ -15,7 +15,9 @@ y los scripts SQL de ``docs/db``. La ``0002`` agrega ``documentos.recepcion``, `
 la ``0004`` pone el prefijo a las tablas; la ``0005`` agrega ``usuario_pestanas`` (permisos por pestaña); la ``0008``
 agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerpos`` y ``cuerpo_versiones`` (la estructura
 del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
-``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno).
+``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno); la
+``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA); la ``0013``, ``ia_modelos_descartados`` (modelos que
+respondieron 404 o están retirados); la ``0014``, ``ia_proveedores`` (un renglón por proveedor de IA, uno solo activo).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -51,7 +53,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "IaProveedor", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -334,3 +336,74 @@ class TipoSiniestroVersion(Base):
     origen: Mapped[str] = mapped_column(String(20), nullable=False, server_default=text("'manual'"), comment="Quién la creó: ia (primer correo), manual o migrado")
     nota: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Qué cambió en esta versión")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se guardó (UTC)")
+
+
+class IaLlamada(Base):
+    """Alembic 0012: un renglón por intento de llamada a la IA (también la prueba de conexión y la consulta de modelos).
+    Nunca guarda el contenido de los documentos, los prompts, las respuestas ni la API key."""
+
+    __tablename__ = tabla("ia_llamadas")
+    __table_args__ = (
+        Index(nombre("ix_ia_llamadas_fecha"), "fecha"),
+        Index(nombre("ix_ia_llamadas_modelo"), "proveedor", "modelo", "fecha"),
+        {"comment": "Nexora: registro de llamadas a la IA (un renglón por intento, sin contenido de documentos ni llaves)"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    fecha: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo terminó el intento (UTC)")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    modelo: Mapped[str] = mapped_column(String(100), nullable=False, comment="Modelo que se llamó (gemini-3.1-flash-lite…)")
+    operacion: Mapped[str] = mapped_column(String(20), nullable=False, comment="extraccion, clasificacion, campo, estructura, prueba o modelos")
+    intento: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("1"), comment="Número de intento con ese modelo: 1, 2, 3")
+    milisegundos: Mapped[int] = mapped_column(Integer, nullable=False, comment="Duración del intento en milisegundos")
+    resultado: Mapped[str] = mapped_column(String(10), nullable=False, comment="ok o error")
+    codigo: Mapped[str | None] = mapped_column(String(40), nullable=True, comment="Código del error: authentication, model_unavailable, unavailable, quota, timeout…")
+    estado_http: Mapped[int | None] = mapped_column(Integer, nullable=True, comment="Estado HTTP que respondió el proveedor (401, 404, 429, 503…), si lo hubo")
+    detalle: Mapped[Any] = mapped_column(JSONNexora(), nullable=True, comment="JSON (texto): tokens de entrada, salida y razonamiento. Nunca contenido ni la API key")
+
+
+class IaModeloDescartado(Base):
+    """Alembic 0013: modelos de IA que respondieron 404 o ya no están en la lista del proveedor: no se intentan en cada
+    documento. Se borran al cambiar de API key o de proveedor; una prueba de conexión correcta quita el modelo."""
+
+    __tablename__ = tabla("ia_modelos_descartados")
+    __table_args__ = (
+        UniqueConstraint("proveedor", "modelo", name=nombre("uq_ia_modelos_descartados")),
+        {"comment": "Nexora: modelos de IA no disponibles (404 o retirados), se limpia al cambiar de llave o de proveedor"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    modelo: Mapped[str] = mapped_column(String(100), nullable=False, comment="Modelo que ya no se intenta (gemini-2.5-flash-lite…)")
+    codigo: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("'model_unavailable'"),
+                                        comment="Por qué: model_unavailable (respondió 404) o retirado (ya no está en la lista del proveedor)")
+    motivo: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Mensaje del error, sin la API key")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se descartó (UTC)")
+
+
+class IaProveedor(Base):
+    """Alembic 0014: un renglón por proveedor de IA (gemini, más adelante claude…). Solo uno está activo: el que usa la
+    extracción. La API key va cifrada con Fernet (NEXORA_LLAVE_CIFRADO), nunca en texto plano."""
+
+    __tablename__ = tabla("ia_proveedores")
+    __table_args__ = (
+        UniqueConstraint("proveedor", name=nombre("uq_ia_proveedores")),
+        {"comment": "Nexora: proveedores de IA (uno solo activo), con su llave cifrada, modelo, respaldos y estado"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    proveedor: Mapped[str] = mapped_column(String(20), nullable=False, comment="Proveedor de IA: gemini")
+    activo: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="El proveedor que usa la extracción (solo uno en 1)")
+    habilitado: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=false(), comment="Si la IA está encendida (0 tras «Desconectar»)")
+    api_key_cifrada: Mapped[str | None] = mapped_column(Text, nullable=True, comment="API key cifrada con Fernet (NEXORA_LLAVE_CIFRADO); nunca en texto plano")
+    modelo: Mapped[str | None] = mapped_column(String(100), nullable=True, comment="Modelo principal (gemini-flash-lite-latest…)")
+    respaldos: Mapped[Any] = mapped_column(JSONNexora(), nullable=True,
+                                           comment="JSON (texto): hasta 2 modelos de respaldo, en orden; NULL = los del servidor (GEMINI_FALLBACK_MODELS)")
+    estado: Mapped[str] = mapped_column(String(30), nullable=False, server_default=text("'sin_probar'"),
+                                        comment="sin_probar, ok o llave_invalida (el proveedor respondió 401/403: aviso en pantalla)")
+    estado_mensaje: Mapped[str | None] = mapped_column(String(300), nullable=True, comment="Motivo del estado, sin la API key")
+    estado_fecha: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, comment="Cuándo cambió el estado (UTC)")
+    opciones: Mapped[Any] = mapped_column(JSONNexora(), nullable=True,
+                                          comment="JSON (texto): otras opciones (comparar automáticamente, pruebas de cada modelo con la huella de la key)")
+    creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se creó (UTC)")
+    actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Último cambio (UTC)")

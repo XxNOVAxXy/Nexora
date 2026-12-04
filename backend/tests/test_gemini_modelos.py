@@ -1,4 +1,4 @@
-"""Gemini lento: modelos que no existen (404) se descartan por la sesión, espera por intento configurable y la lista
+"""Gemini lento: modelos que no existen (404) se descartan (y el descarte se guarda), espera por intento configurable y la lista
 real de modelos en Configuración de IA. Gemini SIMULADO (nunca se llama a la API real)."""
 from __future__ import annotations
 
@@ -64,20 +64,29 @@ class Descartados(_Base):
                 _con_reintentos("pasajero", llamar)
         self.assertEqual(modelos_descartados(), {})
 
-    def test_guardar_la_configuracion_rehabilita_y_la_prueba_tambien(self) -> None:
+    def test_solo_otra_key_rehabilita_y_la_prueba_correcta_quita_ese_modelo(self) -> None:
+        self.assertEqual(self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"}).status_code, 200)
         modulo.descartar_modelo("viejo", "404")
         modulo.descartar_modelo("otro", "404")
         with patch("backend.app.gemini._probar_sdk", lambda _k, _m: None):
             self.assertTrue(self.cliente.post("/api/gemini/probar", json={"apiKey": CLAVE, "model": "viejo"}).json()["ok"])
         self.assertEqual(set(modelos_descartados()), {"otro"})
-        self.assertEqual(self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "nuevo"}).status_code, 200)
+        # La misma key (solo cambia el modelo): el descarte sigue.
+        self.assertEqual(self.cliente.post("/api/gemini/config", json={"model": "nuevo"}).status_code, 200)
+        self.assertEqual(set(modelos_descartados()), {"otro"})
+        # Otra key: se vuelve a intentar todo.
+        self.assertEqual(self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE + "-otra", "model": "nuevo"}).status_code, 200)
         self.assertEqual(modelos_descartados(), {})
 
     def test_la_prueba_con_un_modelo_que_no_existe_lo_descarta(self) -> None:
         def falla(_clave: str, modelo: str) -> None:
             raise no_existe(modelo)
         with patch("backend.app.gemini._probar_sdk", falla):
+            # Con una key escrita que no es la guardada, el descarte no aplica (es de otra key).
             self.assertFalse(self.cliente.post("/api/gemini/probar", json={"apiKey": CLAVE, "model": "inexistente"}).json()["ok"])
+            self.assertEqual(modelos_descartados(), {})
+            self.cliente.post("/api/gemini/config", json={"apiKey": CLAVE, "model": "modelo-a"})
+            self.assertFalse(self.cliente.post("/api/gemini/probar", json={"model": "inexistente"}).json()["ok"])
         self.assertIn("inexistente", modelos_descartados())
 
 
@@ -130,11 +139,12 @@ class ListaDeModelos(_Base):
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         cuerpo = respuesta.json()
         self.assertEqual([m["id"] for m in cuerpo["disponibles"]], ["gemini-nuevo", "gemini-respaldo"])  # sin el de embeddings
-        self.assertEqual(cuerpo["modelos"], [{"id": "gemini-nuevo", "rol": "configurado", "existe": True},
-                                             {"id": "gemini-respaldo", "rol": "alternativa", "existe": True},
-                                             {"id": "gemini-retirado", "rol": "alternativa", "existe": False}])
-        # El que no existe queda descartado; el configurado (que sí existe) se rehabilita.
-        self.assertEqual(set(cuerpo["descartados"]), {"gemini-retirado"})
+        self.assertEqual(cuerpo["modelos"], [{"id": "gemini-nuevo", "rol": "configurado", "existe": True, "descartado": True},
+                                             {"id": "gemini-respaldo", "rol": "alternativa", "existe": True, "descartado": False},
+                                             {"id": "gemini-retirado", "rol": "alternativa", "existe": False, "descartado": True}])
+        # El que no está en la lista queda descartado (retirado). Estar en la lista NO rehabilita: Gemini lista modelos
+        # que responden 404 a las keys nuevas.
+        self.assertEqual(set(cuerpo["descartados"]), {"gemini-nuevo", "gemini-retirado"})
         self.assertEqual(cuerpo["timeout_segundos"], 30)
         self.assertNotIn(CLAVE, respuesta.text)
 
@@ -168,7 +178,7 @@ class CausaRealTests(unittest.TestCase):
             "429 RESOURCE_EXHAUSTED. quota exceeded": "quota",
             "503 UNAVAILABLE. This model is currently experiencing high demand.": "unavailable",
             "404 NOT_FOUND. This model models/gemini-2.5-flash-lite is no longer available to new users.": "model_unavailable",
-            "400 INVALID_ARGUMENT. API key not valid: AIzaSyFALSA1234567890abcdef": "authentication",
+            "400 INVALID_ARGUMENT. API key not valid: AIzaSyFALSA1234567890abcdef": "llave_invalida",
             "The read operation timed out": "timeout",
         }
         for mensaje, codigo in casos.items():

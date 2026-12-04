@@ -6,15 +6,51 @@ import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
 import { API_URL } from './apiBase'
 import { errorDeRed } from './fallaRed'
 
+/** Resultado guardado de la llamada mínima de prueba a un modelo (con la key guardada). */
+export type PruebaModelo = {
+  ok: boolean
+  latencia_ms: number | null
+  codigo: string | null
+  mensaje: string
+  fecha: string
+}
+
 export type GeminiStatus = {
-  /** Proveedor de IA (por ahora solo "gemini"). */
+  /** Proveedor de IA ("gemini" o "anthropic"). */
   proveedor?: string
+  /** Si este proveedor es el activo (uno solo a la vez). */
+  activo?: boolean
+  /** false: el proveedor no ha tenido una prueba correcta con una API key real («Sin verificar con una llave real»). */
+  verificado?: boolean
+  /** Todos los proveedores: cuál está activo, cuáles tienen key y cuáles ya se verificaron. */
+  proveedores?: { id: string; activo: boolean; configurado: boolean; verificado: boolean }[]
   configured: boolean
   enabled: boolean
   model: string
   maskedKey: string | null
+  /** Modelos de respaldo elegidos (hasta 2); null = configuración de antes (respaldos del servidor). */
+  respaldos?: string[] | null
+  /** Última prueba de cada modelo con la key guardada: estado y latencia. */
+  pruebas?: Record<string, PruebaModelo>
   /** El ciclo automático compara el mapeo manual con la IA (encendido por defecto). */
   compararAuto?: boolean
+  /** Estado de la llave: `llave_invalida` = el proveedor respondió 401/403 (aviso persistente hasta corregirla). */
+  estado?: 'sin_llave' | 'sin_probar' | 'ok' | 'llave_invalida'
+  estadoMensaje?: string | null
+  estadoFecha?: string | null
+}
+
+/** «Buscar modelos»: los modelos que la key puede usar para generar contenido (texto, imágenes y PDF). */
+export type ModelosEncontrados = {
+  proveedor: string
+  modelos: { id: string; nombre: string; descartado: boolean; motivo: string | null }[]
+  clave: 'escrita' | 'guardada'
+}
+
+/** Registro de llamadas a la IA, resumido por modelo (sin contenido ni llaves). */
+export type ResumenLlamadasIa = {
+  dias: number
+  resumen: { proveedor: string; modelo: string; llamadas: number; exitos: number; tasa_exito: number; ms_promedio: number | null; ms_promedio_ok: number | null; errores: Record<string, number> }[]
 }
 
 export type GeminiExtractionResponse = {
@@ -58,15 +94,6 @@ export type RespuestaLlenarCampo = {
   valor_documento?: string
 }
 
-/** «Modelos disponibles»: la lista real de la API y si el modelo configurado y sus alternativas existen. */
-export type ModelosIa = {
-  disponibles: { id: string; nombre: string }[]
-  modelos: { id: string; rol: 'configurado' | 'alternativa'; existe: boolean }[]
-  /** Modelos que ya no se intentan en esta sesión del backend (respondieron 404 / no existen), con el motivo. */
-  descartados: Record<string, string>
-  timeout_segundos: number
-}
-
 export type FilaParaCampo = Pick<Transaccion, 'fecha' | 'concepto' | 'referencia' | 'cargo' | 'abono'>
 
 const SIN_BACKEND = 'No se pudo contactar FastAPI para la extracción con Gemini.'
@@ -97,22 +124,28 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const geminiApi = {
-  status: () => request<GeminiStatus>('/gemini/status'),
-  /** Sin `apiKey` (o vacía) el backend conserva la key guardada: así se cambia solo el modelo. */
-  save: (apiKey: string, model: string) => {
+  /** Sin `proveedor`, el activo; con él, lo guardado de ese proveedor. */
+  status: (proveedor?: string) => request<GeminiStatus>(`/gemini/status${proveedor ? `?proveedor=${encodeURIComponent(proveedor)}` : ''}`),
+  /** Sin `apiKey` (o vacía) el backend conserva la key guardada: así se cambia solo el modelo. Sin `respaldos`, conserva los guardados. */
+  save: (apiKey: string, model: string, respaldos?: string[], proveedor = 'gemini') => {
     const key = apiKey.trim()
-    return request<GeminiStatus>('/gemini/config', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
+    return request<GeminiStatus>('/gemini/config', { method: 'POST', body: JSON.stringify({ proveedor, model, ...(key ? { apiKey: key } : {}), ...(respaldos ? { respaldos } : {}) }) })
   },
+  /** «Buscar modelos» con la key escrita o, si va vacía, con la guardada. No guarda nada. */
+  buscarModelos: (apiKey: string, proveedor = 'gemini') => {
+    const key = apiKey.trim()
+    return request<ModelosEncontrados>('/gemini/modelos/buscar', { method: 'POST', body: JSON.stringify({ proveedor, ...(key ? { apiKey: key } : {}) }) })
+  },
+  /** Confiabilidad por modelo en los últimos `dias` (registro de llamadas). */
+  llamadas: (dias = 7) => request<ResumenLlamadasIa>(`/gemini/llamadas?dias=${dias}&limite=1`),
   disable: () => request<GeminiStatus>('/gemini/config', { method: 'DELETE' }),
   /** Interruptor «Comparar automáticamente con IA». */
   compararAuto: (activo: boolean) => request<GeminiStatus>('/gemini/comparar-auto', { method: 'PUT', body: JSON.stringify({ activo }) }),
-  /** «Probar conexión»: con la key escrita o, si va vacía, con la guardada. No guarda nada. */
-  probar: (apiKey: string, model: string) => {
+  /** Llamada mínima de prueba al modelo con la key escrita o, si va vacía, con la guardada. Guarda estado y latencia. */
+  probar: (apiKey: string, model: string, proveedor = 'gemini') => {
     const key = apiKey.trim()
-    return request<PruebaConexionIa>('/gemini/probar', { method: 'POST', body: JSON.stringify(key ? { apiKey: key, model } : { model }) })
+    return request<PruebaConexionIa>('/gemini/probar', { method: 'POST', body: JSON.stringify({ proveedor, model, ...(key ? { apiKey: key } : {}) }) })
   },
-  /** Consulta la lista de modelos de la API con la key guardada (no gasta tokens). */
-  modelos: () => request<ModelosIa>('/gemini/modelos'),
   /** `forzar` ignora la caché del backend (re-extracción); `signal` cancela la petición al cambiar de documento. */
   /** `campos` son los nombres de las columnas manuales que Gemini debe buscar en el documento. */
   /** Sin `tipoId` el backend detecta el tipo (reglas o IA); con `tipoId` extrae con ese tipo. */

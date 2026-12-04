@@ -13,7 +13,7 @@ describe('configuración de Gemini', () => {
       vi.stubGlobal('fetch', fetch)
       await geminiApi.save(vacia, 'gemini-3.8-flash')
       const cuerpo = JSON.parse(fetch.mock.calls[0][1].body as string)
-      expect(cuerpo).toEqual({ model: 'gemini-3.8-flash' })
+      expect(cuerpo).toEqual({ proveedor: 'gemini', model: 'gemini-3.8-flash' })
       expect('apiKey' in cuerpo).toBe(false)
     }
   })
@@ -22,7 +22,7 @@ describe('configuración de Gemini', () => {
     const fetch = vi.fn().mockResolvedValue(respuesta(200, estado))
     vi.stubGlobal('fetch', fetch)
     await geminiApi.save('  AIzaClaveNueva1234567890  ', 'gemini-3.5-flash-lite')
-    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({ apiKey: 'AIzaClaveNueva1234567890', model: 'gemini-3.5-flash-lite' })
+    expect(JSON.parse(fetch.mock.calls[0][1].body as string)).toEqual({ proveedor: 'gemini', apiKey: 'AIzaClaveNueva1234567890', model: 'gemini-3.5-flash-lite' })
   })
 
   it('el error del backend llega como mensaje legible', async () => {
