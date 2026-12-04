@@ -137,18 +137,20 @@ class EnvioConEstructura(BaseApi):
         self.assertEqual(flujo["objeto"]["interno"]["Poliza"], "P-100")
         self.assertEqual(flujo["envio"]["intentos"][-1]["conector"], "Portal")
 
-    def test_falta_un_obligatorio_no_se_envia(self) -> None:
+    def test_falta_un_obligatorio_se_envia_con_null(self) -> None:
         conector = self.conectores.guardar(ConectorRequest(nombre="Portal", url=self.servidor.url + "/polizas"))
         self.configurar(conector["id"], ESTRUCTURA)
         vista = self.api.post("/api/extracciones/m1/1/enviar/vista-previa", json={"sucursal": 1, "articulo": "-"}).json()
-        self.assertFalse(vista["puede_enviar"])
-        self.assertIn("RFC", " ".join(vista["motivos"]))
+        self.assertTrue(vista["puede_enviar"])
+        self.assertEqual(vista["motivos"], [])
+        self.assertIsNone(vista["interno"]["RFC"])
         respuesta = self.enviar()
-        self.assertEqual(respuesta.status_code, 422)
-        self.assertEqual(respuesta.json()["detail"]["code"], "faltan_obligatorios")
-        self.assertEqual(respuesta.json()["detail"]["faltantes"], ["RFC", "Coberturas[2].Suma"])
-        self.assertEqual(self.servidor.recibidos, [])
-        self.assertEqual(self.documento()["envios"], [])
+        self.assertEqual(respuesta.status_code, 200)
+        self.assertEqual(len(self.servidor.recibidos), 1)
+        enviado = json.loads(self.servidor.recibidos[0]["cuerpo"])
+        self.assertIsNone(enviado["RFC"])
+        self.assertIsNone(enviado["Coberturas"][1]["Suma"])
+        self.assertEqual(len(self.documento()["envios"]), 1)
 
     def test_json_envuelto_y_reintento_tras_error(self) -> None:
         conector = self.conectores.guardar(ConectorRequest(nombre="ERP", url=self.servidor.url + "/erp", envolver=True, campo_envoltura="payload", validar_code=True))
@@ -236,7 +238,7 @@ class EnvioAutomaticoConEstructura(BaseEnvio):
         intento = self.documento()["envios"][-1]
         self.assertEqual((intento["conector"]["nombre"], intento["version_cuerpo"], intento["automatico"]), ("ERP", 3, True))
 
-    def test_falta_un_obligatorio_queda_en_requiere_revision(self) -> None:
+    def test_falta_un_obligatorio_se_envia_automatico_con_null(self) -> None:
         self.estructura = {"propiedades": [valor("a", "RFC", "campo-que-no-viene", obligatorio=True)]}
         self.extractor = self._nuevo()
         self.activar()
@@ -244,13 +246,12 @@ class EnvioAutomaticoConEstructura(BaseEnvio):
         self.correo()
         self.extractor.ejecutar_ciclo()
         envio = self.envio()
-        self.assertEqual(envio["estado"], "requiere_revision")
-        self.assertIn("Faltan datos obligatorios", envio["motivos"][0])
-        self.assertEqual(self.cliente.peticiones, [])
-        self.assertEqual(self.documento()["envios"], [])
-        self.assertEqual(self.documento()["envio_automatico"]["estado"], "requiere_revision")
-        # Se detecta antes de marcarlo como revisado: sigue como borrador.
-        self.assertEqual(self.documento()["estado"], "borrador")
+        self.assertEqual(envio["estado"], "enviado")
+        self.assertEqual(len(self.cliente.peticiones), 1)
+        self.assertEqual(json.loads(self.cliente.peticiones[0].cuerpo), {"RFC": None})
+        self.assertEqual(len(self.documento()["envios"]), 1)
+        self.assertEqual(self.documento()["envio_automatico"]["estado"], "enviado")
+        self.assertEqual(self.documento()["estado"], "enviado")
 
 
 

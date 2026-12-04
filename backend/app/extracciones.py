@@ -391,7 +391,7 @@ def _validar_id(valor: str, nombre: str) -> str:
 
 
 class AlmacenExtracciones:
-    def __init__(self, raiz: Path) -> None:
+    def __init__(self, raiz: Path | None) -> None:
         self.raiz = raiz
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
@@ -400,14 +400,20 @@ class AlmacenExtracciones:
         # Los intentos siguen guardándose aquí, con su formato; en modo db, además, en la tabla ``envios``.
         self.envios: Any = None
 
+    def _clave(self, email: str, message_id: str, part_id: str) -> str:
+        _validar_id(message_id, "messageId")
+        _validar_id(part_id, "partId")
+        return f"{cuenta_id(email)}:{message_id}__{part_id}"
+
     def _ruta(self, email: str, message_id: str, part_id: str) -> Path:
         _validar_id(message_id, "messageId")
         _validar_id(part_id, "partId")
+        assert self.raiz is not None
         return self.raiz / cuenta_id(email) / f"{message_id}__{part_id}.json"
 
-    def _lock(self, ruta: Path) -> threading.Lock:
+    def _lock(self, clave: str) -> threading.Lock:
         with self._locks_guard:
-            return self._locks.setdefault(str(ruta), threading.Lock())
+            return self._locks.setdefault(clave, threading.Lock())
 
     @staticmethod
     def _leer(ruta: Path) -> dict[str, Any] | None:
@@ -418,27 +424,40 @@ class AlmacenExtracciones:
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             raise ExtraccionDanada(f"El archivo guardado de esta extraccion esta danado: {ruta.name}") from error
 
-    @staticmethod
-    def _publica(documento: dict[str, Any]) -> dict[str, Any]:
-        return {clave: valor for clave, valor in documento.items() if clave != "cuenta"}
+    def _leer_doc(self, email: str, message_id: str, part_id: str) -> dict[str, Any] | None:
+        return self._leer(self._ruta(email, message_id, part_id))
 
-    def obtener(self, email: str, message_id: str, part_id: str) -> dict[str, Any] | None:
-        documento = self._leer(self._ruta(email, message_id, part_id))
-        return None if documento is None else migrar_columnas_unicas(self._publica(documento))
+    def _escribir_doc(self, email: str, message_id: str, part_id: str, documento: dict[str, Any]) -> None:
+        escribir_atomico(self._ruta(email, message_id, part_id), documento)
 
-    def listar(self, email: str) -> list[dict[str, Any]]:
+    def _iterar_docs(self, email: str) -> list[dict[str, Any]]:
+        assert self.raiz is not None
         directorio = self.raiz / cuenta_id(email)
         if not directorio.is_dir():
             return []
-        resultado = []
+        documentos: list[dict[str, Any]] = []
         for ruta in sorted(directorio.glob("*.json")):
             try:
                 documento = self._leer(ruta)
             except ExtraccionDanada:
                 logger.warning("Extraccion danada omitida del listado: %s", ruta.name)
                 continue
-            if not documento:
-                continue
+            if documento:
+                documentos.append(documento)
+        return documentos
+
+    @staticmethod
+    def _publica(documento: dict[str, Any]) -> dict[str, Any]:
+        return {clave: valor for clave, valor in documento.items() if clave != "cuenta"}
+
+    def obtener(self, email: str, message_id: str, part_id: str) -> dict[str, Any] | None:
+        self._clave(email, message_id, part_id)
+        documento = self._leer_doc(email, message_id, part_id)
+        return None if documento is None else migrar_columnas_unicas(self._publica(documento))
+
+    def listar(self, email: str) -> list[dict[str, Any]]:
+        resultado = []
+        for documento in self._iterar_docs(email):
             resultado.append({
                 "messageId": documento.get("messageId"),
                 "partId": documento.get("partId"),
@@ -456,11 +475,11 @@ class AlmacenExtracciones:
         return resultado
 
     def guardar(self, email: str, message_id: str, part_id: str, solicitud: GuardarExtraccionRequest) -> dict[str, Any]:
-        ruta = self._ruta(email, message_id, part_id)
-        with self._lock(ruta):
-            if str(ruta) in self._envios_en_curso:
+        clave = self._clave(email, message_id, part_id)
+        with self._lock(clave):
+            if clave in self._envios_en_curso:
                 raise EnvioEnCurso()
-            actual = self._leer(ruta)
+            actual = self._leer_doc(email, message_id, part_id)
             if solicitud.version_base is None and actual is not None:
                 raise ConflictoVersion(self._publica(actual))
             if solicitud.version_base is not None and (actual is None or actual.get("version") != solicitud.version_base):
@@ -506,40 +525,41 @@ class AlmacenExtracciones:
             }
             if tipo_documento:
                 documento["tipo_documento"] = tipo_documento
-            escribir_atomico(ruta, documento)
+            self._escribir_doc(email, message_id, part_id, documento)
             return self._publica(documento)
 
     # --- Soporte para el envío a SaveData (ver savedata.py) ---------------------------------------
 
     def actualizar(self, email: str, message_id: str, part_id: str, cambio: Callable[[dict[str, Any] | None], dict[str, Any]]) -> dict[str, Any]:
         """Lee, aplica ``cambio`` y escribe atómicamente bajo el lock del documento."""
-        ruta = self._ruta(email, message_id, part_id)
-        with self._lock(ruta):
-            previo = self._leer(ruta)
+        clave = self._clave(email, message_id, part_id)
+        with self._lock(clave):
+            previo = self._leer_doc(email, message_id, part_id)
             documento = cambio(previo)
-            escribir_atomico(ruta, documento)
+            self._escribir_doc(email, message_id, part_id, documento)
             if self.envios is not None and documento.get("envios") != (previo or {}).get("envios"):
                 self._sincronizar_envios(email, message_id, part_id, list(documento.get("envios") or []))
             return self._publica(documento)
 
     def _sincronizar_envios(self, email: str, message_id: str, part_id: str, envios: list[dict[str, Any]]) -> None:
-        """Un fallo del repositorio nunca pierde el envío: ya quedó en el JSON y se vuelve a sincronizar en el siguiente cambio."""
+        """Un fallo del repositorio nunca pierde el envío: ya quedó guardado y se vuelve a sincronizar en el siguiente cambio."""
         try:
             self.envios.sincronizar(email, message_id, part_id, envios)
         except Exception:
             logger.exception("No se pudieron sincronizar los envios message_id=%s part_id=%s", message_id, part_id)
 
     def leer_completo(self, email: str, message_id: str, part_id: str) -> dict[str, Any] | None:
-        return self._leer(self._ruta(email, message_id, part_id))
+        self._clave(email, message_id, part_id)
+        return self._leer_doc(email, message_id, part_id)
 
     def reservar_envio(self, email: str, message_id: str, part_id: str) -> str:
         """Marca un envío en curso (en este proceso). Lanza EnvioEnCurso si ya hay uno."""
-        ruta = str(self._ruta(email, message_id, part_id))
+        clave = self._clave(email, message_id, part_id)
         with self._locks_guard:
-            if ruta in self._envios_en_curso:
+            if clave in self._envios_en_curso:
                 raise EnvioEnCurso()
-            self._envios_en_curso.add(ruta)
-        return ruta
+            self._envios_en_curso.add(clave)
+        return clave
 
     def liberar_envio(self, reserva: str) -> None:
         with self._locks_guard:

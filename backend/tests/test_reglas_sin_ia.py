@@ -192,14 +192,13 @@ class CicloManual:
         if evento.get("detalle") is not None:
             self.assertEqual((evento["detalle"]["modo"], evento["detalle"]["encontrados"], evento["detalle"]["total"]), ("manual", 10, 11))
 
-    def test_faltan_obligatorios_requiere_revision_y_no_se_envia(self) -> None:
+    def test_faltan_obligatorios_se_envia_con_vacios(self) -> None:
         self.extractor.configurar_envio(EMAIL, True, False)
         self.correo("m1", pdf_auto([l for l in LINEAS_AUTO if not l.startswith("Placas")]), "poliza.pdf")
         resumen = self.extractor.ejecutar_ciclo()
-        self.assertEqual((resumen["extraidos"], resumen["enviados"], resumen["requieren_revision"]), (1, 0, 1))
-        self.assertEqual(self.estado("m1"), ("requiere_revision", "campos_faltantes"))
-        self.assertIn("Placas", self.recepcion.documentos.obtener(EMAIL, "m1", "1")["proceso"]["mensaje"])
-        self.assertEqual(self.enviados, [])
+        self.assertEqual((resumen["extraidos"], resumen["enviados"], resumen["requieren_revision"]), (1, 1, 0))
+        self.assertEqual(self.estado("m1"), ("enviado", None))
+        self.assertEqual(len(self.enviados), 1)
 
     def test_envio_automatico_con_lo_que_extraen_las_reglas(self) -> None:
         self.extractor.configurar_envio(EMAIL, True, False)
@@ -280,7 +279,7 @@ class CicloManualDb(CicloManual, unittest.TestCase):
         self.extractor.ejecutar_ciclo()
         with self.sesiones() as sesion:
             fila = sesion.scalars(sa.select(Documento)).one()
-        self.assertEqual((fila.estado, fila.motivo), ("requiere_revision", "campos_faltantes"))
+        self.assertEqual((fila.estado, fila.motivo), ("extraido", None))
         # Tipo y modo en sus columnas (antes quedaban en NULL).
         self.assertEqual((fila.tipo, fila.modo, fila.estructura), ("A", "manual", None))
 

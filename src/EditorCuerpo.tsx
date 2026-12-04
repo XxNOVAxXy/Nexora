@@ -270,7 +270,6 @@ export function EditorCuerpo({ tipo, onNotice, onError, propuesta, conectorElegi
                 <button type="button" onClick={() => void verConDocumento()} disabled={cargandoReal || graves.length > 0} className="btn-soft px-2.5 py-1 text-[11px]">{cargandoReal ? <Loader2 size={11} className="animate-spin" /> : <Eye size={11} />}Ver con este documento</button>
               </div>
               {real && <>
-                {real.faltantes.length > 0 && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700"><strong>Obligatorios vacíos:</strong> {real.faltantes.join(', ')}. Este documento no se enviaría (quedaría en «Requiere revisión»).</div>}
                 {real.advertencias.map((texto) => <div key={texto} className="flex items-start gap-1.5 text-[11px] text-amber-700"><AlertTriangle size={12} className="mt-0.5 shrink-0" />{texto}</div>)}
                 <pre aria-label="Cuerpo con datos reales" className="scrollbar-thin max-h-[380px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-3 text-[11px] leading-5 text-slate-200">{real.formato === 'xml' ? real.texto : JSON.stringify(real.valor, null, 2)}</pre>
                 {real.formato === 'json' && conector?.envolver && <details className="text-[11px] text-slate-500"><summary className="cursor-pointer">Cuerpo exacto que se mandaría</summary><pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{real.texto}</pre></details>}

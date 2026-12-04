@@ -516,14 +516,8 @@ class ServicioEnvio:
         return preparado
 
     def faltantes(self, email: str, documento: dict[str, Any]) -> list[str]:
-        """Obligatorios de la estructura del cuerpo que el documento no tiene (vacío si no usa estructura)."""
-        destino = self._destino(email, documento)
-        if destino.estructura is None or destino.motivo:
-            return []
-        try:
-            return list(self._preparar(email, documento, destino, actualizacion=None)["faltantes"])
-        except NoSePuedeEnviar:
-            return []
+        """Los campos no encontrados viajan como null/vacío sin bloquear el envío."""
+        return []
 
     def _mandar(self, destino: Destino, preparado: dict[str, Any], timeout: float | None = None) -> "RespuestaSaveData":
         timeout = self.timeout if timeout is None else timeout
@@ -560,8 +554,6 @@ class ServicioEnvio:
         motivos = motivos_para_no_enviar(documento, False)
         if destino.motivo:
             motivos.append(destino.motivo)
-        if preparado["faltantes"]:
-            motivos.append(f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(preparado['faltantes'])}.")
         previo = _requiere_confirmar_reenvio(documento)
         peticion = preparado.pop("peticion", None)
         return {
@@ -618,10 +610,6 @@ class ServicioEnvio:
                 if previo is not None and not solicitud.confirmar_reenvio and not agregar:
                     raise NoSePuedeEnviar("requiere_confirmar_reenvio", "Este documento ya se envio (o su resultado es incierto). Confirma explicitamente para reenviarlo.", 409, {"envio_previo": previo})
                 preparado.update(self._preparar(email, documento, destino, actualizacion=False if agregar else None))
-                if preparado["faltantes"]:
-                    # Falta un campo obligatorio de la estructura del cuerpo: no se contacta al conector.
-                    raise NoSePuedeEnviar("faltan_obligatorios", f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(preparado['faltantes'])}.", 422,
-                                          {"faltantes": preparado["faltantes"]})
                 if "actualizacion" not in preparado:
                     preparado["actualizacion"] = bool((preparado["interno"] or {}).get("Actualizacion")) if isinstance(preparado["interno"], dict) else False
                 actualizacion = preparado["actualizacion"]

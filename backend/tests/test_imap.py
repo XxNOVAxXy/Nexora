@@ -418,7 +418,7 @@ class CicloImap:
         resumen = self.extractor.ejecutar_ciclo()
         self.assertEqual((resumen["correos_encontrados"], resumen["extraidos"]), (2, 2))
         self.assertEqual(self.recepcion.estado(self.recepcion.documentos.obtener(CORREO, "imap1.777.1", "2")), ("extraido", None))
-        self.assertEqual(self.recepcion.estado(self.recepcion.documentos.obtener(CORREO, "imap1.777.2", "2")), ("requiere_revision", "campos_faltantes"))
+        self.assertEqual(self.recepcion.estado(self.recepcion.documentos.obtener(CORREO, "imap1.777.2", "2")), ("extraido", None))
         self.assertEqual(self.gemini.llamadas, [])
 
     def test_sin_conexion_no_gasta_intentos_y_se_reintenta(self) -> None:

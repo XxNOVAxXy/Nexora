@@ -50,6 +50,8 @@ class Repositorios:
     cuerpos: Any = None
     # Catálogo de tipos de siniestro y sus plantillas (json o tablas tipos_siniestro y tipo_siniestro_versiones, Alembic 0010).
     siniestros: Any = None
+    # Extracciones (json en backend/data/extracciones o columna datos de nexora_documentos en modo db).
+    extracciones: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -76,10 +78,12 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                             propietarios=PropietariosJson(acceso / "propietarios.json"), pestanas=PestanasJson(acceso / "pestanas.json"),
                             conectores=ConectoresJson(conectores_path or documentos_path.parent / "conectores.json"),
                             cuerpos=CuerposJson((conectores_path or documentos_path.parent / "conectores.json").with_name("cuerpos.json")),
-                            siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")))
+                            siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")),
+                            extracciones=almacen)
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
     from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, PestanasDb, PropietariosDb, SesionesDb, UsuariosDb
+    from .repos.extracciones_db import AlmacenExtraccionesDb
     from .seguridad import Cifrador, LlaveCifradoInvalida
 
     try:
@@ -95,12 +99,14 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .repos.cuerpos import CuerposDb
     from .repos.siniestros import SiniestrosDb
 
+    envios_db = EnviosDb(sesiones, cuentas)
+    extracciones_db = AlmacenExtraccionesDb(sesiones, cuentas, envios=envios_db, importar_desde=almacen.raiz)
     # conectores.json (de cuando los conectores iban en archivo) se importa a la tabla la primera vez.
-    return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), EnviosDb(sesiones, cuentas), motor,
+    return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), envios_db, motor,
                         cuenta_correo=CuentaCorreoDb(sesiones, cifrador), usuarios=UsuariosDb(sesiones), sesiones=SesionesDb(sesiones),
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
                         conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones),
-                        siniestros=SiniestrosDb(sesiones))
+                        siniestros=SiniestrosDb(sesiones), extracciones=extracciones_db)
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

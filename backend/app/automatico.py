@@ -146,8 +146,7 @@ def texto_extraccion(deteccion: dict[str, Any], resultado: dict[str, Any], *, al
     cuenta = f"{resultado.get('encontrados') or 0} de {resultado.get('total_campos') or 0} campos"
     if deteccion.get("modo") == "manual":
         ocr = " con OCR" if resultado.get("ocr") else ""
-        faltan = f"; faltan obligatorios: {', '.join(deteccion['faltantes'])}" if deteccion.get("faltantes") else ""
-        return f"Extraido por reglas{ocr}{cuando} (modo manual): {cuenta}{faltan}."[:500]
+        return f"Extraido por reglas{ocr}{cuando} (modo manual): {cuenta}."[:500]
     return f"Extraido con IA{cuando} ({resultado.get('model') or 'Gemini'}): {cuenta}."
 
 
@@ -1342,11 +1341,8 @@ class ExtractorAutomatico:
             resultado = extraer_por_reglas(data, media_type, filename, campos, seccion=((tipo or {}).get("seccion") or {}).get("nombre"), contable=bool((tipo or {}).get("contable")),
                                            codigo_tipo=(tipo or {}).get("codigo"), aseguradoras=aseguradoras, lectura=lectura)
         faltantes = list(resultado.get("faltantes") or [])
-        deteccion = {**deteccion, "modo": modo, "encontrados": resultado.get("encontrados"), "total_campos": resultado.get("total_campos"), "faltantes": faltantes or None,
+        deteccion = {**deteccion, "modo": modo, "encontrados": resultado.get("encontrados"), "total_campos": resultado.get("total_campos"), "faltantes": None,
                      "version_campos": numero_version}
-        if faltantes and not deteccion.get("requiere_revision"):
-            # Campos obligatorios sin encontrar: se guarda como borrador revisable y no se envía solo.
-            deteccion.update(requiere_revision=True, motivo=f"Faltan campos obligatorios: {', '.join(faltantes)}"[:300])
         logger.info("Extraccion modo=%s encontrados=%s/%s faltantes=%d ocr=%s", modo, resultado.get("encontrados"), resultado.get("total_campos"), len(faltantes), resultado.get("ocr"))
         return deteccion, campos, resultado
 
@@ -1529,10 +1525,7 @@ class ExtractorAutomatico:
             return
         clasificacion = {"tipo": deteccion.get("codigo"), "aseguradora": deteccion.get("aseguradora"), "estructura": deteccion.get("estructura"),
                          "version": deteccion.get("version_campos") or deteccion.get("estructura_version"), "modo": deteccion.get("modo")}
-        if deteccion.get("faltantes"):
-            self.recepcion.marcar(email, message_id, part_id, "requiere_revision", "campos_faltantes", f"Faltan: {', '.join(deteccion['faltantes'])}", clasificacion=clasificacion)
-        else:
-            self.recepcion.marcar(email, message_id, part_id, "extraido", clasificacion=clasificacion)
+        self.recepcion.marcar(email, message_id, part_id, "extraido", clasificacion=clasificacion)
 
     def _registrar_estructura(self, email: str, deteccion: dict[str, Any], resultado: dict[str, Any], data: bytes) -> None:
         """Avisos de cambios de estructura (datos nuevos o que dejan de aparecer). Nunca detiene la extracción."""
@@ -1848,11 +1841,6 @@ class ExtractorAutomatico:
             motivos = motivos_sin_cuadrar(problemas, contable)
             if motivos and cuenta.get("solo_si_cuadra") is not False:
                 return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=motivos, problemas=problemas_encontrados(problemas, contable))
-            faltan = self.envios.faltantes(email, documento) if hasattr(self.envios, "faltantes") else []
-            if faltan:
-                # La estructura del cuerpo de su tipo pide datos que no vienen: se queda como borrador para revisarlo.
-                motivo = f"Faltan datos obligatorios de la estructura del cuerpo: {', '.join(faltan)}."
-                return self._terminar_envio(email, message_id, part_id, "requiere_revision", error=None, motivos=[motivo], problemas=[motivo])
             try:
                 revisado = self.almacen.actualizar(email, message_id, part_id, self._marcar_revisado(documento.get("version")))
             except _DocumentoTocado:

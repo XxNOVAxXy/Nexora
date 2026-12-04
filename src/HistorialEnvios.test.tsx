@@ -32,14 +32,13 @@ afterEach(() => {
 })
 
 describe('Historial de envíos', () => {
-  it('muestra lo que faltó y al hacer clic abre la extracción con el adjunto vigente del correo', async () => {
+  it('no muestra avisos de campos faltantes y al hacer clic abre la extracción con el adjunto vigente del correo', async () => {
     historialMock.mockResolvedValue({ documentos: [documento()] })
     // El id del adjunto cambió desde que se guardó: se usa el actual, buscado por partId.
     mensajeMock.mockResolvedValue({ attachments: [{ id: 'otro', partId: '2' }, { id: 'adjunto-nuevo', partId: '1' }] })
     pintar()
     expect(await screen.findByText('estado.pdf')).toBeTruthy()
-    expect(screen.getByText('RFC')).toBeTruthy()
-    expect(screen.getByText(/Se envió sin:/)).toBeTruthy()
+    expect(screen.queryByText(/Se envió sin:/)).toBeNull()
     // Cada documento enlaza a su vista de flujo.
     expect(screen.getByRole('link', { name: 'Ver el flujo de estado.pdf' }).getAttribute('href')).toMatch(/^\/flujo\/[^/]+\/1$/)
 
@@ -59,8 +58,7 @@ describe('Historial de envíos', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ver intentos' }))
     expect(screen.getByText(/· actualización/)).toBeTruthy()
     expect(screen.getByText(/· primer envío/)).toBeTruthy()
-    expect(screen.getByText('Sin: RFC')).toBeTruthy()
-    expect(screen.getByText('Todos los campos con valor.')).toBeTruthy()
+    expect(screen.queryByText('Sin: RFC')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: /^Abrir$/ }))
     expect(await screen.findByText('El correo ya no tiene este adjunto.')).toBeTruthy()

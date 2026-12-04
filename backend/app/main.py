@@ -101,7 +101,12 @@ app.add_middleware(
 )
 
 gemini = GeminiSettings()
-almacen = AlmacenExtracciones(settings.extracciones_path)
+# NEXORA_ALMACEN=json|db (por defecto json): documentos, extracciones, eventos y envíos en archivos o en la base de datos.
+repositorios = crear_repositorios(settings.almacen, almacen=AlmacenExtracciones(settings.extracciones_path), documentos_path=settings.documentos_path,
+                                  eventos_path=settings.eventos_path, database_url=settings.database_url, llave_cifrado=settings.llave_cifrado,
+                                  imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
+almacen = repositorios.extracciones
+almacen.envios = repositorios.envios
 configuracion = ConfiguracionCuenta(settings.configuracion_path)
 clasificaciones = AlmacenClasificaciones(settings.clasificaciones_path)
 # Configuración de campos por cuenta; mientras no se guarde, se deduce de las extracciones guardadas.
@@ -133,10 +138,6 @@ def campos_del_documento(email: str, documento: dict[str, Any]) -> list[dict[str
     return plantillas.efectiva(email) if tipo.get("contable") else list(tipo.get("campos") or [])
 
 
-# NEXORA_ALMACEN=json|db (por defecto json): documentos, eventos y envíos en archivos o en la base de datos.
-repositorios = crear_repositorios(settings.almacen, almacen=almacen, documentos_path=settings.documentos_path, eventos_path=settings.eventos_path,
-                                  database_url=settings.database_url, llave_cifrado=settings.llave_cifrado,
-                                  imap_path=settings.imap_cuentas_path, acceso_path=settings.acceso_path, conectores_path=settings.conectores_path)
 # Conectores (tabla conectores; en modo json, conectores.json). SaveData usa la URL de SAVEDATA_URL, leída en cada uso.
 conectores = AlmacenConectores(repositorios.conectores, lambda: Cifrador(settings.llave_cifrado), lambda: settings.savedata_url)
 # Estructura del cuerpo de cada tipo de documento (mapeo manual) y sus versiones.
@@ -145,8 +146,6 @@ cuerpos = AlmacenCuerpos(repositorios.cuerpos, lambda conector_id: conectores.ob
 correo = ClienteCorreo(lambda: repositorios.cuenta_correo)
 # Originales en disco, diagnóstico, eventos y Bandeja de captura manual.
 recepcion = ServicioRecepcion(repositorios.documentos, repositorios.eventos, AlmacenOriginales(settings.originales_path, lambda: Cifrador(settings.llave_cifrado)))
-# Intentos de envío a SaveData: siguen en el JSON de cada extracción; el repositorio recibe cada cambio.
-almacen.envios = repositorios.envios
 # La URL se lee en cada envío para que las pruebas puedan sustituirla.
 def _destino_conector(clave: str, tipo: dict[str, Any] | None, estructura: dict[str, Any] | None = None, raiz_xml: str = "Documento",
                       version: int | None = None) -> Destino:

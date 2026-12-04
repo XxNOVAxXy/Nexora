@@ -19,7 +19,7 @@ export function tonosDelFlujo(pasos: FlujoDocumento['pasos']): Record<keyof Fluj
   const { mapeo, ia, comparacion, objeto, envio } = pasos
   return {
     documento: 'ok',
-    mapeo: !mapeo.disponible ? 'na' : mapeo.faltantes.length > 0 ? 'aviso' : 'ok',
+    mapeo: !mapeo.disponible ? 'na' : 'ok',
     ia: ia.disponible ? 'ok' : 'na',
     comparacion: !comparacion.disponible ? 'na' : comparacion.diferencias.length > 0 ? 'aviso' : 'ok',
     objeto: !objeto.disponible ? 'na' : objeto.fuente === 'envio' ? 'ok' : 'na',
@@ -109,7 +109,6 @@ export function FlujoDocumentoPage() {
             <th scope="row" className="py-1 pr-3 text-left font-medium text-slate-500">{campo.nombre}</th>
             <td className="py-1 text-ink">{campo.alcance === 'documento' ? (campo.valor || <span className="text-slate-400">vacío</span>) : <span className="text-slate-500">por fila · {campo.filas_con_valor ?? 0} con valor</span>}</td>
           </tr>)}</tbody></table>
-          {mapeo.faltantes.length > 0 && <p className="mt-2 text-[11px] text-amber-800">Faltan campos obligatorios: {mapeo.faltantes.join(', ')}</p>}
         </>}
       </Tarjeta>
 

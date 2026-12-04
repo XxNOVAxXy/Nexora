@@ -80,7 +80,7 @@ describe('Editor de la estructura del cuerpo', () => {
     expect(vista()).toContain('<Aseguradora>&lt;Aseguradora&gt;</Aseguradora>')
   })
 
-  it('vista previa con un documento real: muestra los obligatorios vacíos', async () => {
+  it('vista previa con un documento real: muestra el cuerpo con null sin alerta de obligatorios vacíos', async () => {
     cuerpos.obtener.mockResolvedValue({ ...base, conector_id: 'conector-savedata', version_activa: 2, versiones: [{ numero: 1, nota: null, creado: null }, { numero: 2, nota: 'Con RFC', creado: null }],
       estructura: { propiedades: [{ id: 'r', nombre: 'RFC', tipo: 'valor', obligatorio: true, origen: { tipo: 'campo', campo: 'c-nombre' } }] } })
     cuerpos.vistaPrevia.mockResolvedValue({ valor: { RFC: null }, texto: '{"data": "{\\"RFC\\": null}"}', formato: 'json', faltantes: ['RFC'], advertencias: [], conector: 'SaveData', filename: 'poliza.pdf' })
@@ -90,8 +90,8 @@ describe('Editor de la estructura del cuerpo', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Con un documento real' }))
     fireEvent.click(screen.getByRole('button', { name: 'Ver con este documento' }))
     await waitFor(() => expect(cuerpos.vistaPrevia).toHaveBeenCalledWith('tipo-poliza', expect.objectContaining({ messageId: 'm1', partId: '1', conector_id: 'conector-savedata' })))
-    expect((await screen.findByRole('alert')).textContent).toContain('Obligatorios vacíos: RFC')
-    expect(JSON.parse(screen.getByLabelText('Cuerpo con datos reales').textContent ?? '')).toEqual({ RFC: null })
+    expect(JSON.parse((await screen.findByLabelText('Cuerpo con datos reales')).textContent ?? '')).toEqual({ RFC: null })
+    expect(screen.queryByText(/Obligatorios vacíos/)).toBeNull()
     // Versiones: cargar la v1 en el editor y usarla como activa.
     fireEvent.change(screen.getByLabelText('Versión de la estructura'), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Usar v1' }))
