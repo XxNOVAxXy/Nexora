@@ -25,7 +25,8 @@ vi.mock('./services/cuentaCorreoApi', async (importOriginal) => {
 })
 vi.mock('./services/inboxStore', () => ({
   claveEstado: (messageId: string, partId: string) => `${messageId}:${partId}`,
-  inboxStore: { cachedCarpetas: () => null, loadCarpetas: vi.fn(async () => []),
+  inboxStore: { cachedAutomatico: () => null, cachedEstados: () => null, cachedVistos: () => null, loadVistos: vi.fn(async () => ({ cuentaId: '', corte: null, ids: new Set<string>() })), loadEstados: vi.fn(async () => ({})), fijarUsuario: vi.fn(),
+    cachedCarpetas: () => null, loadCarpetas: vi.fn(async () => []),
     subscribe: () => () => undefined, version: () => 0, loadStatus: vi.fn(async () => gmail), cachedStatus: () => gmail, cachedListado: () => null,
     lastFiltro: () => 'estados', lastFolder: () => 'INBOX', clear: vi.fn(),
   },

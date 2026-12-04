@@ -1,7 +1,10 @@
 import { gmailApi, type CarpetaCorreo, type FiltroCorreo, type GmailMessage, type GmailStatus } from './gmailApi'
 import { FINGERPRINT_LEGADO, type ClassificationCache, type EmailClassification } from './emailClassification'
 import { extraccionesApi, type EntradaListado } from './extraccionesApi'
-import { preferenciasApi, type ConfigRemitentes } from './preferenciasApi'
+import { preferenciasApi, vistosApi, type ConfigRemitentes } from './preferenciasApi'
+import { aVistos, claveVisto, type Vistos } from './pendientesCorreo'
+import type { EstadoAutomatico } from './automaticoApi'
+import { EVENTO_ESTADO_AUTOMATICO } from './eventosAutomatico'
 import { seleccionAdjuntos } from './seleccionAdjuntos'
 
 /** Carpeta de la cuenta de correo: su nombre en el servidor IMAP (``INBOX`` es la Bandeja de entrada). */
@@ -45,6 +48,13 @@ let lastFiltro: FiltroCorreo = 'estados'
 let classificationCache: ClassificationCache = {}
 let estados: { cuentaId: string; mapa: EstadosExtraccion; fetchedAt: number } | null = null
 let inflightEstados: Promise<EstadosExtraccion> | null = null
+/** Correos que este usuario ya abrió en Nexora (para los pendientes); no es el «leído» del buzón. */
+let vistos: (Vistos & { usuario: string | null }) | null = null
+let inflightVistos: Promise<Vistos> | null = null
+/** Usuario de la sesión: lo visto es de cada usuario (si cambia sin recargar la página, se vuelve a pedir). */
+let usuarioVistos: string | null = null
+/** Último estado del proceso automático que se consultó (la campanita lo consulta cada minuto en cualquier página). */
+let automatico: EstadoAutomatico | null = null
 let remitentes: (ConfigRemitentes & { cuentaId: string | null }) | null = null
 let clasificaciones: { cuentaId: string | null; mapa: Record<string, ClassificationOverride>; migradoEn: string | null } | null = null
 let inflightMigracion: Promise<ResultadoMigracion> | null = null
@@ -78,6 +88,7 @@ const limpiarCuenta = () => {
   lastFolder = BANDEJA_ENTRADA
   classificationCache = {}
   estados = null
+  vistos = null
   remitentes = null
   clasificaciones = null
   // Los adjuntos marcados para extraer son de la cuenta anterior.
@@ -228,16 +239,55 @@ export const inboxStore = {
       .then(({ cuentaId, extracciones }) => {
         const mapa = Object.fromEntries(extracciones.map((entrada) => [claveEstado(entrada.messageId, entrada.partId), entrada]))
         // Solo se conserva si la respuesta es de la cuenta que la interfaz considera conectada.
-        if (!lastStatus?.cuentaId || lastStatus.cuentaId === cuentaId) estados = { cuentaId, mapa, fetchedAt: Date.now() }
+        if (!lastStatus?.cuentaId || lastStatus.cuentaId === cuentaId) { estados = { cuentaId, mapa, fetchedAt: Date.now() }; notify() }
         return lastStatus?.cuentaId && lastStatus.cuentaId !== cuentaId ? {} : mapa
       })
       .finally(() => { inflightEstados = null })
     return inflightEstados
   },
-  invalidarEstados: () => { estados = null },
+  /** Tras guardar una extracción: se vuelve a pedir en segundo plano (la insignia de Correos cambia sin recargar); mientras
+   *  tanto se sigue mostrando lo anterior. */
+  invalidarEstados: () => {
+    if (estados) estados = { ...estados, fetchedAt: 0 }
+    if (lastStatus?.connected) void inboxStore.loadEstados({ force: true }).catch(() => undefined)
+  },
+  /** Estados ya consultados de la cuenta conectada (null si todavía no hay). */
+  cachedEstados: (): EstadosExtraccion | null => (estados && estados.cuentaId === lastStatus?.cuentaId ? estados.mapa : null),
+
+  // --- Correos vistos en Nexora (por usuario) y pendientes ------------------------------------------------------------
+  fijarUsuario: (usuario: string | null) => { if (usuario !== usuarioVistos) { usuarioVistos = usuario; vistos = null; notify() } },
+  cachedVistos: (): Vistos | null => (vistos && vistos.cuentaId === lastStatus?.cuentaId && vistos.usuario === usuarioVistos ? vistos : null),
+  loadVistos: ({ force = false }: { force?: boolean } = {}): Promise<Vistos> => {
+    const actual = inboxStore.cachedVistos()
+    if (!force && actual) return Promise.resolve(actual)
+    if (inflightVistos) return inflightVistos
+    inflightVistos = vistosApi.leer()
+      .then((respuesta) => { const nuevo = aVistos(respuesta); if (!lastStatus?.cuentaId || lastStatus.cuentaId === nuevo.cuentaId) { vistos = { ...nuevo, usuario: usuarioVistos }; notify() } return nuevo })
+      .finally(() => { inflightVistos = null })
+    return inflightVistos
+  },
+  /** Abrir un correo: queda visto para este usuario al momento (la insignia baja si además ya está extraído). */
+  marcarVisto: async (mail: GmailMessage): Promise<void> => {
+    const clave = claveVisto(mail)
+    const actual = inboxStore.cachedVistos()
+    if (actual?.ids.has(clave)) return
+    if (actual) { vistos = { ...actual, ids: new Set([...actual.ids, clave]), usuario: usuarioVistos }; notify() }
+    try {
+      const respuesta = aVistos(await vistosApi.marcar([clave]))
+      if (respuesta.cuentaId === lastStatus?.cuentaId) { vistos = { ...respuesta, usuario: usuarioVistos }; notify() }
+    } catch { /* Se queda visto en esta sesión; la siguiente lectura trae lo guardado. */ }
+  },
+  /** «Marcar todos como vistos»: solo el estado visto; los «Sin extraer» siguen contando. */
+  marcarTodosVistos: async (): Promise<void> => {
+    const respuesta = aVistos(await vistosApi.marcarTodos())
+    if (!lastStatus?.cuentaId || respuesta.cuentaId === lastStatus.cuentaId) { vistos = { ...respuesta, usuario: usuarioVistos }; notify() }
+  },
+  cachedAutomatico: () => automatico,
+  ponerAutomatico: (estado: EstadoAutomatico | null) => { automatico = estado; notify() },
 
   clear: () => {
     limpiarCuenta()
+    automatico = null
     lastStatus = null
     notify()
   },
@@ -341,3 +391,6 @@ export const inboxStore = {
     }
   },
 }
+
+// El último estado del proceso automático, venga de donde venga (campanita, Correos): sirve a la insignia de Correos.
+if (typeof window !== 'undefined') window.addEventListener(EVENTO_ESTADO_AUTOMATICO, (evento) => inboxStore.ponerAutomatico((evento as CustomEvent<EstadoAutomatico>).detail))

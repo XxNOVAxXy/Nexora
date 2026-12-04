@@ -7,6 +7,15 @@ import { API_URL } from './apiBase'
 export type ConfigRemitentes = { remitentes: string[]; actualizado: string | null; firma: string }
 export type ClasificacionGuardada = { classification: EmailClassification; fingerprint: string; actualizado?: string; migrado?: boolean }
 export type EstadoClasificaciones = { clasificaciones: Record<string, ClasificacionGuardada>; migrado_en: string | null }
+/** Correos que este usuario ya abrió en Nexora (no es el «leído» del buzón): lo recibido hasta `corte` cuenta como visto. */
+export type CorreosVistos = { cuentaId: string; corte: string | null; vistos: string[] }
+
+export const vistosApi = {
+  leer: () => request<CorreosVistos>('/correos/vistos'),
+  marcar: (mensajes: string[]) => request<CorreosVistos>('/correos/vistos', { method: 'POST', body: JSON.stringify({ mensajes }) }),
+  marcarTodos: () => request<CorreosVistos>('/correos/vistos/todos', { method: 'POST' }),
+}
+
 export type ErrorRemitente = { valor: string; motivo: string }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {

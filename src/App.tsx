@@ -11,7 +11,8 @@ import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoRe
 import { useEliminacion } from './useEliminacion'
 import { ReenvioIntento } from './ReenvioIntento'
 import { claveEstado, inboxStore, type EstadosExtraccion, type Listado, type MailFolder } from './services/inboxStore'
-import { automaticoApi, type EstadoAutomatico } from './services/automaticoApi'
+import { automaticoApi, type AdjuntoAutomatico, type EstadoAutomatico } from './services/automaticoApi'
+import { contarPendientes, esPendiente, estaVisto, firmaCiclo, type Vistos } from './services/pendientesCorreo'
 import { EVENTO_ESTADO_AUTOMATICO, publicarEstadoAutomatico } from './services/eventosAutomatico'
 import { AvisosAutomatico, CampanaAvisos, ListaDescartes, ResumenUltimoCiclo } from './DiagnosticoAutomatico'
 import { plantillaCamposApi, plantillaVigente } from './services/plantillaCamposApi'
@@ -200,8 +201,36 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
   useSyncExternalStore(inboxStore.subscribe, inboxStore.version)
   useEffect(() => { void inboxStore.loadStatus().catch(() => undefined) }, [])
   const gmailStatus = inboxStore.cachedStatus()
-  const connected = Boolean(gmailStatus?.connected)
-  const unreadCount = connected ? (inboxStore.cachedListado(BANDEJA_ENTRADA, inboxStore.lastFiltro())?.messages ?? []).filter((message) => message.unread).length : 0
+  // La insignia es de Correos: sin esa pestaña no se pide nada (el backend respondería 403).
+  const connected = Boolean(gmailStatus?.connected) && permitidas.includes('correos')
+  const location = useLocation()
+  const usuarioId = estado.usuario?.id != null ? String(estado.usuario.id) : null
+  // Correos PENDIENTES de revisar: no abiertos por este usuario o «Sin extraer» (ver services/pendientesCorreo.ts).
+  useEffect(() => {
+    inboxStore.fijarUsuario(usuarioId)
+    if (!connected) return
+    void inboxStore.loadVistos().catch(() => undefined)
+    void inboxStore.loadEstados().catch(() => undefined)
+  }, [connected, gmailStatus?.cuentaId, usuarioId])
+  // Fuera de Correos: al terminar un ciclo automático (o cambiar lo que extrajo) se vuelven a leer la bandeja y los
+  // estados, así la insignia sube con los correos nuevos sin recargar. En Correos lo hace la propia página.
+  const firmaAnterior = useRef<string | null>(null)
+  const firma = firmaCiclo(inboxStore.cachedAutomatico())
+  const enCorreos = location.pathname === '/' || location.pathname === '/emails'
+  useEffect(() => {
+    if (firma === null) return
+    const anterior = firmaAnterior.current
+    firmaAnterior.current = firma
+    if (anterior === null || anterior === firma || !connected || enCorreos) return
+    void inboxStore.loadListado(BANDEJA_ENTRADA, inboxStore.lastFiltro(), { force: true, automatica: true }).catch(() => undefined)
+    void inboxStore.loadEstados({ force: true, automatica: true }).catch(() => undefined)
+  }, [firma, connected, enCorreos])
+  const listadoBandeja = connected ? inboxStore.cachedListado(BANDEJA_ENTRADA, inboxStore.lastFiltro()) : null
+  const estadosGuardados = inboxStore.cachedEstados()
+  const adjuntosAuto = inboxStore.cachedAutomatico()?.adjuntos
+  const pendientes = listadoBandeja && estadosGuardados
+    ? contarPendientes(listadoBandeja.messages, (mail) => resumenCorreo(mail, estadosGuardados, adjuntosAuto)?.estado ?? null, inboxStore.cachedVistos())
+    : 0
   return (
     <>
       {open && <button aria-label="Cerrar menú" className="fixed inset-0 z-30 bg-ink/50 lg:hidden" onClick={onClose} />}
@@ -214,7 +243,7 @@ function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
           <button className="rounded-md p-1 text-slate-500 hover:bg-white/10 hover:text-white lg:hidden" onClick={onClose}><X size={17} /></button>
         </div>
         <nav className="mt-8 flex-1">
-          {navSections.map((section) => ({ ...section, items: section.items.filter((item) => item.pestanas.some((id) => permitidas.includes(id))) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && unreadCount > 0 && <span className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Sin leer en la bandeja de entrada">{unreadCount}</span>}</NavLink>)}</div>)}
+          {navSections.map((section) => ({ ...section, items: section.items.filter((item) => item.pestanas.some((id) => permitidas.includes(id))) })).filter((section) => section.items.length > 0).map((section) => <div key={section.label} className="mb-7"><div className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.17em] text-slate-600">{section.label}</div>{section.items.map(({ to, label, icon: NavIcon }) => <NavLink key={to} to={to} onClick={onClose} className={({ isActive }) => `group mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] font-medium transition ${isActive ? 'bg-white/10 text-white' : 'text-slate-400 hover:bg-white/[.05] hover:text-slate-200'}`}><NavIcon size={17} strokeWidth={1.8} /><span>{label}</span>{label === 'Correos' && pendientes > 0 && <span data-testid="insignia-correos" className="ml-auto rounded-full bg-coral px-1.5 py-0.5 text-[10px] font-bold text-white" title="Correos pendientes de revisar: sin abrir o sin extraer">{pendientes}</span>}</NavLink>)}</div>)}
         </nav>
         {/* Abajo solo quién está en la sesión: nombre, rol y «Cerrar sesión». */}
         <div className="border-t border-white/10 pt-4 empty:hidden"><UsuarioEnSesion onClose={onClose} /></div>
@@ -262,6 +291,11 @@ export function FilteredGmailInboxPage() {
   const messages = listado?.messages ?? []
   // Adjuntos marcados para extraer: la selección vive fuera del componente y abarca varios correos.
   useSyncExternalStore(seleccionAdjuntos.suscribir, seleccionAdjuntos.version)
+  // Vistos por este usuario (estado de Nexora, no el leído del buzón): viven en el store y los comparte la insignia.
+  useSyncExternalStore(inboxStore.subscribe, inboxStore.version)
+  const vistos: Vistos | null = inboxStore.cachedVistos()
+  // Los estados compartidos con la insignia (se actualizan al guardar una extracción); si aún no hay, los de la página.
+  const estadosVigentes = inboxStore.cachedEstados() ?? estadosExtraccion
   const totalMarcados = seleccionAdjuntos.total()
   const alternarMarcado = (message: GmailMessage, attachment: GmailAttachment) => setAvisoLimite(seleccionAdjuntos.alternar(message.id, attachment) === 'limite')
   const limpiarSeleccion = () => { seleccionAdjuntos.limpiar(); setAvisoLimite(false) }
@@ -281,7 +315,7 @@ export function FilteredGmailInboxPage() {
     if (!envioAutomaticoEncendido(automatico)) { irAExtraer(); return }
     setConfirmandoExtraccion({ adjuntos: seleccionAdjuntos.lista().map((archivo) => {
       const mensaje = messages.find((message) => message.id === archivo.messageId)
-      return { clave: claveArchivo(archivo.messageId, archivo.partId), ...grupoEnvioAutomatico(automatico, estadosExtraccion[claveEstado(archivo.messageId, archivo.partId)], archivo.messageId, archivo.partId, mensaje?.receivedAt) }
+      return { clave: claveArchivo(archivo.messageId, archivo.partId), ...grupoEnvioAutomatico(automatico, estadosVigentes[claveEstado(archivo.messageId, archivo.partId)], archivo.messageId, archivo.partId, mensaje?.receivedAt) }
     }) })
   }
   const confirmacion = confirmandoExtraccion ? confirmacionExtraer(confirmandoExtraccion.adjuntos) : null
@@ -319,6 +353,7 @@ export function FilteredGmailInboxPage() {
       const nuevo = await inboxStore.loadListado(folder, filtroCorreo, { force, automatica })
       if (!isCurrent()) return
       aplicarListado(nuevo)
+      void inboxStore.loadVistos({ force }).catch(() => undefined)
       void inboxStore.loadEstados({ force, automatica }).then((mapa) => { if (isCurrent()) setEstadosExtraccion(mapa) }).catch(() => undefined)
     } catch (requestError) {
       if (!isCurrent()) return
@@ -361,7 +396,7 @@ export function FilteredGmailInboxPage() {
   }
 
   // Extracción automática: estado del proceso cada minuto. Cuando guarda extracciones nuevas, se refresca la bandeja.
-  const extraidosAuto = useRef<number | null>(null)
+  const firmaAuto = useRef<string | null>(null)
   const recargarBandeja = useRef(loadEmails)
   recargarBandeja.current = loadEmails
   useEffect(() => {
@@ -371,9 +406,10 @@ export function FilteredGmailInboxPage() {
         const estado = publicarEstadoAutomatico(await automaticoApi.estado())
         if (!vivo) return
         setAutomatico(estado)
-        const extraidos = Object.values(estado.adjuntos).filter((adjunto) => adjunto.estado === 'extraido' || adjunto.estado === 'error').length
-        if (extraidosAuto.current !== null && extraidos !== extraidosAuto.current) void recargarBandeja.current(true, true)
-        extraidosAuto.current = extraidos
+        // Terminó un ciclo (correos nuevos) o cambió lo extraído: se recargan la bandeja y los pendientes.
+        const firma = firmaCiclo(estado)
+        if (firmaAuto.current !== null && firma !== firmaAuto.current) void recargarBandeja.current(true, true)
+        firmaAuto.current = firma
       } catch {
         if (vivo) setAutomatico(null) // Sin cuenta de correo o sin backend: el indicador simplemente no se muestra.
       }
@@ -386,16 +422,26 @@ export function FilteredGmailInboxPage() {
   const estadoAdjunto = (message: GmailMessage, attachment: GmailAttachment): EstadoDocumento => {
     if (!attachment.partId) return 'sin_extraer'
     const clave = claveEstado(message.id, attachment.partId)
-    return estadoDocumento(estadosExtraccion[clave], automatico?.adjuntos[clave])
+    return estadoDocumento(estadosVigentes[clave], automatico?.adjuntos[clave])
   }
   const abrirEnExtraccion = (message: GmailMessage, attachment: GmailAttachment) => {
     if (attachment.partId) navigate(urlExtraccionLote([{ messageId: message.id, attachmentId: attachment.id, partId: attachment.partId, filename: attachment.filename, mimeType: attachment.mimeType }]))
   }
-  const pendienteAdjunto = (message: GmailMessage, attachment: GmailAttachment) => pendienteEnvioAutomatico(automatico, attachment.partId ? estadosExtraccion[claveEstado(message.id, attachment.partId)] : undefined, message.id, attachment.partId ?? null, message.receivedAt)
+  const pendienteAdjunto = (message: GmailMessage, attachment: GmailAttachment) => pendienteEnvioAutomatico(automatico, attachment.partId ? estadosVigentes[claveEstado(message.id, attachment.partId)] : undefined, message.id, attachment.partId ?? null, message.receivedAt)
   const indicador = conectadoGmail(status) ? textoIndicador(automatico) : null
   const avisoEnvio = conectadoGmail(status) ? textoAvisoEnvioAutomatico(automatico) : null
-  // El cuerpo del correo como opción secundaria no cuenta para el estado del correo (lo principal es el adjunto).
-  const estadoCorreo = (message: GmailMessage) => resumirEstados(message.attachments.filter((attachment) => esAdjuntoDocumental(attachment) && !attachment.secundario).map((attachment) => estadoAdjunto(message, attachment)))
+  const estadoCorreo = (message: GmailMessage) => resumenCorreo(message, estadosVigentes, automatico?.adjuntos)
+  const vistoCorreo = (message: GmailMessage) => estaVisto(message, vistos)
+  const pendienteCorreo = (message: GmailMessage) => esPendiente(estadoCorreo(message)?.estado ?? null, vistoCorreo(message))
+  /** Abrir un correo (clic en la lista) lo marca como visto para este usuario; el buzón no se toca. */
+  const abrirCorreo = (message: GmailMessage) => { setSelected(message); void inboxStore.marcarVisto(message) }
+  const [marcandoTodos, setMarcandoTodos] = useState(false)
+  const marcarTodosVistos = async () => {
+    setMarcandoTodos(true)
+    try { await inboxStore.marcarTodosVistos() } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : 'No se pudieron marcar los correos como vistos.')
+    } finally { setMarcandoTodos(false) }
+  }
   const visibleSelected = selected && messages.some((message) => message.id === selected.id) ? selected : messages[0] ?? null
   const conectado = Boolean(status?.connected)
 
@@ -413,6 +459,7 @@ export function FilteredGmailInboxPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {totalMarcados > 0 && <button type="button" onClick={limpiarSeleccion} className="btn-soft px-3 py-2"><X size={14} />Limpiar selección</button>}
+          <button type="button" className="btn-soft px-3 py-2" onClick={() => void marcarTodosVistos()} disabled={!conectado || marcandoTodos} title="Todos los correos quedan vistos para ti (no cambia el correo). Los «Sin extraer» siguen pendientes."><CheckCircle2 size={15} />Marcar todos como vistos</button>
           <button type="button" className="btn-soft px-3 py-2" onClick={() => void sincronizar()} disabled={loading || sincronizando || !conectado} title="Vuelve a leer las carpetas y los mensajes de la cuenta"><RefreshCw size={15} className={loading || sincronizando ? 'animate-spin' : ''} />Sincronizar</button>
           <button type="button" className="btn-primary px-3 py-2" onClick={extraerMarcados} disabled={totalMarcados === 0}><Sparkles size={15} />{totalMarcados > 0 ? `Extraer (${totalMarcados})` : 'Extraer'}</button>
         </div>
@@ -425,15 +472,15 @@ export function FilteredGmailInboxPage() {
       {/* Alto fijo en pantallas anchas: cada columna tiene su propio scroll y la página no se estira con muchos correos. */}
       <div data-testid="bandeja-correos" className="panel grid min-h-[580px] grid-cols-1 overflow-hidden lg:h-[calc(100vh-7rem)] lg:min-h-[520px] lg:grid-cols-[255px_minmax(350px,1fr)_minmax(390px,1.1fr)] lg:grid-rows-[minmax(0,1fr)]">
         <CarpetasCorreo carpetas={carpetas} folder={folder} setFolder={setFolder} status={status} />
-        <EmailMessageList messages={messages} selected={visibleSelected} loading={loading} nombreCarpeta={carpetas.find((carpeta) => carpeta.id === folder)?.nombre ?? (folder === BANDEJA_ENTRADA ? 'Bandeja de entrada' : folder)} estadoCorreo={estadoCorreo} marcadosEn={(message) => seleccionAdjuntos.contarEnCorreo(message.id)} onSelect={setSelected} puedeCargarMas={Boolean(listado?.nextPageToken)} cargandoMas={cargandoMas} onCargarMas={() => void cargarMas()} />
+        <EmailMessageList messages={messages} selected={visibleSelected} loading={loading} nombreCarpeta={carpetas.find((carpeta) => carpeta.id === folder)?.nombre ?? (folder === BANDEJA_ENTRADA ? 'Bandeja de entrada' : folder)} estadoCorreo={estadoCorreo} pendiente={pendienteCorreo} visto={vistoCorreo} marcadosEn={(message) => seleccionAdjuntos.contarEnCorreo(message.id)} onSelect={abrirCorreo} puedeCargarMas={Boolean(listado?.nextPageToken)} cargandoMas={cargandoMas} onCargarMas={() => void cargarMas()} />
         {visibleSelected ? <GmailMessageDetail mail={visibleSelected} resumen={estadoCorreo(visibleSelected)} estadoAdjunto={(attachment) => estadoAdjunto(visibleSelected, attachment)} pendienteEnvio={(attachment) => pendienteAdjunto(visibleSelected, attachment)} estaMarcado={(attachment) => seleccionAdjuntos.estaMarcado(visibleSelected.id, attachment.partId)} onAlternar={(attachment) => alternarMarcado(visibleSelected, attachment)} onAbrir={(attachment) => abrirEnExtraccion(visibleSelected, attachment)} /> : <EmptyMailDetail />}
       </div>
     </>
   )
 }
 
-function EmailMessageList({ messages, selected, loading, nombreCarpeta, estadoCorreo, marcadosEn, onSelect, puedeCargarMas, cargandoMas, onCargarMas }: { messages: GmailMessage[]; selected: GmailMessage | null; loading: boolean; nombreCarpeta: string; estadoCorreo: (message: GmailMessage) => ResumenEstados | null; marcadosEn: (message: GmailMessage) => number; onSelect: (message: GmailMessage) => void; puedeCargarMas: boolean; cargandoMas: boolean; onCargarMas: () => void }) {
-  return <div className="flex min-h-0 flex-col border-t border-slate-200 lg:border-l lg:border-t-0"><div className="shrink-0 border-b border-slate-200 px-4 py-4"><div className="font-semibold text-ink">{nombreCarpeta}</div><div className="mt-0.5 text-[11px] text-slate-400">{loading ? 'Consultando el correo...' : `${messages.length} estado${messages.length === 1 ? '' : 's'} de cuenta${puedeCargarMas ? ' · hay más' : ''}`}</div></div><div data-testid="lista-correos" className="max-h-[70vh] min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 lg:max-h-none">{loading && <div className="flex items-center justify-center gap-2 py-14 text-xs text-slate-400"><RefreshCw size={16} className="animate-spin" />Consultando el correo</div>}{!loading && messages.length === 0 && <div className="px-5 py-14 text-center text-xs leading-5 text-slate-400">No hay estados de cuenta en esta carpeta.<br />Se muestran los correos con PDF o imagen cuyo asunto dice “estado de cuenta” o similar.</div>}{!loading && messages.map((mail) => <button key={mail.id} onClick={() => onSelect(mail)} className={`w-full rounded-xl border-b border-slate-100 p-3 text-left transition last:border-b-0 hover:bg-slate-50 ${selected?.id === mail.id ? 'bg-slate-50 ring-1 ring-slate-200' : ''}`}><div className="flex gap-3"><div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${avatarTone(mail.senderEmail)}`}>{mail.sender.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><span className={`truncate text-xs ${mail.unread ? 'font-bold text-ink' : 'font-semibold text-slate-600'}`}>{mail.sender}</span><span className="shrink-0 text-[10px] text-slate-400">{timeLabel(mail.receivedAt)}</span></div><div className={`mt-1 truncate text-xs ${mail.unread ? 'font-semibold text-slate-700' : 'text-slate-500'}`}>{mail.subject || '(Sin asunto)'}</div><div className="mt-1 flex items-center gap-2 truncate text-[11px] text-slate-400"><span className="truncate">{mail.snippet || 'Sin vista previa'}</span>{mail.attachments.length > 0 && <Paperclip size={12} className="shrink-0" />}</div><div className="mt-2 flex flex-wrap items-center gap-1.5"><EstadoCorreoBadge resumen={estadoCorreo(mail)} /><MarcadosBadge cantidad={marcadosEn(mail)} /></div></div>{mail.unread && <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-coral" />}</div></button>)}{!loading && puedeCargarMas && <button type="button" onClick={onCargarMas} disabled={cargandoMas} className="btn-soft mt-2 w-full justify-center text-xs"><RefreshCw size={13} className={cargandoMas ? 'animate-spin' : ''} />{cargandoMas ? 'Cargando…' : 'Cargar más'}</button>}</div></div>
+function EmailMessageList({ messages, selected, loading, nombreCarpeta, estadoCorreo, pendiente, visto, marcadosEn, onSelect, puedeCargarMas, cargandoMas, onCargarMas }: { messages: GmailMessage[]; selected: GmailMessage | null; loading: boolean; nombreCarpeta: string; estadoCorreo: (message: GmailMessage) => ResumenEstados | null; pendiente: (message: GmailMessage) => boolean; visto: (message: GmailMessage) => boolean; marcadosEn: (message: GmailMessage) => number; onSelect: (message: GmailMessage) => void; puedeCargarMas: boolean; cargandoMas: boolean; onCargarMas: () => void }) {
+  return <div className="flex min-h-0 flex-col border-t border-slate-200 lg:border-l lg:border-t-0"><div className="shrink-0 border-b border-slate-200 px-4 py-4"><div className="font-semibold text-ink">{nombreCarpeta}</div><div className="mt-0.5 text-[11px] text-slate-400">{loading ? 'Consultando el correo...' : `${messages.length} estado${messages.length === 1 ? '' : 's'} de cuenta${puedeCargarMas ? ' · hay más' : ''}`}</div></div><div data-testid="lista-correos" className="max-h-[70vh] min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 lg:max-h-none">{loading && <div className="flex items-center justify-center gap-2 py-14 text-xs text-slate-400"><RefreshCw size={16} className="animate-spin" />Consultando el correo</div>}{!loading && messages.length === 0 && <div className="px-5 py-14 text-center text-xs leading-5 text-slate-400">No hay estados de cuenta en esta carpeta.<br />Se muestran los correos con PDF o imagen cuyo asunto dice “estado de cuenta” o similar.</div>}{!loading && messages.map((mail) => <button key={mail.id} onClick={() => onSelect(mail)} className={`w-full rounded-xl border-b border-slate-100 p-3 text-left transition last:border-b-0 hover:bg-slate-50 ${selected?.id === mail.id ? 'bg-slate-50 ring-1 ring-slate-200' : ''}`}><div className="flex gap-3"><div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${avatarTone(mail.senderEmail)}`}>{mail.sender.slice(0, 2).toUpperCase()}</div><div className="min-w-0 flex-1"><div className="flex items-center justify-between gap-2"><span className={`truncate text-xs ${visto(mail) ? 'font-semibold text-slate-600' : 'font-bold text-ink'}`}>{mail.sender}</span><span className="shrink-0 text-[10px] text-slate-400">{timeLabel(mail.receivedAt)}</span></div><div className={`mt-1 truncate text-xs ${visto(mail) ? 'text-slate-500' : 'font-semibold text-slate-700'}`}>{mail.subject || '(Sin asunto)'}</div><div className="mt-1 flex items-center gap-2 truncate text-[11px] text-slate-400"><span className="truncate">{mail.snippet || 'Sin vista previa'}</span>{mail.attachments.length > 0 && <Paperclip size={12} className="shrink-0" />}</div><div className="mt-2 flex flex-wrap items-center gap-1.5"><EstadoCorreoBadge resumen={estadoCorreo(mail)} /><MarcadosBadge cantidad={marcadosEn(mail)} /></div></div>{pendiente(mail) && <span data-testid={`pendiente-${mail.id}`} title="Pendiente de revisar: sin abrir o sin extraer" className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-coral" />}</div></button>)}{!loading && puedeCargarMas && <button type="button" onClick={onCargarMas} disabled={cargandoMas} className="btn-soft mt-2 w-full justify-center text-xs"><RefreshCw size={13} className={cargandoMas ? 'animate-spin' : ''} />{cargandoMas ? 'Cargando…' : 'Cargar más'}</button>}</div></div>
 }
 
 type ResumenEstados = { estado: EstadoDocumento; revisados: number; total: number }
@@ -459,6 +506,16 @@ function resumirEstados(estados: EstadoDocumento[]): ResumenEstados | null {
   const atencion = (['borrador', 'requiere_revision', 'error_envio', 'incierto_envio', 'automatico', 'error_auto'] as const).find((valor) => estados.includes(valor))
   const estado: EstadoDocumento = atencion ?? (revisados === estados.length ? (estados.every((e) => e === 'enviado_auto') ? 'enviado_auto' : estados.every((e) => e === 'enviado' || e === 'enviado_auto') ? 'enviado' : 'revisado') : revisados > 0 ? 'borrador' : 'sin_extraer')
   return { estado, revisados, total: estados.length }
+}
+
+/** Estado del correo (etiqueta) con los estados guardados y los del proceso automático; lo usan la lista y la insignia. */
+function resumenCorreo(message: GmailMessage, estados: EstadosExtraccion, adjuntosAuto: Record<string, AdjuntoAutomatico> | undefined): ResumenEstados | null {
+  // El cuerpo del correo como opción secundaria no cuenta para el estado del correo (lo principal es el adjunto).
+  return resumirEstados(message.attachments.filter((attachment) => esAdjuntoDocumental(attachment) && !attachment.secundario).map((attachment) => {
+    if (!attachment.partId) return 'sin_extraer'
+    const clave = claveEstado(message.id, attachment.partId)
+    return estadoDocumento(estados[clave], adjuntosAuto?.[clave])
+  }))
 }
 
 /** El adjunto ya tiene una extracción guardada (automática o del usuario) que se puede abrir sin volver a extraer. */

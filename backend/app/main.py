@@ -1583,6 +1583,51 @@ def guardar_remitentes(payload: RemitentesRequest) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail={"code": "remitentes_invalidos", "message": "Revisa la lista de remitentes.", "errores": error.errores}) from error
 
 
+# --- Correos vistos en Nexora (por usuario; NO cambia el leído del buzón) ---------------------------------------------
+class VistosRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    # Message-ID de cada correo abierto (o el id de Nexora si no trae Message-ID).
+    mensajes: list[str] = Field(default_factory=list, max_length=500)
+
+
+def _vistos_de_la_cuenta() -> tuple[int, str]:
+    from .contexto_usuario import usuario_actual
+    from .repos.vistos import id_usuario
+
+    return id_usuario(usuario_actual()), cuenta_id(_cuenta_correo())
+
+
+@app.get("/api/correos/vistos")
+def correos_vistos() -> dict[str, Any]:
+    """Qué correos ya abrió el usuario en Nexora: ``corte`` (lo recibido hasta ahí cuenta como visto) y ``vistos``."""
+    from .repos import vistos
+
+    usuario, cuenta = _vistos_de_la_cuenta()
+    return vistos.estado(repositorios.correos_vistos, usuario, cuenta)
+
+
+@app.post("/api/correos/vistos")
+def marcar_correos_vistos(payload: VistosRequest) -> dict[str, Any]:
+    """Abrir un correo lo marca como visto para ESTE usuario (estado de Nexora; el buzón no se toca)."""
+    from .repos import vistos
+
+    usuario, cuenta = _vistos_de_la_cuenta()
+    repositorios.correos_vistos.marcar(usuario, cuenta, vistos.limpiar_ids(payload.mensajes))
+    return vistos.estado(repositorios.correos_vistos, usuario, cuenta)
+
+
+@app.post("/api/correos/vistos/todos")
+def marcar_todos_los_correos_vistos() -> dict[str, Any]:
+    """«Marcar todos como vistos»: todo lo recibido hasta ahora queda visto para este usuario. Los «Sin extraer» siguen
+    contando como pendientes (eso lo decide la pantalla con los estados de extracción)."""
+    from .repos import vistos
+
+    usuario, cuenta = _vistos_de_la_cuenta()
+    repositorios.correos_vistos.marcar_todos(usuario, cuenta)
+    return vistos.estado(repositorios.correos_vistos, usuario, cuenta)
+
+
 @app.get("/api/clasificaciones")
 def obtener_clasificaciones() -> dict[str, Any]:
     return clasificaciones.leer(_cuenta_correo())

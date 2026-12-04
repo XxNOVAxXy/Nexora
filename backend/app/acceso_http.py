@@ -161,6 +161,10 @@ PERMISOS: dict[tuple[str, str], Permiso] = {
     ("GET", "/api/correo/mensajes/{message_id}"): CORREOS + EXTRACCION,
     ("GET", "/api/correo/mensajes/{message_id}/adjuntos/{attachment_id}"): CORREOS + EXTRACCION + CAPTURA,
     ("GET", "/api/clasificaciones"): CORREOS,
+    # Correos vistos (por usuario) para la insignia y los puntos rojos de pendientes.
+    ("GET", "/api/correos/vistos"): CORREOS,
+    ("POST", "/api/correos/vistos"): CORREOS,
+    ("POST", "/api/correos/vistos/todos"): CORREOS,
     ("PUT", "/api/clasificaciones/{message_id}"): CORREOS,
     ("DELETE", "/api/clasificaciones/{message_id}"): CORREOS,
     ("POST", "/api/clasificaciones/migrar"): CORREOS,

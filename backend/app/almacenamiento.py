@@ -57,6 +57,8 @@ class Repositorios:
     # Proveedores de IA, un renglón cada uno y uno solo activo (tabla ia_proveedores, Alembic 0014). En modo json, None:
     # la configuración sigue en gemini_settings.json.
     ia_proveedores: Any = None
+    # Correos que cada usuario ya abrió en Nexora, para contar los pendientes (json o tabla correos_vistos, Alembic 0015).
+    correos_vistos: Any = None
 
 
 def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_path: Path, eventos_path: Path, database_url: str = "",
@@ -77,6 +79,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
         from .repos.cuerpos import CuerposJson
         from .repos.ia import DescartadosIaJson, LlamadasIaJson
         from .repos.siniestros import SiniestrosJson
+        from .repos.vistos import VistosJson
 
         acceso = acceso_path or documentos_path.parent / "acceso"
         return Repositorios("json", DocumentosJson(documentos_path), EventosJson(eventos_path), EnviosJson(almacen), cuenta_correo=imap,
@@ -86,7 +89,8 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                             cuerpos=CuerposJson((conectores_path or documentos_path.parent / "conectores.json").with_name("cuerpos.json")),
                             siniestros=SiniestrosJson((conectores_path or documentos_path.parent / "conectores.json").with_name("siniestros.json")),
                             ia_llamadas=LlamadasIaJson(documentos_path.parent / "ia_llamadas.json"),
-                            ia_descartados=DescartadosIaJson(documentos_path.parent / "ia_descartados.json"))
+                            ia_descartados=DescartadosIaJson(documentos_path.parent / "ia_descartados.json"),
+                            correos_vistos=VistosJson(documentos_path.parent / "correos_vistos.json"))
 
     from .db import UrlBaseDatosInvalida, crear_motor, fabrica_sesiones
     from .repos.db import CuentasDb, DocumentosDb, EnviosDb, EventosDb, PestanasDb, PropietariosDb, SesionesDb, UsuariosDb
@@ -105,6 +109,7 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
     from .repos.cuerpos import CuerposDb
     from .repos.ia import DescartadosIaDb, LlamadasIaDb, ProveedoresIaDb
     from .repos.siniestros import SiniestrosDb
+    from .repos.vistos import VistosDb
 
     # conectores.json (de cuando los conectores iban en archivo) se importa a la tabla la primera vez.
     return Repositorios("db", DocumentosDb(sesiones, cuentas), EventosDb(sesiones, cuentas), EnviosDb(sesiones, cuentas), motor,
@@ -112,7 +117,8 @@ def crear_repositorios(modo: str, *, almacen: "AlmacenExtracciones", documentos_
                         propietarios=PropietariosDb(sesiones, cuentas), pestanas=PestanasDb(sesiones),
                         conectores=ConectoresDb(sesiones, conectores_path or documentos_path.parent / "conectores.json"), cuerpos=CuerposDb(sesiones),
                         siniestros=SiniestrosDb(sesiones), ia_llamadas=LlamadasIaDb(sesiones),
-                        ia_descartados=DescartadosIaDb(sesiones), ia_proveedores=ProveedoresIaDb(sesiones))
+                        ia_descartados=DescartadosIaDb(sesiones), ia_proveedores=ProveedoresIaDb(sesiones),
+                        correos_vistos=VistosDb(sesiones))
 
 
 def _sin_secretos(mensaje: str, url: str) -> str:

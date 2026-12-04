@@ -34,6 +34,8 @@ export type GmailMessage = {
   unread: boolean
   attachments: GmailAttachment[]
   labels: string[]
+  /** Message-ID del encabezado (normalizado); identifica el correo en «vistos» aunque cambie de carpeta. */
+  rfcMessageId?: string | null
   /** El backend comprobó que la dirección del remitente coincide con un remitente configurado. */
   remitenteCoincide?: boolean
   reglaRemitente?: string | null
