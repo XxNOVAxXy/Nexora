@@ -99,7 +99,7 @@ class ListadoTests(_Base):
         with self.assertRaises(GeminiRequestError) as error:
             self.ajustes.buscar_modelos(OTRA, proveedor="anthropic")
         self.assertEqual(error.exception.code, "llave_invalida")
-        self.assertIn("Llave inválida", str(error.exception))
+        self.assertIn("La llave que escribiste no es válida", str(error.exception))
         self.assertNotIn(OTRA, str(error.exception))
 
 
@@ -226,7 +226,7 @@ class PruebaAlElegirTests(_Base):
 
     def test_motivos_claros(self) -> None:
         casos = {
-            401: ("llave_invalida", "Llave inválida"),
+            401: ("llave_invalida", "La llave que escribiste no es válida"),
             404: ("model_unavailable", "no está disponible"),
             400: ("parametros_no_soportados", "rechazó un parámetro"),
             529: ("unavailable", "saturado"),

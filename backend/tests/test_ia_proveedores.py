@@ -199,9 +199,61 @@ class LlaveInvalidaTests(_ConServidor):
 
     def test_una_key_escrita_que_falla_no_marca_la_guardada(self) -> None:
         self.servidor.guion = {"modelo-a": [401]}
-        self.ajustes.probar(OTRA_CLAVE, "modelo-a")
+        resultado = self.ajustes.probar(OTRA_CLAVE, "modelo-a")
+        self.assertEqual((resultado["ok"], resultado["codigo"], resultado["clave"]), (False, "llave_invalida", "escrita"))
+        self.assertEqual(resultado["mensaje"], "La llave que escribiste no es válida; la llave guardada no se tocó.")
         self.assertEqual(self.ajustes.status()["estado"], "sin_probar")
         self.assertEqual(self.eventos, [])
+
+    def test_buscar_modelos_con_una_key_escrita_que_falla_lo_dice_y_no_marca_la_guardada(self) -> None:
+        for estado in (400, 401, 403):
+            with self.subTest(estado=estado):
+                self.servidor.estado_lista = estado
+                with self.assertRaises(GeminiRequestError) as capturado:
+                    self.ajustes.buscar_modelos(OTRA_CLAVE)
+                self.assertEqual(capturado.exception.code, "llave_invalida")
+                self.assertEqual(str(capturado.exception), "La llave que escribiste no es válida; la llave guardada no se tocó.")
+                self.assertEqual(self.ajustes.status()["estado"], "sin_probar")
+                self.assertEqual(self.eventos, [])
+        # Por la API: mismo mensaje en el detalle y el estado sigue sin aviso.
+        self.servidor.estado_lista = 401
+        with patch.object(main, "gemini", self.ajustes):
+            cliente = TestClient(main.app)
+            respuesta = cliente.post("/api/gemini/modelos/buscar", json={"proveedor": "gemini", "apiKey": OTRA_CLAVE})
+            estado = cliente.get("/api/gemini/status").json()
+        self.assertEqual(respuesta.json()["detail"]["message"], "La llave que escribiste no es válida; la llave guardada no se tocó.")
+        self.assertNotIn(OTRA_CLAVE, respuesta.text)
+        self.assertEqual(estado["estado"], "sin_probar")
+
+    def test_escribir_la_misma_key_guardada_cuenta_como_la_guardada(self) -> None:
+        self.servidor.guion = {"modelo-a": [401]}
+        resultado = self.ajustes.probar(f"  {CLAVE}\n", "modelo-a")
+        self.assertIn("Llave inválida", resultado["mensaje"])
+        self.assertEqual(self.ajustes.status()["estado"], "llave_invalida")
+
+    def test_buscar_modelos_con_la_key_guardada_que_falla_deja_el_aviso(self) -> None:
+        self.servidor.estado_lista = 401
+        with self.assertRaises(GeminiRequestError) as capturado:
+            self.ajustes.buscar_modelos(None)
+        self.assertIn("Llave inválida", str(capturado.exception))
+        self.assertEqual(self.ajustes.status()["estado"], "llave_invalida")
+        self.assertEqual([codigo for codigo, _, _ in self.eventos], ["ia_llave_invalida"])
+
+    def test_la_misma_regla_con_claude(self) -> None:
+        from backend.app import anthropic_ia
+        from backend.tests.anthropic_falso import ServidorAnthropicFalso, modelo
+
+        with ServidorAnthropicFalso(modelos=[modelo("claude-a")]) as falso, patch.dict(os.environ, {"ANTHROPIC_BASE_URL": falso.url}):
+            self.assertTrue(anthropic_ia.base_url().startswith("http://127.0.0.1"))
+            self.ajustes.save("sk-ant-api03-Guardada-1234567890", "claude-a", [], proveedor="anthropic")
+            falso.estado_lista = 401
+            with self.assertRaises(GeminiRequestError) as capturado:
+                self.ajustes.buscar_modelos("sk-ant-api03-Escrita-0987654321", proveedor="anthropic")
+            self.assertEqual(str(capturado.exception), "La llave que escribiste no es válida; la llave guardada no se tocó.")
+            self.assertEqual(self.ajustes.status("anthropic")["estado"], "sin_probar")
+            with self.assertRaises(GeminiRequestError):
+                self.ajustes.buscar_modelos(None, proveedor="anthropic")
+            self.assertEqual(self.ajustes.status("anthropic")["estado"], "llave_invalida")
 
     def test_la_pantalla_ve_el_estado_y_la_bitacora_el_evento(self) -> None:
         self.servidor.guion = {"modelo-a": [401]}

@@ -140,7 +140,7 @@ class ProbarConexionTests(_Base):
         r, _ = self.probar({"apiKey": CLAVE, "model": "modelo-a"}, fallo=error)
         self.assertIsInstance(error, GeminiRequestError)
         self.assertEqual((r.status_code, r.json()["ok"], r.json()["codigo"]), (200, False, "llave_invalida"))
-        self.assertIn("Llave inválida", r.json()["mensaje"])
+        self.assertIn("La llave que escribiste no es válida", r.json()["mensaje"])
         self.assertNotIn(CLAVE, r.text)
 
     def test_errores_de_modelo_y_de_red_se_explican(self) -> None:

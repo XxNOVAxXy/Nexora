@@ -19,8 +19,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-ESTADOS = {401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED", 500: "INTERNAL", 503: "UNAVAILABLE"}
+ESTADOS = {400: "INVALID_ARGUMENT", 401: "UNAUTHENTICATED", 403: "PERMISSION_DENIED", 404: "NOT_FOUND", 429: "RESOURCE_EXHAUSTED", 500: "INTERNAL",
+           503: "UNAVAILABLE"}
 MENSAJES = {
+    # Google responde 400 INVALID_ARGUMENT (razón API_KEY_INVALID) a una llave con formato válido pero que no existe.
+    400: "API key not valid. Please pass a valid API key.",
     401: "API key not valid. Please pass a valid API key.",
     403: "Permission denied: API key not valid for this project.",
     404: "This model models/{modelo} is no longer available to new users. Please update your code to use a newer model.",

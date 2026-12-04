@@ -48,6 +48,18 @@ class GeminiRequestError(RuntimeError):
 
 # 401/403 del proveedor: la API key no sirve. Queda como estado del proveedor (aviso persistente en pantalla) y un evento.
 CODIGO_LLAVE_INVALIDA = "llave_invalida"
+MENSAJE_LLAVE_ESCRITA_INVALIDA = "La llave que escribiste no es válida; la llave guardada no se tocó."
+
+
+def _llave_escrita_invalida(error: GeminiRequestError, key: str, guardada: str) -> GeminiRequestError:
+    """Con una llave escrita en el campo (distinta de la guardada), «llave inválida» habla de ESA llave: la guardada no
+    se marca ni cambia. Con la guardada (o sin llave escrita) el error queda igual."""
+    if error.code != CODIGO_LLAVE_INVALIDA or key == guardada:
+        return error
+    mensaje = MENSAJE_LLAVE_ESCRITA_INVALIDA if guardada else "La llave que escribiste no es válida."
+    nuevo = GeminiRequestError(mensaje, code=error.code, status_code=error.status_code, retryable=error.retryable)
+    nuevo.estado_http = error.estado_http
+    return nuevo
 # Errores transitorios que se reintentan con espera creciente: 503 (y 500/502/504), 429 y tiempo agotado.
 CODIGOS_CON_ESPERA = {"unavailable", "quota", "timeout"}
 # Esperas (segundos) antes de cada reintento con el mismo modelo; ``IA_ESPERAS_REINTENTO`` las cambia (p. ej. "1,3,8").
@@ -429,6 +441,12 @@ class GeminiSettings:
             disponibles = _listar_modelos_ia(proveedor, key)
         except GeminiRequestError as error:
             _registrar_llamada("(lista de modelos)", "modelos", 1, marca, error, proveedor=proveedor)
+            escrita = _llave_escrita_invalida(error, key, guardada)
+            if escrita is not error:
+                raise escrita from error
+            if error.code == CODIGO_LLAVE_INVALIDA:
+                # Falló la llave GUARDADA: queda el aviso permanente hasta corregirla.
+                self.marcar_llave_invalida(key, str(error), operacion="modelos", proveedor=proveedor)
             raise
         _registrar_llamada("(lista de modelos)", "modelos", 1, marca, proveedor=proveedor)
         descartados = modelos_descartados(proveedor) if key == guardada else {}
@@ -484,6 +502,7 @@ class GeminiSettings:
             _registrar_llamada(modelo, "prueba", 1, marca, proveedor=proveedor)
         except GeminiRequestError as error:
             _registrar_llamada(modelo, "prueba", 1, marca, error, proveedor=proveedor)
+            error = _llave_escrita_invalida(error, key, guardada)
             logger.info("Prueba de conexion de IA fallida proveedor=%s model=%s code=%s", proveedor, modelo, error.code)
             if error.code == "model_unavailable" and key == guardada:
                 descartar_modelo(modelo, str(error), proveedor=proveedor)

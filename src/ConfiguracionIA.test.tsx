@@ -218,3 +218,43 @@ describe('Configuración de IA con Claude (Anthropic)', () => {
     expect(screen.queryByTestId('sin-verificar')).toBeNull()
   })
 })
+
+describe('Llave escrita vs. llave guardada', () => {
+  const escritaInvalida = 'La llave que escribiste no es válida; la llave guardada no se tocó.'
+
+  it('una llave escrita que falla al buscar modelos lo dice y no enciende el aviso rojo permanente', async () => {
+    buscarMock.mockRejectedValue(new Error(escritaInvalida))
+    pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'AIzaEscritaQueNoSirve-123456789012' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    expect(await screen.findByText(escritaInvalida)).toBeTruthy()
+    expect(statusMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('estado-ia').textContent).toBe('Activa')
+  })
+
+  it('una llave escrita que falla en la prueba del modelo lo dice y no enciende el aviso', async () => {
+    probarMock.mockResolvedValue({ ok: false, proveedor: 'gemini', modelo: 'gemini-3.5-flash-lite', latencia_ms: null, codigo: 'llave_invalida', mensaje: escritaInvalida, clave: 'escrita' })
+    pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'AIzaEscritaQueNoSirve-123456789012' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(selector('Modelo').disabled).toBe(false))
+    fireEvent.change(selector('Modelo'), { target: { value: 'gemini-3.5-flash-lite' } })
+    expect((await screen.findByTestId('prueba-gemini-3.5-flash-lite')).textContent).toContain('la llave guardada no se tocó')
+    expect(statusMock).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('estado-ia').textContent).toBe('Activa')
+  })
+
+  it('si falla la llave GUARDADA, el aviso «Llave inválida» aparece en seguida', async () => {
+    const invalida: GeminiStatus = { ...guardado, estado: 'llave_invalida', estadoMensaje: 'Llave inválida: la API key de Gemini no es válida.' }
+    statusMock.mockResolvedValueOnce(guardado).mockResolvedValue(invalida)
+    buscarMock.mockRejectedValue(new Error('Llave inválida: la API key de Gemini no es válida o no tiene permisos.'))
+    pintar()
+    await screen.findByTestId('key-guardada')
+    expect(screen.getByTestId('estado-ia').textContent).toBe('Activa')
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(screen.getByTestId('estado-ia').textContent).toBe('Llave inválida'))
+    expect(statusMock).toHaveBeenCalledTimes(2)
+  })
+})
