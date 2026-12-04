@@ -450,19 +450,23 @@ export function FilteredGmailInboxPage() {
       <PageHeading eyebrow="Centro de comunicaciones" title="Correos" description={`Los estados de cuenta y pólizas que llegan a la cuenta de correo, de cualquier banco o aseguradora. ${NOMBRE_PRODUCTO} no modifica tus correos.`} />
       {error && <ErrorNotice text={error} onClose={() => setError(null)} />}
       {status && !conectado && !error && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"><div className="flex items-center gap-2"><CircleHelp size={17} /><span>{status.sinAcceso ? 'La cuenta de correo no está asignada a tu usuario: pide a un administrador que te la asigne.' : 'No hay una cuenta de correo configurada. Un administrador la configura en Correos → Correo.'}</span></div></div>}
-      <div className="mb-6 flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs text-slate-500" role="status">
-          {totalMarcados > 0 ? <><strong className="text-ink">{totalMarcados}</strong> archivo{totalMarcados === 1 ? '' : 's'} marcado{totalMarcados === 1 ? '' : 's'} para extraer.</> : 'Marca los PDF o imágenes que quieras extraer, de uno o varios correos.'}
-          {avisoLimite && <span className="ml-1 font-semibold text-red-700">Máximo {LIMITE_LOTE} archivos por lote.</span>}
-          {indicador && <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400" title={automatico?.ultimo_error ?? undefined}><span className={`inline-block h-1.5 w-1.5 rounded-full ${automatico?.activo ? (automatico.en_curso ? 'animate-pulse bg-blue-500' : 'bg-emerald-500') : 'bg-slate-300'}`} />{indicador}</div>}
-          {avisoEnvio && <div role="note" className="mt-1 flex items-center gap-1.5 text-[11px] text-violet-700"><Send size={11} className="shrink-0" />{avisoEnvio}</div>}
+      <div className="mb-6 rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 text-sm text-slate-600" role="status">
+            {totalMarcados > 0 ? <><strong className="text-ink">{totalMarcados}</strong> archivo{totalMarcados === 1 ? '' : 's'} marcado{totalMarcados === 1 ? '' : 's'} para extraer.</> : 'Marca los PDF o imágenes que quieras extraer, de uno o varios correos.'}
+            {avisoLimite && <span className="ml-1.5 font-semibold text-red-700">Máximo {LIMITE_LOTE} archivos por lote.</span>}
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+            {totalMarcados > 0 && <button type="button" onClick={limpiarSeleccion} className="btn-soft whitespace-nowrap px-3.5 py-2"><X size={14} />Limpiar selección</button>}
+            <button type="button" className="btn-soft whitespace-nowrap px-3.5 py-2" onClick={() => void marcarTodosVistos()} disabled={!conectado || marcandoTodos} title="Todos los correos quedan vistos para ti (no cambia el correo). Los «Sin extraer» siguen pendientes."><CheckCircle2 size={15} />Marcar todos como vistos</button>
+            <button type="button" className="btn-soft whitespace-nowrap px-3.5 py-2" onClick={() => void sincronizar()} disabled={loading || sincronizando || !conectado} title="Vuelve a leer las carpetas y los mensajes de la cuenta"><RefreshCw size={15} className={loading || sincronizando ? 'animate-spin' : ''} />Sincronizar</button>
+            <button type="button" className="btn-primary whitespace-nowrap px-4 py-2" onClick={extraerMarcados} disabled={totalMarcados === 0}><Sparkles size={15} />{totalMarcados > 0 ? `Extraer (${totalMarcados})` : 'Extraer'}</button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {totalMarcados > 0 && <button type="button" onClick={limpiarSeleccion} className="btn-soft px-3 py-2"><X size={14} />Limpiar selección</button>}
-          <button type="button" className="btn-soft px-3 py-2" onClick={() => void marcarTodosVistos()} disabled={!conectado || marcandoTodos} title="Todos los correos quedan vistos para ti (no cambia el correo). Los «Sin extraer» siguen pendientes."><CheckCircle2 size={15} />Marcar todos como vistos</button>
-          <button type="button" className="btn-soft px-3 py-2" onClick={() => void sincronizar()} disabled={loading || sincronizando || !conectado} title="Vuelve a leer las carpetas y los mensajes de la cuenta"><RefreshCw size={15} className={loading || sincronizando ? 'animate-spin' : ''} />Sincronizar</button>
-          <button type="button" className="btn-primary px-3 py-2" onClick={extraerMarcados} disabled={totalMarcados === 0}><Sparkles size={15} />{totalMarcados > 0 ? `Extraer (${totalMarcados})` : 'Extraer'}</button>
-        </div>
+        {(indicador || avisoEnvio) && <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1.5 border-t border-slate-100 pt-2.5 text-xs">
+          {indicador && <div className="flex items-center gap-2 text-slate-500" title={automatico?.ultimo_error ?? undefined}><span className={`inline-block h-2 w-2 shrink-0 rounded-full ${automatico?.activo ? (automatico.en_curso ? 'animate-pulse bg-blue-500' : 'bg-emerald-500') : 'bg-slate-300'}`} />{indicador}</div>}
+          {avisoEnvio && <div role="note" className="flex items-center gap-1.5 text-violet-700"><Send size={12} className="shrink-0" />{avisoEnvio}</div>}
+        </div>}
       </div>
       {confirmacion && <div role="alertdialog" aria-labelledby="confirmar-extraer" className="mb-6 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900"><div id="confirmar-extraer" className={`leading-5 ${confirmacion.lineas.length > 0 ? 'font-bold' : ''}`}>{confirmacion.texto}</div>{confirmacion.lineas.length > 0 && <ul className="mt-1 space-y-0.5 leading-5">{confirmacion.lineas.map((linea) => <li key={linea}>{linea}</li>)}</ul>}<div className="mt-2.5 flex flex-wrap gap-2">
         {confirmacion.tipo === 'pendiente' && <><button type="button" onClick={() => setConfirmandoExtraccion(null)} className="btn-primary px-3 py-1.5 text-xs">Esperar al envío automático</button><button type="button" onClick={irAExtraer} className="btn-soft px-3 py-1.5 text-xs">Extraer de todos modos</button></>}
@@ -1375,21 +1379,33 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
   const modificadoTrasEnvio = Boolean(ultimoEnvioExitoso) && (sinGuardar || (versionGuardada?.version ?? 0) > (ultimoEnvioExitoso?.version_extraccion ?? 0))
 
   return <div className="space-y-4">
-    <section className="sticky top-2 z-20 rounded-xl border border-slate-200 bg-white/95 p-3 shadow-sm backdrop-blur sm:p-4">
-      <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-coral/10 text-coral"><FileText size={18} /></div>
-          <div className="min-w-0"><div className="eyebrow">Revisión de {contable ? 'estado de cuenta' : (tipoActual?.nombre ?? 'documento').toLowerCase()} · {fileType}</div><div className="truncate text-sm font-bold text-ink sm:text-base">{filename}</div></div>
-          <SelectorTipo tipos={tipos} detectado={documento.tipo_documento} actual={tipoActual} habilitado={cargaLista} onCambiar={cambiarTipo} />
-          <span className={`hidden shrink-0 rounded-full px-2.5 py-1 text-[10px] font-bold sm:inline-flex ${claseEstado(versionGuardada?.estado ?? 'sin_extraer')}`}>{estadoVisible}{versionGuardada && ` · v${versionGuardada.version}`}</span>
-          {sinGuardar && <span role="status" className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2.5 py-1 text-[10px] font-bold text-amber-800"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" />Cambios sin guardar</span>}{modificadoTrasEnvio && <span className="inline-flex shrink-0 rounded-full bg-orange-100 px-2.5 py-1 text-[10px] font-bold text-orange-800">Modificado después del último envío</span>}
+    <section className="sticky top-2 z-20 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-sm backdrop-blur">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-coral/10 text-coral"><FileText size={19} /></div>
+            <div className="min-w-0 flex-1">
+              <div className="eyebrow leading-snug">Revisión de {contable ? 'estado de cuenta' : (tipoActual?.nombre ?? 'documento').toLowerCase()} · {fileType}</div>
+              <div title={filename} className="truncate text-base font-bold text-ink sm:text-lg">{filename}</div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className={`inline-flex shrink-0 rounded-full px-3 py-1 text-xs font-bold ${claseEstado(versionGuardada?.estado ?? 'sin_extraer')}`}>{estadoVisible}{versionGuardada && ` · v${versionGuardada.version}`}</span>
+            {sinGuardar && <span role="status" className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-800"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" />Cambios sin guardar</span>}
+            {modificadoTrasEnvio && <span className="inline-flex shrink-0 rounded-full bg-orange-100 px-3 py-1 text-xs font-bold text-orange-800">Modificado después del último envío</span>}
+            <button type="button" onClick={() => navigate('/emails')} className="btn-soft px-3.5 py-2"><ArrowLeft size={14} />Volver</button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-lg bg-slate-100 p-1"><button type="button" onClick={() => selectMode('manual')} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${mode === 'manual' ? 'bg-white text-ink shadow-sm' : 'text-slate-500'}`}><UserRound size={13} />Manual</button><button type="button" onClick={() => selectMode('gemini')} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${mode === 'gemini' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Sparkles size={13} />Gemini</button></div>
-          {mode === 'gemini' && <button type="button" onClick={solicitarExtraccion} disabled={!puedeExtraer} className="btn-primary px-3 py-2"><Sparkles size={14} className={extracting ? 'animate-pulse' : ''} />{extracting ? `Extrayendo ${progress}%` : cola?.estado === 'extrayendo' ? 'Extrayendo…' : cola?.estado === 'en_cola' ? 'En cola…' : geminiStatus?.enabled !== true ? 'Extracción IA no disponible' : huboExtraccion ? 'Re-extraer con Gemini' : 'Extraer con Gemini'}</button>}
-          <button type="button" onClick={() => navigate('/emails')} className="btn-soft px-3 py-2"><ArrowLeft size={14} />Volver</button>
-          <button type="button" onClick={guardarCambios} disabled={!puedeGuardar || !sinGuardar} className="btn-soft px-3 py-2"><Check size={14} />{guardando ? 'Guardando…' : 'Guardar'}</button>
-          <button type="button" onClick={marcarRevisado} disabled={!puedeGuardar || (contable ? transactions.length === 0 : transactions.length === 0 && documento.campos_extra.length === 0) || (versionGuardada !== null && versionGuardada.estado !== 'borrador' && !sinGuardar)} className="btn-primary px-3 py-2"><FileCheck2 size={14} />Marcar como revisado</button>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <SelectorTipo tipos={tipos} detectado={documento.tipo_documento} actual={tipoActual} habilitado={cargaLista} onCambiar={cambiarTipo} />
+            <div className="flex rounded-lg bg-slate-100 p-1"><button type="button" onClick={() => selectMode('manual')} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${mode === 'manual' ? 'bg-white text-ink shadow-sm' : 'text-slate-500'}`}><UserRound size={13} />Manual</button><button type="button" onClick={() => selectMode('gemini')} className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-bold ${mode === 'gemini' ? 'bg-white text-violet-700 shadow-sm' : 'text-slate-500'}`}><Sparkles size={13} />Gemini</button></div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {mode === 'gemini' && <button type="button" onClick={solicitarExtraccion} disabled={!puedeExtraer} className="btn-primary px-3.5 py-2"><Sparkles size={14} className={extracting ? 'animate-pulse' : ''} />{extracting ? `Extrayendo ${progress}%` : cola?.estado === 'extrayendo' ? 'Extrayendo…' : cola?.estado === 'en_cola' ? 'En cola…' : geminiStatus?.enabled !== true ? 'Extracción IA no disponible' : huboExtraccion ? 'Re-extraer con Gemini' : 'Extraer con Gemini'}</button>}
+            <button type="button" onClick={guardarCambios} disabled={!puedeGuardar || !sinGuardar} className="btn-soft px-3.5 py-2"><Check size={14} />{guardando ? 'Guardando…' : 'Guardar'}</button>
+            <button type="button" onClick={marcarRevisado} disabled={!puedeGuardar || (contable ? transactions.length === 0 : transactions.length === 0 && documento.campos_extra.length === 0) || (versionGuardada !== null && versionGuardada.estado !== 'borrador' && !sinGuardar)} className="btn-primary px-3.5 py-2"><FileCheck2 size={14} />Marcar como revisado</button>
+          </div>
         </div>
       </div>
       {documento.tipo_documento?.requiere_revision && <div role="status" className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800">Requiere revisión: {documento.tipo_documento.motivo ?? 'confirma el tipo de documento.'} No se enviará automáticamente. Elige el tipo o configúralo en Configuración → Tipos de documento.</div>}
@@ -1461,11 +1477,11 @@ function SelectorTipo({ tipos, detectado, actual, habilitado, onCambiar }: { tip
   const nombre = actual?.nombre ?? detectado?.nombre ?? (detectado ? 'Sin configurar' : 'Estado de cuenta')
   const codigo = actual?.codigo ?? detectado?.codigo ?? (detectado ? null : 'EC')
   const color = actual?.color ?? detectado?.color ?? (detectado ? '#94a3b8' : '#2563eb')
-  return <div className="flex min-w-0 shrink-0 items-center gap-2">
-    <span data-testid="tipo-documento" title={textoDeteccion(detectado)} className="inline-flex max-w-[16rem] items-center gap-1.5 truncate rounded-full border px-2.5 py-1 text-[10px] font-bold" style={{ borderColor: `${color}55`, backgroundColor: `${color}14`, color }}>
+  return <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2.5">
+    <span data-testid="tipo-documento" title={textoDeteccion(detectado)} className="inline-flex max-w-[16rem] items-center gap-1.5 truncate rounded-full border px-3 py-1 text-xs font-bold" style={{ borderColor: `${color}55`, backgroundColor: `${color}14`, color }}>
       <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />{nombre}{codigo && ` · ${codigo}`}
     </span>
-    {tipos.length > 0 && <select aria-label="Cambiar tipo de documento" value={actual?.id ?? ''} disabled={!habilitado} onChange={(event) => { if (event.target.value) onCambiar(event.target.value) }} className="max-w-[9rem] rounded-md border border-slate-200 bg-white px-1.5 py-1 text-[11px] text-slate-600">
+    {tipos.length > 0 && <select aria-label="Cambiar tipo de documento" value={actual?.id ?? ''} disabled={!habilitado} onChange={(event) => { if (event.target.value) onCambiar(event.target.value) }} className="max-w-[14rem] rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700">
       {!actual && <option value="">Cambiar tipo…</option>}
       {tipos.map((tipo) => <option key={tipo.id} value={tipo.id}>{tipo.nombre} · {tipo.codigo}</option>)}
     </select>}
