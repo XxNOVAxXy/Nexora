@@ -1,9 +1,9 @@
 -- =====================================================================================================================
 -- Nexora: instalación COMPLETA desde cero (MySQL 5.6.23+ / 5.7+ / 8.x; MariaDB 10.5+)
 -- Prefijo de tablas: nexora_
--- Versión de la estructura: 0014_ia_proveedores
+-- Versión de la estructura: 0015_correos_vistos
 --
--- Crea las 15 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
+-- Crea las 16 tablas de Nexora y su tabla de versiones (nexora_alembic_version), ya marcada con la última migración.
 -- Llevan el prefijo de arriba las tablas, los índices (ix_), las restricciones únicas (uq_) y las llaves foráneas (fk_).
 -- Se corre DENTRO de la base del cliente (no crea ni cambia la base, ni toca otras tablas):
 --     mysql -u <usuario_dba> -p --default-character-set=utf8mb4 <base> < instalacion_completa.sql
@@ -288,9 +288,22 @@ CREATE TABLE `nexora_ia_proveedores` (
   CONSTRAINT `nexora_uq_ia_proveedores` UNIQUE (`proveedor`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: proveedores de IA (uno solo activo), con su llave cifrada, modelo, respaldos y estado';
 
--- 14. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
+-- 14. CORREOS VISTOS (Alembic 0015) ---------------------------------------------------------------------------------
+-- Qué correos ya abrió cada usuario en Nexora (no cambia el leído del buzón). message_id = '*' es el corte «todos vistos»;
+-- con usuario_id = -1, el corte inicial de la cuenta (los correos que ya existían empiezan como vistos).
+CREATE TABLE `nexora_correos_vistos` (
+  `id`         BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY COMMENT 'Identificador del renglón',
+  `usuario_id` BIGINT       NOT NULL COMMENT 'Usuario (id de usuarios); 0 = sin sesión (sistema); -1 = corte inicial de la cuenta',
+  `cuenta`     VARCHAR(64)  NOT NULL COMMENT 'Cuenta de correo (huella del correo de la cuenta, como cuentaId)',
+  `message_id` VARCHAR(255) NOT NULL COMMENT 'Message-ID del correo (o el id de Nexora si no trae); * = corte',
+  `huella`     CHAR(64)     NOT NULL COMMENT 'SHA-256 de message_id (para el índice único)',
+  `visto`      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Cuándo lo abrió (o fecha del corte) (UTC)',
+  CONSTRAINT `nexora_uq_correos_vistos` UNIQUE (`usuario_id`, `cuenta`, `huella`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: correos que cada usuario ya abrió en Nexora (no cambia el leído del buzón) y su corte «todos vistos»';
+
+-- 15. VERSIÓN DE LA ESTRUCTURA (Alembic) ------------------------------------------------------------------------------
 CREATE TABLE `nexora_alembic_version` (
   `version_num` VARCHAR(32) NOT NULL COMMENT 'Última migración aplicada a las tablas de Nexora',
   CONSTRAINT `nexora_alembic_version_pkc` PRIMARY KEY (`version_num`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Nexora: versión instalada de la estructura (la usa Alembic)';
-INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0014_ia_proveedores');
+INSERT INTO `nexora_alembic_version` (`version_num`) VALUES ('0015_correos_vistos');

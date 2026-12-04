@@ -17,7 +17,8 @@ agrega ``conectores`` (a dónde se mandan los datos); la ``0009`` agrega ``cuerp
 del cuerpo que se manda por cada tipo de documento, con sus versiones); la ``0010`` agrega ``tipos_siniestro`` y
 ``tipo_siniestro_versiones`` (catálogo de tipos de siniestro del «Aviso de siniestro» y la plantilla de cada uno); la
 ``0012`` agrega ``ia_llamadas`` (registro de cada llamada a la IA); la ``0013``, ``ia_modelos_descartados`` (modelos que
-respondieron 404 o están retirados); la ``0014``, ``ia_proveedores`` (un renglón por proveedor de IA, uno solo activo).
+respondieron 404 o están retirados); la ``0014``, ``ia_proveedores`` (un renglón por proveedor de IA, uno solo activo); la
+``0015``, ``correos_vistos`` (qué correos ya abrió cada usuario en Nexora, para contar los pendientes).
 
 Fechas: todo se guarda en UTC. Los valores los pone siempre Python (``ahora_utc``) y, además, la conexión a MySQL
 usa ``time_zone = '+00:00'`` para que los ``DEFAULT CURRENT_TIMESTAMP`` del esquema también queden en UTC.
@@ -53,7 +54,7 @@ from .tipos import JSONNexora
 IdGrande = BigInteger().with_variant(Integer(), "sqlite")
 AHORA = text("CURRENT_TIMESTAMP")
 
-__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "IaProveedor", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
+__all__ = ["NOMBRES_TABLAS", "Base", "Conector", "Cuerpo", "CuerpoVersion", "CuentaCorreo", "Documento", "Envio", "Evento", "IaLlamada", "IaModeloDescartado", "IaProveedor", "CorreoVisto", "JSONNexora", "Sesion", "Usuario", "UsuarioPestana"]
 
 
 class Base(DeclarativeBase):
@@ -407,3 +408,24 @@ class IaProveedor(Base):
                                           comment="JSON (texto): otras opciones (comparar automáticamente, pruebas de cada modelo con la huella de la key)")
     creado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo se creó (UTC)")
     actualizado: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Último cambio (UTC)")
+
+
+class CorreoVisto(Base):
+    """Alembic 0015: qué correos ya abrió cada usuario en Nexora (estado propio de la app: no toca las marcas de leído del
+    buzón). Un correo es pendiente si el usuario no lo ha abierto o si sigue «Sin extraer». Renglón por (usuario, cuenta,
+    correo); ``message_id`` = ``*`` es el corte: lo recibido hasta esa fecha cuenta como visto («Marcar todos como
+    vistos»; con ``usuario_id`` = -1, el corte inicial de la cuenta: los correos que ya existían al instalar el cambio)."""
+
+    __tablename__ = tabla("correos_vistos")
+    __table_args__ = (
+        UniqueConstraint("usuario_id", "cuenta", "huella", name=nombre("uq_correos_vistos")),
+        {"comment": "Nexora: correos que cada usuario ya abrió en Nexora (no cambia el leído del buzón) y su corte «todos vistos»"},
+    )
+
+    id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
+    usuario_id: Mapped[int] = mapped_column(BigInteger, nullable=False,
+                                            comment="Usuario (id de usuarios); 0 = sin sesión (sistema); -1 = corte inicial de la cuenta")
+    cuenta: Mapped[str] = mapped_column(String(64), nullable=False, comment="Cuenta de correo (huella del correo de la cuenta, como cuentaId)")
+    message_id: Mapped[str] = mapped_column(String(255), nullable=False, comment="Message-ID del correo (o el id de Nexora si no trae); * = corte")
+    huella: Mapped[str] = mapped_column(CHAR(64), nullable=False, comment="SHA-256 de message_id (para el índice único)")
+    visto: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=AHORA, comment="Cuándo lo abrió (o fecha del corte) (UTC)")

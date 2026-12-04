@@ -9,7 +9,7 @@ El prefijo sale de una sola variable, `NEXORA_PREFIJO_TABLAS` (`.env`; por defec
 | Archivo | Para qué |
 |---|---|
 | `instalacion_completa.sql` | Crea **toda** la estructura desde cero (utf8mb4, comentarios en español en cada tabla y columna) y deja la tabla de versiones marcada con la última migración. |
-| `actualizaciones/0001_baseline.sql` … `0014_ia_proveedores.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
+| `actualizaciones/0001_baseline.sql` … `0015_correos_vistos.sql` | Un script por migración, para actualizar una base que ya tiene Nexora **sin Python**. Cada uno dice en su encabezado qué cambia, la fecha y desde qué versión aplica. Se generan con `python scripts/generar_sql_bd.py` (`alembic upgrade --sql`): no se editan a mano. |
 
 > **Recordatorio — cada cambio de estructura son TRES cosas, en el mismo commit:**
 > 1. una migración nueva en `backend/migraciones/versions/` (y el modelo en `backend/app/db/modelos.py`);
@@ -103,8 +103,8 @@ Para regresar: `alembic -c backend\alembic.ini downgrade 0003_login` regresa los
 ## C. Verificar la versión instalada
 
 ```sql
-SELECT version_num FROM nexora_alembic_version;           -- hoy: 0014_ia_proveedores
-SHOW TABLES LIKE 'nexora\_%';                             -- las 15 tablas + nexora_alembic_version
+SELECT version_num FROM nexora_alembic_version;           -- hoy: 0015_correos_vistos
+SHOW TABLES LIKE 'nexora\_%';                             -- las 16 tablas + nexora_alembic_version
 ```
 
 O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_alembic`, los registros por tabla y si falta alguna.
@@ -125,6 +125,7 @@ O con Nexora encendido: `http://localhost:8000/api/salud/db` muestra `revision_a
 | `0012_ia_llamadas` | La tabla `nexora_ia_llamadas`: un renglón por cada intento de llamada a la IA (también «Probar conexión» y la consulta de modelos) con proveedor, modelo, operación, intento, milisegundos, resultado, código de error, estado HTTP y tokens (`detalle`, JSON como LONGTEXT). Nunca guarda contenido de documentos, prompts, respuestas ni la API key. Sirve para medir la confiabilidad de cada modelo (Configuración de IA). Solo crea una tabla nueva: respaldo antes opcional (`mysqldump -u <usuario_dba> -p --single-transaction --default-character-set=utf8mb4 <base> nexora_alembic_version > respaldo_antes_0012.sql`). |
 | `0013_ia_modelos_descartados` | La tabla `nexora_ia_modelos_descartados`: los modelos de IA que respondieron 404 («no longer available to new users») o que ya no están en la lista del proveedor (retirados). Ya no se intentan en cada documento, tampoco después de reiniciar el backend. Se borran al guardar otra API key o cambiar de proveedor; una prueba de conexión correcta con un modelo lo quita. Solo crea una tabla nueva: respaldo antes opcional (`mysqldump -u <usuario_dba> -p --single-transaction --default-character-set=utf8mb4 <base> nexora_alembic_version > respaldo_antes_0013.sql`). |
 | `0014_ia_proveedores` | La tabla `nexora_ia_proveedores`: un renglón por proveedor de IA (por ahora `gemini`), uno solo activo, con la API key **cifrada** (Fernet, `NEXORA_LLAVE_CIFRADO`; nunca en texto plano), el modelo, los respaldos (JSON) y el estado de la llave (`sin_probar`, `ok` o `llave_invalida` cuando el proveedor responde 401/403: la pantalla muestra un aviso hasta corregirla). Lo que no está en la base lo pasa Nexora la primera vez que arranca en modo `db`: `backend/data/gemini_settings.json` queda como el renglón `gemini` activo y el archivo se renombra a `gemini_settings.json.migrado`. Usa la misma `NEXORA_LLAVE_CIFRADO` de siempre: con otra llave la key no se puede leer. Solo crea una tabla nueva: respaldo antes opcional (`mysqldump -u <usuario_dba> -p --single-transaction --default-character-set=utf8mb4 <base> nexora_alembic_version > respaldo_antes_0014.sql`). |
+| `0015_correos_vistos` | La tabla `nexora_correos_vistos`: qué correos ya abrió cada usuario **en Nexora** (no cambia las marcas de leído del buzón IMAP/Gmail), para que la insignia de Correos y el punto rojo cuenten los correos **pendientes** (no abiertos o «Sin extraer»). Un renglón por usuario, cuenta y correo (Message-ID; el índice único usa su SHA-256 en `huella`). `message_id = '*'` es un corte: lo recibido hasta esa fecha cuenta como visto («Marcar todos como vistos»); con `usuario_id = -1`, el corte inicial de la cuenta, que Nexora pone la primera vez que alguien abre Correos: los correos que ya existían empiezan como vistos. Solo crea una tabla nueva: respaldo antes opcional. |
 
 ## D. Cambiar el prefijo (cuando haya nombre final del producto)
 

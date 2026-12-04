@@ -108,7 +108,8 @@ export function CampanaAvisos() {
       }
       vistos.current = ids
     }
-    const consultar = () => { automaticoApi.estado().then(recibir).catch(() => { if (vivo) setEstado(null) }) }
+    // Se publica: la campanita lo recibe por el evento y la insignia de Correos también (en cualquier página).
+    const consultar = () => { automaticoApi.estado().then(publicarEstadoAutomatico).catch(() => { if (vivo) setEstado(null) }) }
     const alPublicar = (evento: Event) => recibir((evento as CustomEvent<EstadoAutomatico>).detail)
     consultar()
     const temporizador = window.setInterval(consultar, 60_000)

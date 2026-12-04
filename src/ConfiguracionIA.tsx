@@ -62,6 +62,12 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
     avisarEstadoIa(valor)
   }
 
+  /** Falló la llave GUARDADA: se vuelve a leer el estado para que el aviso permanente «Llave inválida» aparezca ya.
+   *  Una llave escrita en el campo que falla nunca pasa por aquí (la guardada no se tocó). */
+  const refrescarAvisoLlave = () => {
+    geminiApi.status().then((valor) => { setEstado(valor); onEstado?.(valor); avisarEstadoIa(valor) }).catch(() => undefined)
+  }
+
   useEffect(() => {
     geminiApi.status().then(aplicar).catch((error: unknown) => onError(mensaje(error, 'No se pudo leer la configuración de IA.')))
   }, [])
@@ -99,6 +105,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
       setRespaldos([0, 1].map((i) => { const id = config?.respaldos?.[i] ?? ''; return id && existe(id) ? id : '' }))
     } catch (error) {
       setErrorBusqueda(mensaje(error, 'No se pudo consultar la lista de modelos.'))
+      if (!apiKey.trim()) refrescarAvisoLlave()
     } finally { setOcupado(null) }
   }
 
@@ -109,6 +116,7 @@ export function SeccionConfiguracionIA({ onNotice, onError, onEstado }: Props) {
     try {
       const resultado = await geminiApi.probar(apiKey, id, proveedor)
       setPruebas((actual) => ({ ...actual, [id]: resultado }))
+      if (!resultado.ok && resultado.codigo === 'llave_invalida' && resultado.clave === 'guardada') refrescarAvisoLlave()
       // Una prueba correcta contra la API real quita «Sin verificar con una llave real».
       if (resultado.ok && config?.verificado === false) geminiApi.status(proveedor).then((nuevo) => setConfig((actual) => (actual && actual.proveedor === nuevo.proveedor ? { ...actual, verificado: nuevo.verificado } : actual))).catch(() => undefined)
     } catch (error) {
