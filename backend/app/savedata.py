@@ -271,7 +271,8 @@ class EnvioRequest(BaseModel):
     version_base: int = Field(ge=1)
     # Ya no se pide (la sucursal va como valor fijo en la estructura del cuerpo); se acepta por compatibilidad.
     sucursal: int | None = Field(default=None, ge=1, le=999_999_999)
-    articulo: str = Field(min_length=1, max_length=50)
+    # Opcional: no va en ningún cuerpo (solo queda en el historial del intento). Si viene, se valida.
+    articulo: str | None = Field(default=None, min_length=1, max_length=50)
     carga_inicial: bool = False
     confirmar_reenvio: bool = False
     # Solo después de que SaveData respondió que el registro ya no existe: se envía como alta nueva.
@@ -279,8 +280,8 @@ class EnvioRequest(BaseModel):
 
     @field_validator("articulo")
     @classmethod
-    def _articulo_limpio(cls, valor: str) -> str:
-        if valor != valor.strip() or not valor.strip():
+    def _articulo_limpio(cls, valor: str | None) -> str | None:
+        if valor is not None and (valor != valor.strip() or not valor.strip()):
             raise ValueError("El articulo no puede estar vacio ni tener espacios al inicio o al final.")
         return valor
 

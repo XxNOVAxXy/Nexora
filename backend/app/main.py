@@ -1260,7 +1260,8 @@ def _cabeceras_documento(data: bytes) -> dict[str, str]:
 class VistaPreviaEnvioRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    articulo: str = Field(min_length=1, max_length=50)
+    # Opcional: no va en ningún cuerpo.
+    articulo: str | None = Field(default=None, min_length=1, max_length=50)
     carga_inicial: bool = False
 
 
@@ -1473,7 +1474,7 @@ def vista_previa_envio(message_id: str, part_id: str, payload: VistaPreviaEnvioR
     _ids_validos(message_id, part_id)
     email = _email_de(message_id, part_id)
     try:
-        return envios.vista_previa(email, message_id, part_id, articulo=payload.articulo.strip(), carga_inicial=payload.carga_inicial)
+        return envios.vista_previa(email, message_id, part_id, articulo=(payload.articulo or "").strip(), carga_inicial=payload.carga_inicial)
     except NoSePuedeEnviar as error:
         raise _error_envio(error) from error
     except ExtraccionDanada as error:

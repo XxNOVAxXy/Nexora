@@ -7,7 +7,8 @@ import { ErrorApi, type EstadoExtraccion, type ExtraccionGuardada, type IntentoE
 
 import { API_URL } from './apiBase'
 
-export type DatosEnvio = { articulo: string; carga_inicial: boolean }
+/** ``articulo``: opcional (no va en ningún cuerpo; solo queda en el historial del intento). */
+export type DatosEnvio = { articulo?: string; carga_inicial: boolean }
 
 export type VistaPreviaEnvio = {
   /** Cuerpo exacto que se enviaría a SaveData. */

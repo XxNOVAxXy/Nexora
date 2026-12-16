@@ -424,6 +424,20 @@ class EnvioTests(unittest.TestCase):
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         self.assertIsNone(respuesta.json()["intento"]["sucursal"])
 
+    def test_el_articulo_es_opcional_y_no_cambia_el_cuerpo(self) -> None:
+        version = self.guardar()["version"]
+        con = self.api.post("/api/extracciones/m1/1/enviar/vista-previa", json={"articulo": "10000453"}).json()
+        sin = self.api.post("/api/extracciones/m1/1/enviar/vista-previa", json={"carga_inicial": False})
+        self.assertEqual(sin.status_code, 200, sin.text)
+        self.assertEqual(sin.json()["cuerpo"], con["cuerpo"])
+        # Si viene, se valida: vacío o con espacios alrededor sigue siendo 422.
+        for malo in ("", " 1000"):
+            self.assertEqual(self.api.post("/api/extracciones/m1/1/enviar", json={"version_base": version, "articulo": malo}).status_code, 422)
+        respuesta = self.api.post("/api/extracciones/m1/1/enviar", json={"version_base": version})
+        self.assertEqual(respuesta.status_code, 200, respuesta.text)
+        self.assertIsNone(respuesta.json()["intento"]["articulo"])
+        self.assertCuerpoCompleto(self.servidor.recibidos[-1]["cuerpo"])
+
 
 class ConfiguracionRealTests(unittest.TestCase):
     def test_el_servicio_real_lee_savedata_url_y_las_pruebas_nunca_lo_usan(self) -> None:

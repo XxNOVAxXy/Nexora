@@ -1549,8 +1549,9 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   useEffect(() => { vivo.current = true; return () => { vivo.current = false } }, [])
 
   // La sucursal ya no se captura: va como valor fijo en la estructura del cuerpo (Tipos de documento → Envío).
+  // El artículo es opcional: no va en ningún cuerpo, solo queda en el historial del intento.
   const articuloLimpio = articulo.trim()
-  const datosCompletos = articuloLimpio.length > 0 && articuloLimpio.length <= 50
+  const datosArticulo = articuloLimpio ? { articulo: articuloLimpio } : {}
   const version = guardado?.version ?? null
   const estado = guardado?.estado ?? null
 
@@ -1558,22 +1559,21 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
   useEffect(() => {
     setVista(null)
     setErrorVista(null)
-    if (!partId || version === null || !datosCompletos) return
+    if (!partId || version === null) return
     const controller = new AbortController()
     const temporizador = window.setTimeout(() => {
-      void savedataApi.vistaPrevia(messageId, partId, { articulo: articuloLimpio, carga_inicial: cargaInicial }, controller.signal)
+      void savedataApi.vistaPrevia(messageId, partId, { ...(articuloLimpio ? { articulo: articuloLimpio } : {}), carga_inicial: cargaInicial }, controller.signal)
         .then((valor) => { if (!controller.signal.aborted) setVista(valor) })
         .catch((error: unknown) => { if (!controller.signal.aborted) setErrorVista(error instanceof Error ? error.message : 'No se pudo generar la vista previa.') })
     }, 400)
     return () => { window.clearTimeout(temporizador); controller.abort() }
-  }, [messageId, partId, version, estado, articuloLimpio, cargaInicial, datosCompletos])
+  }, [messageId, partId, version, estado, articuloLimpio, cargaInicial])
 
   const motivosLocales = [
     !partId && 'El documento no tiene un identificador estable; ábrelo de nuevo desde Correos.',
     !guardado && 'Guarda la extracción antes de enviarla.',
     sinGuardar && 'Hay cambios sin guardar: guárdalos y marca el documento como revisado antes de enviar.',
     guardado && guardado.estado === 'borrador' && 'Solo se pueden enviar extracciones revisadas: marca el documento como revisado.',
-    !articuloLimpio && 'Captura el artículo (obligatorio).',
   ].filter((motivo): motivo is string => Boolean(motivo))
   const motivos = [...motivosLocales, ...(vista?.motivos ?? []).filter((motivo) => !motivo.startsWith('Solo se pueden enviar'))]
   const puedeEnviar = motivos.length === 0 && vista !== null && vista.version === version && !enviando && !eliminando
@@ -1584,7 +1584,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
     setConfirmandoAgregar(false)
     setEnviando(true)
     setResultado(null)
-    const respuesta = await ejecutarEnvio(() => savedataApi.enviar(messageId, partId, { version_base: version, articulo: articuloLimpio, carga_inicial: cargaInicial, confirmar_reenvio: confirmarReenvio, agregar_de_nuevo: agregarDeNuevo }))
+    const respuesta = await ejecutarEnvio(() => savedataApi.enviar(messageId, partId, { version_base: version, ...datosArticulo, carga_inicial: cargaInicial, confirmar_reenvio: confirmarReenvio, agregar_de_nuevo: agregarDeNuevo }))
     if (!vivo.current) return
     setEnviando(false)
     if (respuesta.extraccion) onActualizado(respuesta.extraccion)
@@ -1637,7 +1637,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
     <div className="grid gap-5 p-5 sm:p-6 xl:grid-cols-[minmax(0,.9fr)_minmax(360px,1.1fr)]">
       <div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Artículo (obligatorio)</span><input type="text" value={articulo} maxLength={50} onChange={(event) => setArticulo(event.target.value)} className="input" placeholder="Ej. 10000453" aria-required="true" /></label>
+          <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Artículo (opcional)</span><input type="text" value={articulo} maxLength={50} onChange={(event) => setArticulo(event.target.value)} className="input" placeholder="Ej. 10000453" /></label>
         </div>
         <label className="mt-4 flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={cargaInicial} onChange={(event) => setCargaInicial(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-coral focus:ring-coral" />CargaInicial</label>
         {vista && <dl className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">H · Total de abonos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.abonos}</dd></div><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">S · Total de cargos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.cargos}</dd></div></dl>}
@@ -1658,7 +1658,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
       </div>
       <div className="min-w-0">
         <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold text-ink">Vista previa del cuerpo exacto</h3><Code2 size={17} className="text-slate-400" /></div>
-        <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : datosCompletos ? (errorVista ? '—' : 'Generando vista previa…') : 'Captura el artículo para ver el cuerpo que se enviará.'}</pre>
+        <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : errorVista ? '—' : 'Generando vista previa…'}</pre>
         {vista && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer font-semibold">Ver el JSON interno con formato (solo lectura)</summary><pre className="scrollbar-thin mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-700">{JSON.stringify(vista.interno, null, 2)}</pre></details>}
         <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>{intento.sucursal != null && <>Sucursal {intento.sucursal} · </>}Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
       </div>
