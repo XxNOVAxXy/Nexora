@@ -448,8 +448,11 @@ class ServicioEnvio:
                  tipo_de: Callable[[str, dict[str, Any]], dict[str, Any] | None] = lambda _email, _documento: None,
                  registrar_evento: Callable[..., Any] | None = None, destino: Callable[[str, dict[str, Any]], Destino] | None = None,
                  hay_destino: Callable[[], bool] | None = None, destino_por_conector: Callable[[str, dict[str, Any]], Destino | None] | None = None,
-                 cliente_conector: Callable[..., Any] | None = None) -> None:
+                 cliente_conector: Callable[..., Any] | None = None,
+                 campos_catalogo: Callable[[str, dict[str, Any]], list[dict[str, Any]]] = lambda _email, _tipo: []) -> None:
         self.almacen = almacen
+        # Campos que la estructura del cuerpo también puede asignar (Aviso de siniestro: las plantillas del catálogo).
+        self.campos_catalogo = campos_catalogo
         # Conectores (Fase C3). Sin ``destino``: SAVEDATA_URL y ``cliente`` como siempre.
         self.destino = destino
         self.hay_destino = hay_destino
@@ -507,7 +510,9 @@ class ServicioEnvio:
             sistema = datos_sistema(documento, tipo)
             if actualizacion is not None:
                 sistema["actualizacion"] = actualizacion
-            resultado = armar_cuerpo(destino.estructura, normalizado, tipo=tipo, campos=campos_disponibles(tipo, configurados), sistema=sistema)
+            ids = {str(campo["id"]) for campo in configurados}
+            disponibles = [*configurados, *(campo for campo in self.campos_catalogo(email, tipo) if str(campo["id"]) not in ids)]
+            resultado = armar_cuerpo(destino.estructura, normalizado, tipo=tipo, campos=campos_disponibles(tipo, disponibles), sistema=sistema)
             preparado = {"interno": resultado["valor"], "cuerpo": cuerpo_final(resultado["valor"], destino.conector or {}, destino.raiz_xml), "totales": totales,
                          "faltantes": resultado["faltantes"], "vacios": resultado["vacios"], "advertencias": resultado["advertencias"], "actualizacion": sistema["actualizacion"]}
         if destino.conector is not None:

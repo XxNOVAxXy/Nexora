@@ -188,6 +188,15 @@ class CatalogoSiniestros:
     def listar(self, email: str) -> list[dict[str, Any]]:
         return [publico(entrada) for entrada in self.leer(email)]
 
+    def campos_plantillas(self, email: str) -> list[dict[str, Any]]:
+        """Los campos de la plantilla activa de cada tipo de siniestro, sin repetir id (un campo con el mismo nombre en
+        dos tipos ya comparte id). Es lo que la estructura del cuerpo del «Aviso de siniestro» puede asignar."""
+        campos: dict[str, dict[str, Any]] = {}
+        for entrada in self.leer(email):
+            for campo in campos_activos(entrada)[0]:
+                campos.setdefault(str(campo["id"]), campo)
+        return list(campos.values())
+
     def obtener(self, email: str, clave: str) -> dict[str, Any]:
         entrada = next((item for item in self.leer(email) if item["clave"] == clave), None)
         if entrada is None:

@@ -158,6 +158,44 @@ class Api(Base):
         self.assertEqual(self.api.put("/api/siniestros/sin-robo/version-activa", json={"version": 9}).status_code, 404)
         self.assertEqual(self.api.put("/api/siniestros/no-existe", json={"nombre": "X"}).status_code, 404)
 
+    def gmm(self) -> str:
+        clave = self.api.post("/api/siniestros", json={"nombre": "GMM", "palabras_clave": ["gastos medicos"]}).json()["tipo_siniestro"]["id"]
+        self.api.post(f"/api/siniestros/{clave}/versiones", json={"campos": ["Número de siniestro", "Póliza", "Nombres"]})
+        return clave
+
+    def test_la_estructura_del_cuerpo_del_aviso_asigna_los_campos_de_las_plantillas(self) -> None:
+        # Sin esto «Campo del documento» salía desactivado: el tipo AS no tiene campos propios, están en el catálogo.
+        self.gmm()
+        self.api.post("/api/siniestros/sin-colision/versiones", json={"campos": ["Póliza", "Conductor"]})
+        cuerpo = self.api.get(f"/api/tipos/{self.aviso()['id']}/cuerpo")
+        self.assertEqual(cuerpo.status_code, 200, cuerpo.text)
+        campos = cuerpo.json()["campos"]
+        # «Póliza» está en las dos plantillas con el mismo id: aparece una sola vez.
+        self.assertEqual([campo["nombre"] for campo in campos], ["Póliza", "Conductor", "Número de siniestro", "Nombres"])
+        self.assertEqual(len({campo["id"] for campo in campos}), len(campos))
+        self.assertTrue(all(campo["alcance"] == "documento" for campo in campos))
+
+    def test_el_envio_de_un_aviso_llena_los_campos_de_la_plantilla(self) -> None:
+        from backend.app.savedata import Destino, ServicioEnvio
+
+        self.gmm()
+        aviso = self.aviso()
+        campos = {campo["nombre"]: campo["id"] for campo in self.api.get(f"/api/tipos/{aviso['id']}/cuerpo").json()["campos"]}
+        estructura = {"propiedades": [
+            {"id": "n1", "nombre": "Poliza", "tipo": "valor", "origen": {"tipo": "campo", "campo": campos["Póliza"]}},
+            {"id": "n2", "nombre": "Siniestro", "tipo": "valor", "origen": {"tipo": "campo", "campo": campos["Número de siniestro"]}},
+        ]}
+        documento = {"messageId": "m-aviso", "partId": "cuerpo", "filename": "aviso.eml", "tipo_documento": {"tipo_id": aviso["id"], "codigo": "AS"},
+                     "resumen": {}, "transacciones": [],
+                     "campos_extra": [{"id": campos["Póliza"], "plantilla_id": campos["Póliza"], "nombre": "Póliza", "alcance": "documento", "valor": "POL-0001"},
+                                      {"id": campos["Número de siniestro"], "plantilla_id": campos["Número de siniestro"], "nombre": "Número de siniestro",
+                                       "alcance": "documento", "valor": "SIN-77"}]}
+        servicio = ServicioEnvio(main.almacen, lambda: "", tipo_de=lambda _email, _doc: aviso, campos_catalogo=main.envios.campos_catalogo)
+        destino = Destino({"id": "c1", "formato": "json", "envolver": False}, "http://127.0.0.1:9/x", [], estructura, "Documento", 1, None, aviso)
+        preparado = servicio._preparar(EMAIL, documento, destino, actualizacion=None)
+        self.assertEqual(preparado["interno"], {"Poliza": "POL-0001", "Siniestro": "SIN-77"})
+        self.assertEqual(preparado["advertencias"], [])
+
 
 class BaseDeDatos(unittest.TestCase):
     def test_repositorio_en_tablas_de_la_0010(self) -> None:

@@ -226,7 +226,8 @@ def _hay_destino() -> bool:
 envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lambda email: plantillas.efectiva(email), tipo_de=lambda email, documento: tipo_del_documento(email, documento),
                        registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs), destino=lambda email, documento: destino_del_documento(email, documento),
                        hay_destino=lambda: _hay_destino(),
-                       destino_por_conector=lambda clave, documento: _destino_conector(clave, None))
+                       destino_por_conector=lambda clave, documento: _destino_conector(clave, None),
+                       campos_catalogo=lambda email, tipo: _con_campos_catalogo(email, tipo, []))
 # Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20).
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
 # Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).
@@ -2007,8 +2008,24 @@ def _tipo_y_campos(email: str, tipo_id: str) -> tuple[dict[str, Any], list[dict[
         configurados = plantillas.efectiva(email)
     else:
         configurados, _numero = campos_version(tipo)
+        # Aviso de siniestro: sus campos son las plantillas del catálogo de tipos de siniestro, no los del tipo.
+        configurados = _con_campos_catalogo(email, tipo, list(configurados))
         tipo = {**tipo, "campos": configurados}
     return tipo, campos_disponibles(tipo, list(configurados))
+
+
+def _con_campos_catalogo(email: str, tipo: dict[str, Any] | None, configurados: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``configurados`` más los campos de las plantillas activas del catálogo de tipos de siniestro (sin repetir id), si
+    el tipo es el «Aviso de siniestro». Si el catálogo no se puede leer se quedan los del tipo (y se registra)."""
+    if not usa_catalogo(tipo):
+        return configurados
+    try:
+        del_catalogo = siniestros.campos_plantillas(email)
+    except Exception:
+        logger.exception("No se pudieron leer las plantillas de los tipos de siniestro")
+        return configurados
+    ids = {str(campo["id"]) for campo in configurados}
+    return [*configurados, *(campo for campo in del_catalogo if str(campo["id"]) not in ids)]
 
 
 def _documentos_del_tipo(email: str, tipo_id: str, limite: int = 30) -> list[dict[str, Any]]:
