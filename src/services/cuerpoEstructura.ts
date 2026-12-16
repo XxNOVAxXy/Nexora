@@ -137,6 +137,37 @@ export function desdeJsonEjemplo(texto: string): Estructura {
   return estructura
 }
 
+/** Ids de los campos asignados en cualquier parte del árbol. */
+export function camposAsignados(nodos: Nodo[]): Set<string> {
+  const usados = new Set<string>()
+  const recorrer = (lista: Nodo[]) => lista.forEach((nodo) => {
+    if (nodo.tipo === 'valor' && nodo.origen?.tipo === 'campo') usados.add(nodo.origen.campo)
+    recorrer(hijosDe(nodo))
+  })
+  recorrer(nodos)
+  return usados
+}
+
+/**
+ * «Agregar campos nuevos de la plantilla»: una propiedad al final de la raíz por cada campo «del documento» que aún no
+ * esté asignado en ningún lugar, con el nombre del campo y ya asignada a él. No cambia ni reordena lo que ya existe, y
+ * no agrega un campo si ya hay en la raíz una propiedad con ese nombre. Los de la sección repetible no se agregan (van
+ * dentro de una lista que la recorra).
+ */
+export function agregarCamposNuevos(estructura: Estructura, campos: CampoDisponible[]): { estructura: Estructura; agregados: string[] } {
+  const usados = camposAsignados(estructura.propiedades)
+  const nombres = new Set(estructura.propiedades.map((nodo) => nodo.nombre.trim()))
+  const nuevos: Nodo[] = []
+  for (const campo of campos) {
+    const nombre = campo.nombre.trim().slice(0, 100)
+    if (campo.alcance !== 'documento' || usados.has(campo.id) || !nombre || nombres.has(nombre)) continue
+    if (contarNodos(estructura.propiedades) + nuevos.length >= MAX_NODOS) break
+    nombres.add(nombre)
+    nuevos.push({ ...nuevoNodo('valor', nombre), origen: { tipo: 'campo', campo: campo.id } })
+  }
+  return { estructura: nuevos.length ? { propiedades: [...estructura.propiedades, ...nuevos] } : estructura, agregados: nuevos.map((nodo) => nodo.nombre) }
+}
+
 // --- Revisión -----------------------------------------------------------------------------------------------
 
 export type Problema = { id: string; ruta: string; texto: string; grave: boolean }

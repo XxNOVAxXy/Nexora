@@ -95,7 +95,39 @@ describe('Editor de la estructura del cuerpo', () => {
     // Versiones: cargar la v1 en el editor y usarla como activa.
     fireEvent.change(screen.getByLabelText('Versión de la estructura'), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Usar v1' }))
-    await waitFor(() => expect(cuerpos.activar).toHaveBeenCalledWith('tipo-poliza', 1))
+    await waitFor(() => expect(cuerpos.activar).toHaveBeenCalledWith('tipo-poliza', 1, null))
     expect(screen.getByTestId('version-activa-cuerpo').textContent).toBe('Versión activa: v1')
+  })
+
+  it('por tipo de siniestro: muestra la compartida de respaldo, agrega los campos nuevos de la plantilla y guarda en ESE tipo', async () => {
+    const aviso = { id: 'tipo-aviso', nombre: 'Aviso de siniestro', codigo: 'AS' }
+    cuerpos.obtener.mockResolvedValue({ ...base, respaldo: true, siniestro: 'sin-gmm', conector_id: 'conector-savedata',
+      estructura: { propiedades: [{ id: 'n1', nombre: 'nombre', tipo: 'valor', origen: { tipo: 'campo', campo: 'c-nombre' } }] },
+      campos: [...base.campos, { id: 'sc-poliza', nombre: 'Póliza', alcance: 'documento', grupo: 'Datos del documento' }] })
+    render(<EditorCuerpo tipo={aviso} siniestro={{ id: 'sin-gmm', nombre: 'GMM' }} {...avisos} />)
+    expect(await screen.findByText('Envío de «GMM»: conector y estructura del cuerpo')).toBeTruthy()
+    expect(cuerpos.obtener).toHaveBeenCalledWith('tipo-aviso', 'sin-gmm')
+    expect(screen.getByRole('note').textContent).toContain('todavía no tiene conector ni estructura propios')
+    // Respaldo: se puede guardar tal cual (crea la v1 del tipo de siniestro).
+    expect((screen.getByRole('button', { name: 'Guardar estructura' }) as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar campos nuevos de la plantilla' }))
+    expect(JSON.parse(vista())).toEqual({ nombre: '<Nombre>', Póliza: '<Póliza>' })
+    expect(avisos.onNotice).toHaveBeenCalledWith('Se agregaron 1 campo de la plantilla: Póliza. Guarda para crear la versión nueva.')
+    fireEvent.click(screen.getByRole('button', { name: 'Agregar campos nuevos de la plantilla' }))
+    expect(avisos.onNotice).toHaveBeenLastCalledWith('Todos los campos de la plantilla ya están en la estructura.')
+    cuerpos.guardar.mockImplementation(async (_id: string, datos: { estructura: unknown }) => ({ ...base, respaldo: false, siniestro: 'sin-gmm', conector_id: 'conector-savedata', estructura: datos.estructura, version_activa: 1, versiones: [{ numero: 1, nota: null, creado: null }], version_nueva: 1 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar estructura' }))
+    await waitFor(() => expect(cuerpos.guardar).toHaveBeenCalled())
+    const [tipoId, datos, siniestro] = cuerpos.guardar.mock.calls[0]
+    expect([tipoId, siniestro, datos.conector_id, datos.estructura.propiedades.map((nodo: { nombre: string }) => nodo.nombre)]).toEqual(['tipo-aviso', 'sin-gmm', 'conector-savedata', ['nombre', 'Póliza']])
+    await waitFor(() => expect(avisos.onNotice).toHaveBeenCalledWith('Estructura del cuerpo de «GMM» guardada como v1.'))
+    expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  it('el botón de campos nuevos solo aparece en un tipo de siniestro', async () => {
+    render(<EditorCuerpo tipo={tipo} {...avisos} />)
+    await screen.findByRole('button', { name: 'Pegar JSON de ejemplo' })
+    expect(screen.queryByRole('button', { name: 'Agregar campos nuevos de la plantilla' })).toBeNull()
+    expect(cuerpos.obtener).toHaveBeenCalledWith('tipo-poliza', null)
   })
 })

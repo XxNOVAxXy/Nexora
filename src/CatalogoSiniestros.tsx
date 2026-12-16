@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Check, Plus } from 'lucide-react'
 import { siniestrosApi, type TipoSiniestro } from './services/tiposDocumentoApi'
+import { EditorCuerpo } from './EditorCuerpo'
 
 type Avisos = { onNotice: (texto: string) => void; onError: (texto: string) => void }
 
@@ -13,7 +14,8 @@ const renglones = (texto: string) => [...new Set(texto.split('\n').map((linea) =
  * SINIESTRO, no por aseguradora. Cada tipo tiene palabras clave (asunto o cuerpo del correo), activo/inactivo y su
  * plantilla versionada. Sin plantilla, el primer aviso de ese tipo la crea como v1 con las etiquetas del correo.
  */
-export function CatalogoSiniestros({ onNotice, onError }: Avisos) {
+/** ``tipo``: el tipo de documento «Aviso de siniestro»; con él, cada tipo de siniestro muestra su propio envío (conector y estructura). */
+export function CatalogoSiniestros({ onNotice, onError, tipo }: Avisos & { tipo?: { id: string; nombre: string; codigo: string } }) {
   const [lista, setLista] = useState<TipoSiniestro[] | null>(null)
   const [elegido, setElegido] = useState<string | null>(null)
   const [nuevo, setNuevo] = useState(false)
@@ -61,6 +63,8 @@ export function CatalogoSiniestros({ onNotice, onError }: Avisos) {
             onActivar={async (numero) => {
               try { recibir(await siniestrosApi.activarVersion(actual.id, numero), `«${actual.nombre}» usa la v${numero}.`) } catch (error) { onError(mensaje(error, 'No se pudo cambiar la versión.')) }
             }} />
+          {/* Se vuelve a montar al cambiar la plantilla: «Campo del documento» ofrece los campos de la versión activa. */}
+          {tipo && <EditorCuerpo key={`cuerpo-${tipo.id}-${actual.id}-${actual.version_activa ?? 0}`} tipo={tipo} siniestro={{ id: actual.id, nombre: actual.nombre }} onNotice={onNotice} onError={onError} />}
         </div>}
     </>}
   </section>

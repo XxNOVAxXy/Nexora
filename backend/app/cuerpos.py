@@ -322,30 +322,44 @@ class AlmacenCuerpos:
         self.conector_existe = conector_existe
         self._lock = threading.RLock()
 
-    def _leer(self, cuenta: str, tipo_id: str) -> dict[str, Any]:
+    def _crudo(self, cuenta: str, tipo_id: str, siniestro: str) -> dict[str, Any] | None:
         from .repos.cuerpos import FaltaMigracionCuerpos
 
         try:
-            return self.repo.leer(cuenta, tipo_id) or vacio()
+            return self.repo.leer(cuenta, tipo_id, siniestro) if siniestro else self.repo.leer(cuenta, tipo_id)
         except FaltaMigracionCuerpos as error:
             raise CuerpoInvalido(str(error), 503, "falta_migracion") from error
 
-    def obtener(self, cuenta: str, tipo_id: str) -> dict[str, Any]:
-        """Configuración con la estructura activa (``estructura``) y la lista de versiones (sin sus árboles)."""
-        datos = self._leer(cuenta, tipo_id)
+    def _escribir(self, cuenta: str, tipo_id: str, datos: dict[str, Any], siniestro: str) -> None:
+        if siniestro:
+            self.repo.escribir(cuenta, tipo_id, datos, siniestro)
+        else:
+            self.repo.escribir(cuenta, tipo_id, datos)
+
+    def propio(self, cuenta: str, tipo_id: str, siniestro: str) -> bool:
+        """Aviso de siniestro: si el tipo de siniestro ya tiene su propia configuración (conector o estructura)."""
+        return self._crudo(cuenta, tipo_id, siniestro) is not None
+
+    def _leer(self, cuenta: str, tipo_id: str, siniestro: str = "") -> dict[str, Any]:
+        return self._crudo(cuenta, tipo_id, siniestro) or vacio()
+
+    def obtener(self, cuenta: str, tipo_id: str, siniestro: str = "") -> dict[str, Any]:
+        """Configuración con la estructura activa (``estructura``) y la lista de versiones (sin sus árboles). ``siniestro``:
+        la del tipo de siniestro en el Aviso de siniestro (vacío = la del tipo de documento)."""
+        datos = self._leer(cuenta, tipo_id, siniestro)
         activa = next((version for version in datos["versiones"] if version["numero"] == datos.get("version_activa")), None)
         return {"conector_id": datos.get("conector_id"), "raiz_xml": datos.get("raiz_xml") or "Documento", "version_activa": datos.get("version_activa"),
                 "estructura": (activa or {}).get("estructura") or {"propiedades": []},
                 "versiones": [{"numero": version["numero"], "nota": version.get("nota"), "creado": version.get("creado")} for version in datos["versiones"]]}
 
-    def version(self, cuenta: str, tipo_id: str, numero: int) -> dict[str, Any]:
-        datos = self._leer(cuenta, tipo_id)
+    def version(self, cuenta: str, tipo_id: str, numero: int, siniestro: str = "") -> dict[str, Any]:
+        datos = self._leer(cuenta, tipo_id, siniestro)
         elegida = next((version for version in datos["versiones"] if version["numero"] == numero), None)
         if elegida is None:
             raise CuerpoInvalido(f"No existe la versión v{numero}.", 404, "version_no_existe")
         return elegida
 
-    def guardar(self, cuenta: str, tipo_id: str, solicitud: CuerpoRequest) -> dict[str, Any]:
+    def guardar(self, cuenta: str, tipo_id: str, solicitud: CuerpoRequest, siniestro: str = "") -> dict[str, Any]:
         """Guarda conector y raíz; si la estructura cambió (o no había), crea la versión siguiente y la deja activa."""
         from .repos.cuerpos import FaltaMigracionCuerpos
 
@@ -353,7 +367,7 @@ class AlmacenCuerpos:
             raise CuerpoInvalido("El conector elegido ya no existe.", 422, "conector_no_existe")
         estructura = normalizar(solicitud.estructura)
         with self._lock:
-            datos = self._leer(cuenta, tipo_id)
+            datos = self._leer(cuenta, tipo_id, siniestro)
             activa = next((version for version in datos["versiones"] if version["numero"] == datos.get("version_activa")), None)
             nueva = None
             if activa is None or json.dumps(activa["estructura"], sort_keys=True) != json.dumps(estructura, sort_keys=True):
@@ -366,21 +380,21 @@ class AlmacenCuerpos:
             datos["conector_id"] = solicitud.conector_id
             datos["raiz_xml"] = solicitud.raiz_xml
             try:
-                self.repo.escribir(cuenta, tipo_id, datos)
+                self._escribir(cuenta, tipo_id, datos, siniestro)
             except KeyError as error:
                 raise CuerpoInvalido("El conector elegido ya no existe.", 422, "conector_no_existe") from error
             except FaltaMigracionCuerpos as error:
                 raise CuerpoInvalido(str(error), 503, "falta_migracion") from error
-        return {**self.obtener(cuenta, tipo_id), "version_nueva": nueva["numero"] if nueva else None}
+        return {**self.obtener(cuenta, tipo_id, siniestro), "version_nueva": nueva["numero"] if nueva else None}
 
-    def activar(self, cuenta: str, tipo_id: str, numero: int) -> dict[str, Any]:
+    def activar(self, cuenta: str, tipo_id: str, numero: int, siniestro: str = "") -> dict[str, Any]:
         with self._lock:
-            datos = self._leer(cuenta, tipo_id)
+            datos = self._leer(cuenta, tipo_id, siniestro)
             if not any(version["numero"] == numero for version in datos["versiones"]):
                 raise CuerpoInvalido(f"No existe la versión v{numero}.", 404, "version_no_existe")
             datos["version_activa"] = numero
-            self.repo.escribir(cuenta, tipo_id, datos)
-        return self.obtener(cuenta, tipo_id)
+            self._escribir(cuenta, tipo_id, datos, siniestro)
+        return self.obtener(cuenta, tipo_id, siniestro)
 
     def usos(self, conector_id: str) -> list[tuple[str, str]]:
         from .repos.cuerpos import FaltaMigracionCuerpos

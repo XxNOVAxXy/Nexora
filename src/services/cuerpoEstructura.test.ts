@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { agregarNodo, aXml, buscar, cambiarNodo, conMarcadores, desdeJsonEjemplo, moverNodo, nuevoNodo, quitarNodo, revisar, type CampoDisponible, type Estructura, type Nodo } from './cuerpoEstructura'
+import { agregarCamposNuevos, agregarNodo, aXml, buscar, cambiarNodo, conMarcadores, desdeJsonEjemplo, moverNodo, nuevoNodo, quitarNodo, revisar, type CampoDisponible, type Estructura, type Nodo } from './cuerpoEstructura'
 
 const campos: CampoDisponible[] = [
   { id: 'c-nombre', nombre: 'Nombre', alcance: 'documento', grupo: 'Datos del documento' },
@@ -69,5 +69,24 @@ describe('estructura del cuerpo', () => {
     expect(de('3').map(([grave]) => grave)).toEqual([true, true])
     expect(de('5')).toEqual([])
     expect(de('6')[0][0]).toBe(true)
+  })
+
+  it('agregar campos nuevos de la plantilla: solo los que faltan, al final, sin pisar lo ya asignado', () => {
+    const plantilla: CampoDisponible[] = [...campos, { id: 'c-poliza', nombre: 'Póliza', alcance: 'documento', grupo: 'Datos del documento' },
+      { id: 'c-fecha', nombre: 'Fecha', alcance: 'documento', grupo: 'Datos del documento' }]
+    const actual: Estructura = { propiedades: [
+      valor('1', 'nombre_asegurado', { tipo: 'campo', campo: 'c-nombre' }, true),
+      { id: '2', nombre: 'Datos', tipo: 'objeto', propiedades: [valor('3', 'num_poliza', { tipo: 'campo', campo: 'c-poliza' })] },
+      valor('4', 'Fecha', { tipo: 'fijo', valor: 'hoy', tipo_valor: 'texto' }),
+    ] }
+    const { estructura, agregados } = agregarCamposNuevos(actual, plantilla)
+    // Nombre y Póliza ya están asignados (aunque sea anidado); «Fecha» ya existe como nombre; Cobertura es de la sección.
+    expect(agregados).toEqual([])
+    expect(estructura).toBe(actual)
+    const otro = agregarCamposNuevos({ propiedades: actual.propiedades.slice(0, 2) }, plantilla)
+    expect(otro.agregados).toEqual(['Fecha'])
+    expect(otro.estructura.propiedades.slice(0, 2)).toEqual(actual.propiedades.slice(0, 2))
+    expect(otro.estructura.propiedades[2]).toMatchObject({ nombre: 'Fecha', tipo: 'valor', origen: { tipo: 'campo', campo: 'c-fecha' } })
+    expect(agregarCamposNuevos({ propiedades: [] }, plantilla).agregados).toEqual(['Nombre', 'Póliza', 'Fecha'])
   })
 })

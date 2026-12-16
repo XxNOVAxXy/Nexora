@@ -259,11 +259,12 @@ class Conector(Base):
 
 
 class Cuerpo(Base):
-    """Alembic 0009: por cada tipo de documento (de una cuenta), su conector y la versión activa de la estructura del cuerpo."""
+    """Alembic 0009: por cada tipo de documento (de una cuenta), su conector y la versión activa de la estructura del cuerpo.
+    Alembic 0016: en el Aviso de siniestro, además una por cada tipo de siniestro (``siniestro``; '' = la compartida)."""
 
     __tablename__ = tabla("cuerpos")
     __table_args__ = (
-        UniqueConstraint("cuenta", "tipo_id", name=nombre("uq_cuerpos_tipo")),
+        UniqueConstraint("cuenta", "tipo_id", "siniestro", name=nombre("uq_cuerpos_tipo_siniestro")),
         Index(nombre("ix_cuerpos_conector"), "conector_id"),
         {"comment": "Nexora: estructura del cuerpo que se envía por cada tipo de documento (conector y versión activa)"},
     )
@@ -271,6 +272,8 @@ class Cuerpo(Base):
     id: Mapped[int] = mapped_column(IdGrande, primary_key=True, autoincrement=True, comment="Identificador del renglón")
     cuenta: Mapped[str] = mapped_column(String(191), nullable=False, comment="Correo de la cuenta dueña de los tipos de documento")
     tipo_id: Mapped[str] = mapped_column(String(40), nullable=False, comment="Id del tipo de documento (tipo-ec, tipo-…)")
+    siniestro: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("''"),
+                                           comment="Aviso de siniestro: clave del tipo de siniestro (sin-gmm…); vacío = la estructura del tipo de documento (compartida)")
     conector_id: Mapped[int | None] = mapped_column(IdGrande, ForeignKey(f"{tabla('conectores')}.id", name=nombre("fk_cuerpos_conector")), nullable=True,
                                                     comment="Conector al que se envían los documentos de este tipo (nexora_conectores.id); NULL = sin elegir")
     raiz_xml: Mapped[str] = mapped_column(String(60), nullable=False, server_default=text("'Documento'"), comment="Etiqueta raíz cuando el conector manda XML")

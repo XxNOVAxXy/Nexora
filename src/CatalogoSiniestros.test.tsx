@@ -11,6 +11,9 @@ vi.mock('./services/tiposDocumentoApi', async (importOriginal) => {
   return { ...real, siniestrosApi: { listar: listarMock, crear: crearMock, editar: editarMock, nuevaVersion: versionMock, activarVersion: activarMock } }
 })
 
+// El bloque de envío de cada tipo de siniestro (EditorCuerpo tiene sus propias pruebas).
+vi.mock('./EditorCuerpo', () => ({ EditorCuerpo: (props: { tipo: { id: string }; siniestro?: { id: string; nombre: string } }) => <div data-testid="envio-siniestro">{props.tipo.id}|{props.siniestro?.id}|{props.siniestro?.nombre}</div> }))
+
 const { CatalogoSiniestros } = await import('./CatalogoSiniestros')
 
 const campo = (nombre: string) => ({ id: `sc-${nombre}`, nombre, origen: 'ia' as const, alcance: 'documento' as const })
@@ -48,5 +51,20 @@ describe('Catálogo de tipos de siniestro', () => {
     expect((screen.getByLabelText('Activo') as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByLabelText('Palabras clave del tipo de siniestro')).toBeNull()
     expect(screen.getByText(/el primer aviso de este tipo la crea como v1/)).toBeTruthy()
+  })
+
+  it('con el tipo «Aviso de siniestro», cada tipo de siniestro muestra SU bloque de envío', async () => {
+    listarMock.mockResolvedValue({ tipos_siniestro: [COLISION, SIN_CLASIFICAR] })
+    render(<CatalogoSiniestros tipo={{ id: 'tipo-aviso', nombre: 'Aviso de siniestro', codigo: 'AS' }} onNotice={vi.fn()} onError={vi.fn()} />)
+    expect((await screen.findByTestId('envio-siniestro')).textContent).toBe('tipo-aviso|sin-colision|Colisión')
+    fireEvent.click(screen.getByRole('button', { name: /Sin clasificar/ }))
+    await waitFor(() => expect(screen.getByTestId('envio-siniestro').textContent).toBe('tipo-aviso|sin-sin-clasificar|Sin clasificar'))
+  })
+
+  it('sin el tipo de documento no muestra bloque de envío', async () => {
+    listarMock.mockResolvedValue({ tipos_siniestro: [COLISION] })
+    render(<CatalogoSiniestros onNotice={vi.fn()} onError={vi.fn()} />)
+    await screen.findByText('v1 · 2 campos')
+    expect(screen.queryByTestId('envio-siniestro')).toBeNull()
   })
 })

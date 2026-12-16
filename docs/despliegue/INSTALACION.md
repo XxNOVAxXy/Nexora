@@ -85,7 +85,7 @@ ejemplo). Si se pierde, las contraseñas IMAP, los tokens y los secretos de dobl
   ```powershell
   .\.venv\Scripts\alembic -c backend\alembic.ini current        # versión instalada
   .\.venv\Scripts\alembic -c backend\alembic.ini upgrade head   # aplica lo pendiente
-  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0007_usuarios_correo)
+  .\.venv\Scripts\alembic -c backend\alembic.ini current        # debe decir la última (0016_cuerpos_por_siniestro)
   ```
 
 Si antes usabas `NEXORA_ALMACEN=json` y quieres llevar los datos a la base: `scripts/importar_json_a_db.py`.
@@ -192,7 +192,9 @@ sudo -u nexora .venv/bin/python scripts/acceso_emergencia.py superadmin admin@em
 2. Trae el código nuevo (`git pull` o copia de la carpeta, sin pisar `.env`, `backend/data/` ni `storage/`).
 3. Dependencias: `.\.venv\Scripts\pip install -r backend\requirements.txt`.
 4. Base de datos: si la versión trae migraciones nuevas, aplícalas (sección 4: `alembic upgrade head` o los scripts
-   nuevos de `docs/db/actualizaciones/`).
+   nuevos de `docs/db/actualizaciones/`). Algunas migraciones también pasan datos y solo lo hacen con
+   `alembic upgrade head` en el servidor de Nexora (lo dice la tabla de versiones de `docs/db/LEEME.md`; por ejemplo la
+   0016 copia la estructura del Aviso de siniestro a cada tipo de siniestro).
 5. Frontend: `npm ci` y `npm run build`.
 6. Reinicia el backend (`nssm restart NexoraBackend` o `sudo systemctl restart nexora-backend`).
    Apache no necesita reiniciarse salvo que cambie `nexora.conf`.

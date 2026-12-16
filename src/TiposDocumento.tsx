@@ -381,10 +381,11 @@ function DetalleTipo({ tipo, tipos, onTipos, onNotice, onError, editorEstadoDeCu
     {tipo.contable ? editorEstadoDeCuenta ?? null
       : tipo.catalogo_siniestros
         // Aviso de siniestro: los campos son la plantilla de cada tipo de siniestro (catálogo, solo administradores).
-        ? esAdmin(estado) ? <CatalogoSiniestros onNotice={onNotice} onError={onError} />
+        ? esAdmin(estado) ? <CatalogoSiniestros tipo={tipo} onNotice={onNotice} onError={onError} />
           : <section className="panel p-5 text-xs text-slate-500" aria-label="Tipos de siniestro">Los campos del aviso dependen del tipo de siniestro. Solo un administrador edita el catálogo de tipos de siniestro.</section>
         : <EditorCamposTipo tipo={tipo} onTipos={onTipos} onNotice={onNotice} onError={onError} />}
-    <EditorCuerpo key={`cuerpo-${tipo.id}`} tipo={tipo} onNotice={onNotice} onError={onError} />
+    {/* Aviso de siniestro: esta es la compartida (respaldo); cada tipo de siniestro tiene la suya en «Tipos de siniestro». */}
+    <EditorCuerpo key={`cuerpo-${tipo.id}`} tipo={tipo} compartida={Boolean(tipo.catalogo_siniestros)} onNotice={onNotice} onError={onError} />
   </div>
 }
 

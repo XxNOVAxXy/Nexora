@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import logging
+import re
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -41,6 +42,7 @@ from . import migracion_savedata
 from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
 from .repos.siniestros import FaltaMigracionSiniestros
 from .siniestros import CatalogoSiniestros, PlantillaSiniestroRequest, SiniestroInvalido, TipoSiniestroRequest, extraer_aviso, usa_catalogo
+from .siniestros import campos_activos as campos_activos_siniestro
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
 from .savedata import Destino, EnvioRequest, NoSePuedeEnviar, ServicioEnvio, eliminar_de_savedata, historial_envios
@@ -195,13 +197,32 @@ def _destino_por_defecto(tipo: dict[str, Any] | None) -> Destino:
     return _destino_conector(clave, tipo)
 
 
+def _siniestro_de(documento: dict[str, Any]) -> str:
+    """Clave del tipo de siniestro con que se extrajo un aviso ('' si no tiene)."""
+    return str((((documento.get("tipo_documento") or {}).get("siniestro")) or {}).get("id") or "")
+
+
+def _cuerpo_del_documento(email: str, tipo_id: str, tipo: dict[str, Any] | None, documento: dict[str, Any]) -> dict[str, Any]:
+    """La configuración del cuerpo con que se manda el documento. Aviso de siniestro: la de su tipo de siniestro; lo que
+    ese tipo no tenga (conector o estructura) sale de la compartida del Aviso de siniestro (respaldo)."""
+    compartido = cuerpos.obtener(email, tipo_id)
+    clave = _siniestro_de(documento)
+    if not clave or not usa_catalogo(tipo) or not cuerpos.propio(email, tipo_id, clave):
+        return compartido
+    propio = cuerpos.obtener(email, tipo_id, clave)
+    con_estructura = bool(propio.get("version_activa")) and bool((propio.get("estructura") or {}).get("propiedades"))
+    elegido = propio if con_estructura else {**propio, **{llave: compartido[llave] for llave in ("estructura", "version_activa", "raiz_xml")}}
+    return {**elegido, "conector_id": propio.get("conector_id") or compartido.get("conector_id")}
+
+
 def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
     """Conector y estructura del tipo del documento. Sin conector elegido: el «Por defecto» con el formato de siempre. Con
-    conector pero sin estructura guardada: ese conector con el formato de siempre."""
+    conector pero sin estructura guardada: ese conector con el formato de siempre. Aviso de siniestro: los de su tipo de
+    siniestro (con la compartida de respaldo)."""
     tipo = tipo_del_documento(email, documento)
     tipo_id = (tipo or {}).get("id") or TIPO_EC_ID
     try:
-        cuerpo = cuerpos.obtener(email, tipo_id)
+        cuerpo = _cuerpo_del_documento(email, tipo_id, tipo, documento)
     except CuerpoInvalido:
         logger.exception("No se pudo leer la estructura del cuerpo de %s", tipo_id)
         cuerpo = None
@@ -2029,10 +2050,12 @@ def _con_campos_catalogo(email: str, tipo: dict[str, Any] | None, configurados: 
     return [*configurados, *(campo for campo in del_catalogo if str(campo["id"]) not in ids)]
 
 
-def _documentos_del_tipo(email: str, tipo_id: str, limite: int = 30) -> list[dict[str, Any]]:
-    """Extracciones guardadas de este tipo, para la vista previa con datos reales (más recientes primero)."""
+def _documentos_del_tipo(email: str, tipo_id: str, limite: int = 30, *, siniestro: str = "") -> list[dict[str, Any]]:
+    """Extracciones guardadas de este tipo, para la vista previa con datos reales (más recientes primero). ``siniestro``:
+    solo los avisos de ese tipo de siniestro."""
     lista = [entrada for entrada in almacen.listar(email)
-             if ((entrada.get("tipo_documento") or {}).get("tipo_id") or TIPO_EC_ID) == tipo_id]
+             if ((entrada.get("tipo_documento") or {}).get("tipo_id") or TIPO_EC_ID) == tipo_id
+             and (not siniestro or _siniestro_de(entrada) == siniestro)]
     lista.sort(key=lambda entrada: entrada.get("actualizado") or entrada.get("creado") or "", reverse=True)
     return [{"messageId": entrada["messageId"], "partId": entrada["partId"], "filename": entrada.get("filename", ""), "estado": entrada.get("estado"),
              "actualizado": entrada.get("actualizado")} for entrada in lista[:limite]]
@@ -2083,34 +2106,64 @@ def activar_version_siniestro(clave: str, payload: VersionActivaRequest) -> dict
     return _catalogo(lambda email: siniestros.activar_version(email, clave, payload.version))
 
 
+_CLAVE_SINIESTRO = re.compile(r"^[a-z0-9-]{1,40}$")
+
+
+def _siniestro_pedido(email: str, tipo: dict[str, Any], siniestro: str | None) -> tuple[str, list[dict[str, Any]]]:
+    """(clave, campos de su plantilla activa) del tipo de siniestro pedido en ``?siniestro=``; ('', []) si no se pidió.
+    Solo el «Aviso de siniestro» tiene estructura por tipo de siniestro, y el tipo de siniestro debe existir."""
+    if not siniestro:
+        return "", []
+    if not usa_catalogo(tipo) or not _CLAVE_SINIESTRO.match(siniestro):
+        raise HTTPException(status_code=422, detail="Solo el Aviso de siniestro tiene estructura por tipo de siniestro.")
+    try:
+        entrada = siniestros.obtener(email, siniestro)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="El tipo de siniestro ya no existe.") from error
+    except FaltaMigracionSiniestros as error:
+        raise _error_siniestros(error) from error
+    return siniestro, campos_activos_siniestro(entrada)[0]
+
+
 @app.get("/api/tipos/{tipo_id}/cuerpo")
-def obtener_cuerpo(tipo_id: str) -> dict[str, Any]:
+def obtener_cuerpo(tipo_id: str, siniestro: str | None = None) -> dict[str, Any]:
+    """Conector, estructura activa y versiones del tipo. Con ``?siniestro=<clave>`` (Aviso de siniestro), los de ese tipo
+    de siniestro y solo los campos de su plantilla; si aún no tiene configuración propia (``respaldo``), la compartida."""
     email = _cuenta_actual()
     tipo, campos = _tipo_y_campos(email, tipo_id)
+    clave, de_la_plantilla = _siniestro_pedido(email, tipo, siniestro)
     try:
-        cuerpo = cuerpos.obtener(email, tipo_id)
+        respaldo = bool(clave) and not cuerpos.propio(email, tipo_id, clave)
+        cuerpo = {**cuerpos.obtener(email, tipo_id), "version_activa": None, "versiones": []} if respaldo else cuerpos.obtener(email, tipo_id, clave)
     except CuerpoInvalido as error:
         raise _error_cuerpo(error) from error
+    if clave:
+        campos = campos_disponibles(tipo, de_la_plantilla)
     return {**cuerpo, "campos": campos, "seccion": (tipo.get("seccion") or {}).get("nombre"), "contable": bool(tipo.get("contable")),
-            "datos_sistema": [{"id": clave, "nombre": nombre} for clave, nombre in DATOS_SISTEMA.items()], "documentos": _documentos_del_tipo(email, tipo_id)}
+            "datos_sistema": [{"id": clave_dato, "nombre": nombre} for clave_dato, nombre in DATOS_SISTEMA.items()],
+            "documentos": _documentos_del_tipo(email, tipo_id, siniestro=clave), "siniestro": clave or None, "respaldo": respaldo}
 
 
 @app.put("/api/tipos/{tipo_id}/cuerpo")
-def guardar_cuerpo(tipo_id: str, payload: CuerpoRequest) -> dict[str, Any]:
-    """Guarda el conector y la estructura; si la estructura cambió crea la versión siguiente (v1, v2…) y la deja activa."""
+def guardar_cuerpo(tipo_id: str, payload: CuerpoRequest, siniestro: str | None = None) -> dict[str, Any]:
+    """Guarda el conector y la estructura; si la estructura cambió crea la versión siguiente (v1, v2…) y la deja activa.
+    Con ``?siniestro=<clave>``, la del tipo de siniestro (la primera vez crea su v1, aunque sea igual a la compartida)."""
     email = _cuenta_actual()
-    _tipo_y_campos(email, tipo_id)
+    tipo, _campos = _tipo_y_campos(email, tipo_id)
+    clave, _plantilla = _siniestro_pedido(email, tipo, siniestro)
     try:
-        return cuerpos.guardar(email, tipo_id, payload)
+        return {**cuerpos.guardar(email, tipo_id, payload, clave), "siniestro": clave or None, "respaldo": False}
     except (CuerpoInvalido, ConectorInvalido) as error:
         raise _error_cuerpo(error) from error
 
 
 @app.get("/api/tipos/{tipo_id}/cuerpo/versiones/{numero}")
-def version_cuerpo(tipo_id: str, numero: int) -> dict[str, Any]:
+def version_cuerpo(tipo_id: str, numero: int, siniestro: str | None = None) -> dict[str, Any]:
     email = _cuenta_actual()
+    tipo, _campos = _tipo_y_campos(email, tipo_id)
+    clave, _plantilla = _siniestro_pedido(email, tipo, siniestro)
     try:
-        return cuerpos.version(email, tipo_id, numero)
+        return cuerpos.version(email, tipo_id, numero, clave)
     except CuerpoInvalido as error:
         raise _error_cuerpo(error) from error
 
@@ -2120,10 +2173,12 @@ class VersionActivaCuerpoRequest(BaseModel):
 
 
 @app.put("/api/tipos/{tipo_id}/cuerpo/version-activa")
-def activar_version_cuerpo(tipo_id: str, payload: VersionActivaCuerpoRequest) -> dict[str, Any]:
+def activar_version_cuerpo(tipo_id: str, payload: VersionActivaCuerpoRequest, siniestro: str | None = None) -> dict[str, Any]:
     email = _cuenta_actual()
+    tipo, _campos = _tipo_y_campos(email, tipo_id)
+    clave, _plantilla = _siniestro_pedido(email, tipo, siniestro)
     try:
-        return cuerpos.activar(email, tipo_id, payload.numero)
+        return {**cuerpos.activar(email, tipo_id, payload.numero, clave), "siniestro": clave or None, "respaldo": False}
     except CuerpoInvalido as error:
         raise _error_cuerpo(error) from error
 
