@@ -7,12 +7,13 @@ import { geminiApi, type GeminiStatus, type ModelosEncontrados, type PruebaConex
 export const PROVEEDORES_IA = [
   { id: 'gemini', nombre: 'Google Gemini', disponible: true },
   { id: 'anthropic', nombre: 'Claude (Anthropic)', disponible: true },
+  { id: 'openai', nombre: 'OpenAI', disponible: true },
 ] as const
 const nombreProveedor = (id: string | undefined) => PROVEEDORES_IA.find((p) => p.id === id)?.nombre ?? id ?? ''
 
 export const MAX_RESPALDOS = 2
 /** Una prueba que falla con estos códigos no se puede guardar: la key o el modelo no sirven (no es algo pasajero). */
-const BLOQUEAN = new Set(['llave_invalida', 'authentication', 'model_unavailable', 'parametros_no_soportados', 'version_api', 'sin_llave'])
+const BLOQUEAN = new Set(['llave_invalida', 'authentication', 'model_unavailable', 'parametros_no_soportados', 'version_api', 'region_no_soportada', 'sin_llave'])
 
 const mensaje = (error: unknown, otro: string) => (error instanceof Error ? error.message : otro)
 

@@ -16,7 +16,7 @@ export type PruebaModelo = {
 }
 
 export type GeminiStatus = {
-  /** Proveedor de IA ("gemini" o "anthropic"). */
+  /** Proveedor de IA ("gemini", "anthropic" u "openai"). */
   proveedor?: string
   /** Si este proveedor es el activo (uno solo a la vez). */
   activo?: boolean
