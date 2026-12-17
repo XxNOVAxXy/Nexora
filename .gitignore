@@ -16,3 +16,9 @@ respaldo_*.sql
 
 # Correos de ejemplo: traen datos reales (nombres, pólizas). Nunca al repo.
 *.eml
+
+# Copias y respaldos de .env (nunca subir)
+*.env
+*copia*.env
+.env.*
+!.env.example
