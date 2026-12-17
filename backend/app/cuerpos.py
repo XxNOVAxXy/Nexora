@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal
 
@@ -171,6 +172,8 @@ class _Contexto:
         # Propiedades con origen "campo" que quedaron vacías (null), obligatorias o no: el historial de envíos las muestra.
         self.vacios: list[str] = []
         self.advertencias: list[str] = []
+        # Ids de los campos del documento que alguna propiedad usa (con o sin valor).
+        self.usados: set[str] = set()
         extras = [campo for campo in documento.get("campos_extra") or [] if isinstance(campo, dict)]
         # Campo de la configuración (id) → campo del documento (su id puede ser otro; lo liga plantilla_id).
         self.del_documento: dict[str, dict[str, Any]] = {}
@@ -217,8 +220,11 @@ def _valor_campo(contexto: _Contexto, campo_id: str, fila: dict[str, Any] | None
         if campo_id.startswith("mov."):
             return _texto(fila.get(campo_id.split(".", 1)[1]))
         del_documento = contexto.del_documento.get(campo_id)
+        contexto.usados.add(str(del_documento["id"]) if del_documento else campo_id)
         return _texto((fila.get("extras") or {}).get(del_documento["id"] if del_documento else campo_id))
     del_documento = contexto.del_documento.get(campo_id)
+    if del_documento:
+        contexto.usados.add(str(del_documento["id"]))
     return _texto(del_documento.get("valor")) if del_documento else None
 
 
@@ -262,13 +268,47 @@ def _evaluar(nodo: Nodo, contexto: _Contexto, fila: dict[str, Any] | None, ruta:
     return valor
 
 
+def llave_de(nombre: str) -> str:
+    """Llave para el cuerpo a partir del nombre de un campo: minúsculas, sin acentos, con guiones bajos
+    («Color del vehículo» → «color_del_vehiculo»). Si empieza con número lleva «campo_» (válida también en XML)."""
+    sin_acentos = "".join(letra for letra in unicodedata.normalize("NFKD", str(nombre)) if not unicodedata.combining(letra))
+    llave = re.sub(r"[^a-z0-9]+", "_", sin_acentos.lower()).strip("_")[:60] or "campo"
+    return f"campo_{llave}" if llave[0].isdigit() else llave
+
+
+def _agregar_sin_asignar(valor: dict[str, Any], contexto: _Contexto) -> list[dict[str, Any]]:
+    """Los datos del documento con valor que ninguna propiedad usa van al final de la raíz, sin pisar nada: si la llave
+    ya existe se agrega con sufijo (_2, _3…) y queda una advertencia."""
+    agregados: list[dict[str, Any]] = []
+    for campo in contexto.documento.get("campos_extra") or []:
+        if not isinstance(campo, dict) or campo.get("alcance") != "documento" or str(campo.get("id")) in contexto.usados:
+            continue
+        texto = _texto(campo.get("valor"))
+        if texto is None:
+            continue
+        nombre = str(campo.get("nombre") or campo.get("id"))
+        base = llave_de(nombre)
+        llave, numero = base, 1
+        while llave in valor:
+            numero += 1
+            llave = f"{base}_{numero}"
+        if llave != base:
+            contexto.advertir(f"«{nombre}» se agregó como «{llave}» porque «{base}» ya existe en el cuerpo.")
+        valor[llave] = texto
+        agregados.append({"llave": llave, "campo": str(campo.get("id")), "nombre": nombre})
+    return agregados
+
+
 def armar_cuerpo(estructura: dict[str, Any], documento: dict[str, Any], *, tipo: dict[str, Any], campos: list[dict[str, Any]],
-                 sistema: dict[str, Any]) -> dict[str, Any]:
-    """``{"valor": dict, "faltantes": [ruta], "vacios": [ruta], "advertencias": [texto]}``. ``campos``: los de ``campos_disponibles``."""
+                 sistema: dict[str, Any], agregar_sin_asignar: bool = False) -> dict[str, Any]:
+    """``{"valor": dict, "faltantes": [ruta], "vacios": [ruta], "advertencias": [texto], "agregados": [...]}``.
+    ``campos``: los de ``campos_disponibles``. ``agregar_sin_asignar`` (Aviso de siniestro): los datos del documento con
+    valor que no usa ninguna propiedad se agregan al final de la raíz; ``agregados``: ``[{llave, campo, nombre}]``."""
     modelo = Estructura.model_validate(estructura)
     contexto = _Contexto(documento, tipo, campos, sistema)
     valor = {nodo.nombre: _evaluar(nodo, contexto, None, nodo.nombre) for nodo in modelo.propiedades}
-    return {"valor": valor, "faltantes": contexto.faltantes, "vacios": contexto.vacios, "advertencias": contexto.advertencias}
+    agregados = _agregar_sin_asignar(valor, contexto) if agregar_sin_asignar else []
+    return {"valor": valor, "faltantes": contexto.faltantes, "vacios": contexto.vacios, "advertencias": contexto.advertencias, "agregados": agregados}
 
 
 def datos_sistema(documento: dict[str, Any], tipo: dict[str, Any]) -> dict[str, Any]:

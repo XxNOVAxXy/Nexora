@@ -92,7 +92,7 @@ class EnvioConSuEstructura(BaseAviso):
         self.guardar("m-danos", [manual("Número de siniestro", "SIN-0003", "c-1")], {"id": "sin-danos", "nombre": "Daños", "metodo": "manual"})
         vista = self.vista("m-danos")
         self.assertEqual((vista["siniestro"]["nombre"], vista["estructura"]["estructura"], vista["estructura"]["conector"]), ("Daños", "respaldo", "respaldo"))
-        self.assertEqual((vista["conector"]["nombre"], json.loads(vista["cuerpo"])), ("SaveData siniestros", {"origen": "compartida"}))
+        self.assertEqual((vista["conector"]["nombre"], json.loads(vista["cuerpo"])), ("SaveData siniestros", {"origen": "compartida", "numero_de_siniestro": "SIN-0003"}))
 
     def test_sin_clasificar_y_sin_tipo_de_siniestro_usan_el_respaldo(self) -> None:
         self.guardar("m-sc", [manual("Número de siniestro", "SIN-0004", "c-1")], {"id": CLAVE_SIN_CLASIFICAR, "nombre": "Sin clasificar", "metodo": "manual"})
