@@ -140,7 +140,8 @@ class Api(Base):
         self.api = TestClient(main.app)
 
     def test_rutas_solo_para_administradores(self) -> None:
-        rutas = [ruta for ruta in PERMISOS if ruta[1].startswith("/api/siniestros")]
+        # La lista de plantillas para el selector del aviso es de lectura y no exige administrador (test_aviso_envio_siniestro).
+        rutas = [ruta for ruta in PERMISOS if ruta[1].startswith("/api/siniestros") and ruta[1] != "/api/siniestros/plantillas"]
         self.assertEqual(len(rutas), 5)
         self.assertTrue(all(PERMISOS[ruta] == "admin" for ruta in rutas))
 

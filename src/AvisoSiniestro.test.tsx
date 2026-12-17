@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { createMemoryRouter, RouterProvider } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExtraccionGuardada } from './services/extraccionesApi'
@@ -28,6 +28,23 @@ vi.mock('./services/inboxStore', async (importOriginal) => {
 const { ExtractionTabsWorkspace } = await import('./App')
 const { ErrorBoundary } = await import('./ErrorBoundary')
 const { tiposVigentes } = await import('./services/tiposDocumentoApi')
+const { olvidarPlantillasSiniestro } = await import('./SelectorSiniestro')
+const { elegirSiniestro, fueraDePlantilla, plantillaConNuevos } = await import('./services/avisoSiniestro')
+
+const campoPlantilla = (nombre: string, id: string) => ({ id, nombre, origen: 'manual' as const, alcance: 'documento' as const })
+const PLANTILLAS = [
+  { id: 'sin-gmm', nombre: 'GMM', sistema: false, version: 1, campos: [campoPlantilla('Número de siniestro', 'sc-numero-de-siniestro'), campoPlantilla('Póliza', 'sc-poliza')] },
+  { id: 'sin-danos', nombre: 'Daños', sistema: false, version: 2, campos: [campoPlantilla('Número de siniestro', 'sc-numero-de-siniestro'), campoPlantilla('Ubicación', 'sc-ubicacion')] },
+  { id: 'sin-sin-clasificar', nombre: 'Sin clasificar', sistema: true, version: null, campos: [] },
+]
+const GMM = { id: 'sin-gmm', nombre: 'GMM', metodo: 'palabras' as const, regla: 'gastos medicos', version: 1 }
+const json = (cuerpo: unknown) => Promise.resolve(new Response(JSON.stringify(cuerpo), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+/** fetch de prueba: plantillas del selector, vista previa (con ``vista``) y lo demás sin respuesta. */
+const servidor = (vista: Record<string, unknown> = {}) => vi.fn((url: string) => {
+  if (String(url).includes('/siniestros/plantillas')) return json({ tipos_siniestro: PLANTILLAS })
+  if (String(url).includes('/vista-previa')) return json(vistaPrevia(vista))
+  return new Promise(() => undefined)
+})
 
 const AS: TipoDocumento = { id: 'tipo-as', nombre: 'Aviso de siniestro', codigo: 'AS', color: '#dc2626', seccion: null, campos: [], contable: false, configurado: true,
   estructuras: [], catalogo_siniestros: true, plantilla: { codigo: 'AS', version: 1 } }
@@ -60,6 +77,7 @@ beforeEach(() => {
   URL.revokeObjectURL = vi.fn()
   tiposVigentes.fijar([EC, AS])
   guardado = avisoGuardado()
+  olvidarPlantillasSiniestro()
 })
 afterEach(() => {
   cleanup()
@@ -97,5 +115,72 @@ describe('ErrorBoundary', () => {
     fireEvent.click(screen.getByRole('button', { name: /Volver a cargar/ }))
     expect(screen.getByText('contenido recuperado')).toBeTruthy()
     errores.mockRestore()
+  })
+})
+
+describe('Selector de tipo de siniestro', () => {
+  it('aparece con el tipo detectado en el correo elegido y la vista previa dice su estructura y su conector', async () => {
+    guardado = avisoGuardado({ tipo_documento: { ...avisoGuardado().tipo_documento!, siniestro: GMM } })
+    vi.stubGlobal('fetch', servidor({ siniestro: { id: 'sin-gmm', nombre: 'GMM' }, estructura: { estructura: 'propia', conector: 'propio', version: 1 } }))
+    pintarAviso()
+    const selector = await screen.findByLabelText('Tipo de siniestro') as HTMLSelectElement
+    await waitFor(() => expect(selector.disabled).toBe(false))
+    expect(selector.value).toBe('sin-gmm')
+    expect(screen.getByText('detectado en el correo')).toBeTruthy()
+    const linea = await screen.findByTestId('envio-aviso')
+    expect(linea.textContent).toContain('Tipo de siniestro: GMM · Estructura: propia de GMM v1 · Conector: Servicio de prueba (propio)')
+  })
+
+  it('cambiarlo carga los campos de su plantilla sin perder lo capturado y marca lo que no está en ella', async () => {
+    guardado = avisoGuardado({ campos_extra: [...avisoGuardado().campos_extra, { id: 'c-manual-2', nombre: 'Color del vehículo', origen: 'manual', alcance: 'documento', valor: 'Rojo' }] })
+    vi.stubGlobal('fetch', servidor())
+    pintarAviso()
+    const selector = await screen.findByLabelText('Tipo de siniestro') as HTMLSelectElement
+    await waitFor(() => expect(selector.disabled).toBe(false))
+    expect(selector.value).toBe('')
+    expect(screen.getByText(/Al elegirlo se cargan los campos de su plantilla/)).toBeTruthy()
+    fireEvent.change(selector, { target: { value: 'sin-danos' } })
+    expect(await screen.findByLabelText('Ubicación del documento')).toBeTruthy()
+    expect(screen.getByDisplayValue('SIN-0001')).toBeTruthy()
+    expect(screen.getByDisplayValue('Rojo')).toBeTruthy()
+    expect(screen.getByTestId('fuera-plantilla-c-manual-2')).toBeTruthy()
+    expect(screen.queryByTestId('fuera-plantilla-c-manual-1')).toBeNull()
+    expect(screen.getByText(/1 dato no está en la plantilla de Daños/)).toBeTruthy()
+    expect(screen.getByText('elegido a mano')).toBeTruthy()
+  })
+
+  it('sin tipo de siniestro, la vista previa avisa que se manda con el respaldo', async () => {
+    vi.stubGlobal('fetch', servidor({ siniestro: null, estructura: { estructura: 'respaldo', conector: 'respaldo', version: 3 } }))
+    pintarAviso()
+    const linea = await screen.findByTestId('envio-aviso')
+    expect(linea.textContent).toContain('Tipo de siniestro: sin elegir · Estructura: respaldo compartido del Aviso de siniestro v3')
+    expect(linea.textContent).toContain('Elige el tipo de siniestro')
+  })
+})
+
+describe('elegirSiniestro', () => {
+  const tipo_documento = avisoGuardado().tipo_documento!
+  it('liga el campo manual al de la plantilla (id sc-…), agrega los que faltan y deja el tipo de siniestro elegido a mano', () => {
+    const resultado = elegirSiniestro({ campos_extra: avisoGuardado().campos_extra, tipo_documento }, PLANTILLAS[0])
+    const numero = resultado.campos_extra.find((campo) => campo.nombre === 'Número de siniestro')!
+    expect(numero.plantilla_id).toBe('sc-numero-de-siniestro')
+    expect(numero.valor).toBe('SIN-0001')
+    expect(resultado.campos_extra.map((campo) => campo.nombre)).toEqual(['Número de siniestro', 'Póliza'])
+    expect(resultado.tipo_documento?.siniestro).toEqual({ id: 'sin-gmm', nombre: 'GMM', metodo: 'manual', regla: null, version: 1 })
+    expect(resultado.tipo_documento?.requiere_revision).toBe(false)
+  })
+
+  it('«Sin clasificar» (sin plantilla) no borra nada y pide capturar a mano', () => {
+    const resultado = elegirSiniestro({ campos_extra: avisoGuardado().campos_extra, tipo_documento }, PLANTILLAS[2])
+    expect(resultado.campos_extra.map((campo) => campo.valor)).toEqual(['SIN-0001'])
+    expect(resultado.tipo_documento?.siniestro?.id).toBe('sin-sin-clasificar')
+    expect(resultado.tipo_documento?.motivo).toMatch(/no tiene plantilla/)
+  })
+
+  it('fueraDePlantilla y plantillaConNuevos', () => {
+    const campos = [...avisoGuardado().campos_extra, { id: 'c-2', nombre: 'Color', origen: 'manual' as const, alcance: 'documento' as const, valor: 'Rojo' }]
+    expect([...fueraDePlantilla(campos, PLANTILLAS[0])]).toEqual(['c-2'])
+    expect(fueraDePlantilla(campos, null).size).toBe(0)
+    expect(plantillaConNuevos(PLANTILLAS[0], ['color', 'Poliza', 'Color'])).toEqual(['Número de siniestro', 'Póliza', 'color'])
   })
 })
