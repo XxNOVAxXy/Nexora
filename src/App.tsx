@@ -10,6 +10,7 @@ import { geminiApi, type GeminiExtractionResponse, type GeminiStatus } from './s
 import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoResultadoIntento, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
 import { useEliminacion } from './useEliminacion'
 import { ReenvioIntento } from './ReenvioIntento'
+import { ErrorBoundary } from './ErrorBoundary'
 import { claveEstado, inboxStore, type EstadosExtraccion, type Listado, type MailFolder } from './services/inboxStore'
 import { automaticoApi, type AdjuntoAutomatico, type EstadoAutomatico } from './services/automaticoApi'
 import { contarPendientes, esPendiente, estaVisto, firmaCiclo, type Vistos } from './services/pendientesCorreo'
@@ -755,7 +756,7 @@ export function ExtractionTabsWorkspace({ archivos, lote, mode, onModeChange }: 
   const barra = <BarraPestanas archivos={archivos} activa={activa} onActivar={activar} estadoDe={estadoDe} sinGuardar={tieneCambios} />
   return <>
     {archivos.map((archivo, indice) => visitadas.includes(archivo.clave) && <div key={archivo.clave} role="tabpanel" id={`panel-extraccion-${indice}`} aria-labelledby={`pestana-extraccion-${indice}`} hidden={archivo.clave !== activa}>
-      <ExtractionReviewWorkspace archivo={archivo} mode={mode} onModeChange={onModeChange} barraPestanas={archivo.clave === activa ? barra : null} cola={cola[archivo.clave]} resultadoCola={resultados[archivo.clave] ?? null} onReintentar={() => reintentar(archivo.clave)} onReporte={reportar} registrarSalida={registrarSalida} />
+      <ErrorBoundary zona="la revisión del documento"><ExtractionReviewWorkspace archivo={archivo} mode={mode} onModeChange={onModeChange} barraPestanas={archivo.clave === activa ? barra : null} cola={cola[archivo.clave]} resultadoCola={resultados[archivo.clave] ?? null} onReintentar={() => reintentar(archivo.clave)} onReporte={reportar} registrarSalida={registrarSalida} /></ErrorBoundary>
     </div>)}
     {blocker.state === 'blocked' && <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/60 p-4"><div role="alertdialog" aria-modal="true" aria-labelledby="titulo-salir" className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl">
       <div id="titulo-salir" className="font-display text-lg font-bold text-ink">{haySinGuardar ? 'Hay cambios sin guardar' : 'La extracción sigue en curso'}</div>
@@ -1467,7 +1468,7 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
     {contable && <PanelValidacion validacion={validacion} transacciones={transactions} conResumen={documento.resumen !== null} />}
     {partId && <div className="flex justify-end"><Link to={urlFlujo(messageId, partId)} className="btn-soft"><Workflow size={14} />Ver el flujo del documento</Link></div>}
     {partId && <ComparacionIA key={`comparar-${documentKey ?? 'sin-documento'}`} messageId={messageId} partId={partId} attachmentId={attachmentId} />}
-    <PanelEnvioSaveData key={documentKey ?? 'sin-documento'} messageId={messageId} partId={partId} guardado={versionGuardada} sinGuardar={sinGuardar} modificadoTrasEnvio={modificadoTrasEnvio} onActualizado={alActualizarEnvio} />
+    <ErrorBoundary key={`envio-${documentKey ?? 'sin-documento'}`} zona="el envío del documento"><PanelEnvioSaveData key={documentKey ?? 'sin-documento'} messageId={messageId} partId={partId} guardado={versionGuardada} sinGuardar={sinGuardar} modificadoTrasEnvio={modificadoTrasEnvio} onActualizado={alActualizarEnvio} /></ErrorBoundary>
     {contable && <ResumenEditable filename={filename} modelo={documento.modelo} resumen={documento.resumen} movimientos={transactions.length} warnings={deEsteDocumento ? lista.warnings : []} habilitado={cargaLista} destino={verificando && destino?.tipo === 'resumen' ? destino.campo : null} onCambiar={cambiarResumen} onEnfocar={enfocarCampoResumen} />}
   </div>
 }
