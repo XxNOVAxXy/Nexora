@@ -38,8 +38,8 @@ describe('Configuración de IA', () => {
     expect(screen.getByTestId('modelo-guardado').textContent).toBe('gemini-3.5-flash-lite')
     expect((screen.getByLabelText('API key') as HTMLInputElement).value).toBe('')
     const opciones = Array.from(selector('Proveedor').options)
-    expect(opciones.map((o) => o.textContent)).toEqual(['Google Gemini', 'Claude (Anthropic)'])
-    expect(opciones.map((o) => o.disabled)).toEqual([false, false])
+    expect(opciones.map((o) => o.textContent)).toEqual(['Google Gemini', 'Claude (Anthropic)', 'OpenAI'])
+    expect(opciones.map((o) => o.disabled)).toEqual([false, false, false])
     expect(PROVEEDORES_IA.every((p) => p.disponible)).toBe(true)
     expect(screen.queryByTestId('sin-verificar')).toBeNull()
     expect(screen.getByTestId('estado-ia').textContent).toBe('Activa')
@@ -256,5 +256,54 @@ describe('Llave escrita vs. llave guardada', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
     await waitFor(() => expect(screen.getByTestId('estado-ia').textContent).toBe('Llave inválida'))
     expect(statusMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('Configuración de IA con OpenAI', () => {
+  // Llave DE MENTIRA: solo tiene la forma sk-proj-….
+  const LLAVE_FALSA = 'sk-proj-LlaveDeMentira-0000000000abcd'
+  const openai: GeminiStatus = { proveedor: 'openai', activo: false, configured: false, enabled: false, model: '', maskedKey: null, respaldos: null, pruebas: {}, verificado: false }
+  const listaOpenai: ModelosEncontrados = { proveedor: 'openai', clave: 'escrita', modelos: [
+    { id: 'gpt-6-luna', nombre: 'gpt-6-luna', descartado: false, motivo: null },
+    { id: 'gpt-6.2-sol', nombre: 'gpt-6.2-sol', descartado: false, motivo: null },
+  ] }
+
+  it('el selector ofrece OpenAI y guarda con ese proveedor', async () => {
+    statusMock.mockImplementation((p?: string) => Promise.resolve(p === 'openai' ? openai : guardado))
+    buscarMock.mockResolvedValue(listaOpenai)
+    saveMock.mockResolvedValue({ ...openai, activo: true, configured: true, enabled: true, model: 'gpt-6-luna', maskedKey: '....abcd' })
+    const { onNotice } = pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(selector('Proveedor'), { target: { value: 'openai' } })
+    expect(await screen.findByTestId('sin-verificar')).toHaveProperty('textContent', 'Sin verificar con una llave real')
+    expect(statusMock).toHaveBeenCalledWith('openai')
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: LLAVE_FALSA } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(buscarMock).toHaveBeenCalledWith(LLAVE_FALSA, 'openai'))
+    await waitFor(() => expect(selector('Modelo').disabled).toBe(false))
+    fireEvent.change(selector('Modelo'), { target: { value: 'gpt-6-luna' } })
+    await waitFor(() => expect(probarMock).toHaveBeenCalledWith(LLAVE_FALSA, 'gpt-6-luna', 'openai'))
+    await screen.findByText(/Conectado/)
+    fireEvent.click(screen.getByRole('button', { name: /Guardar y activar/ }))
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('La IA quedó configurada y activada con OpenAI.'))
+    expect(saveMock).toHaveBeenCalledWith(LLAVE_FALSA, 'gpt-6-luna', [], 'openai')
+  })
+
+  it('una prueba que falla por región no soportada muestra el motivo y no deja guardar', async () => {
+    statusMock.mockImplementation((p?: string) => Promise.resolve(p === 'openai' ? openai : guardado))
+    buscarMock.mockResolvedValue(listaOpenai)
+    probarMock.mockResolvedValue({ ok: false, proveedor: 'openai', modelo: 'gpt-6-luna', latencia_ms: null, codigo: 'region_no_soportada',
+      mensaje: 'OpenAI no atiende solicitudes desde el país o región de este servidor (403). La API key no se marcó como inválida.', clave: 'escrita' })
+    pintar()
+    await screen.findByTestId('key-guardada')
+    fireEvent.change(selector('Proveedor'), { target: { value: 'openai' } })
+    await screen.findByTestId('sin-verificar')
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: LLAVE_FALSA } })
+    fireEvent.click(screen.getByRole('button', { name: /Buscar modelos/ }))
+    await waitFor(() => expect(selector('Modelo').disabled).toBe(false))
+    fireEvent.change(selector('Modelo'), { target: { value: 'gpt-6-luna' } })
+    expect((await screen.findByTestId('prueba-gpt-6-luna')).textContent).toContain('país o región')
+    expect(screen.getByTestId('bloqueo-guardar')).toBeTruthy()
+    expect((screen.getByRole('button', { name: /Guardar y activar/ }) as HTMLButtonElement).disabled).toBe(true)
   })
 })

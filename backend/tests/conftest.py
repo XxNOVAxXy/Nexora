@@ -42,6 +42,10 @@ os.environ["NEXORA_LLAVE_CIFRADO"] = ""
 os.environ["ANTHROPIC_BASE_URL"] = "http://127.0.0.1:9"
 for _variable in ("ANTHROPIC_VERSION", "ANTHROPIC_TEMPERATURA", "ANTHROPIC_MAX_TOKENS", "ANTHROPIC_TIMEOUT_SEGUNDOS"):
     os.environ[_variable] = ""
+# Igual con OpenAI: nunca la API real; sus pruebas usan ``openai_falso.py``.
+os.environ["OPENAI_BASE_URL"] = "http://127.0.0.1:9"
+for _variable in ("OPENAI_MAX_TOKENS", "OPENAI_TIMEOUT_SEGUNDOS", "OPENAI_RAZONAMIENTO"):
+    os.environ[_variable] = ""
 # Las pruebas de antes de la Fase 3 prueban el flujo con IA (Gemini doble de prueba): sus tipos usan modo "ia".
 # Las del modo manual (el predeterminado de verdad) lo fijan en cada tipo; test_reglas_sin_ia revisa el predeterminado.
 os.environ["NEXORA_MODO_PREDETERMINADO"] = "ia"

@@ -274,7 +274,7 @@ class EtiquetaSinVerificarTests(_Base):
             self.assertTrue(self.ajustes.probar(None, "claude-opus-5-5", proveedor="anthropic")["ok"])
         estado = self.ajustes.status()
         self.assertTrue(estado["verificado"])
-        self.assertEqual({p["id"]: p["verificado"] for p in estado["proveedores"]}, {"gemini": True, "anthropic": True})
+        self.assertEqual({p["id"]: p["verificado"] for p in estado["proveedores"]}, {"gemini": True, "anthropic": True, "openai": False})
         self.servidor.guion["claude-opus-5-5"] = [401]
         self.ajustes.probar(None, "claude-opus-5-5", proveedor="anthropic")
         self.assertTrue(self.ajustes.status()["verificado"], "ya verificado, no vuelve la etiqueta")
@@ -286,7 +286,7 @@ class UnSoloActivoTests(_Base):
         self.assertEqual(self.ajustes.proveedor_activo(), "gemini")
         estado = self.guardar_claude()
         self.assertEqual((estado["proveedor"], estado["activo"], estado["model"], estado["maskedKey"]), ("anthropic", True, "claude-opus-5-5", "....cdef"))
-        self.assertEqual({p["id"]: p["activo"] for p in estado["proveedores"]}, {"gemini": False, "anthropic": True})
+        self.assertEqual({p["id"]: p["activo"] for p in estado["proveedores"]}, {"gemini": False, "anthropic": True, "openai": False})
         gemini = self.ajustes.status("gemini")
         self.assertEqual((gemini["activo"], gemini["model"], gemini["configured"]), (False, "gemini-3.5-flash-lite", True))
         self.ajustes.save(None, "gemini-3.5-flash-lite", proveedor="gemini")
@@ -375,7 +375,7 @@ class ApiTests(_Base):
         self.assertTrue(r.json()["pruebas"]["claude-opus-5-5"]["ok"], "la prueba hecha antes de guardar queda con la key")
         self.assertEqual(self.api.get("/api/gemini/status").json()["proveedor"], "anthropic")
         self.assertEqual(self.api.get("/api/gemini/status", params={"proveedor": "gemini"}).json()["proveedor"], "gemini")
-        self.assertEqual(self.api.get("/api/gemini/status", params={"proveedor": "openai"}).status_code, 422)
+        self.assertEqual(self.api.get("/api/gemini/status", params={"proveedor": "mistral"}).status_code, 422)
 
     def test_cargar_imagen_con_claude_y_motivo_de_version(self) -> None:
         self.guardar_claude()
