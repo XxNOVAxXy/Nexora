@@ -289,6 +289,35 @@ describe('Pólizas: datos legibles, sección con su nombre y sin verificación d
     expect(screen.getByText('Este tipo no tiene sección repetible.')).toBeTruthy()
   })
 
+  it('muestra la vista previa de envío sin fallar cuando totales es null (documento no contable)', async () => {
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (String(url).includes('/vista-previa')) {
+        return Promise.resolve(new Response(JSON.stringify({
+          cuerpo: '{"Tipo":"G"}',
+          interno: { Tipo: 'G' },
+          totales: null,
+          version: 1,
+          estado: 'revisado',
+          url_configurada: true,
+          puede_enviar: true,
+          motivos: [],
+          requiere_confirmar_reenvio: false,
+          envio_previo: null,
+          borrado_en_savedata: false,
+          eliminado_de_savedata: false,
+          puede_eliminar: false,
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+      }
+      return new Promise(() => undefined)
+    }))
+    tiposVigentes.fijar([EC, GMM])
+    guardado = gmm({ estado: 'revisado' })
+    pintar()
+    expect(await screen.findByText('{"Tipo":"G"}')).toBeTruthy()
+    expect(screen.queryByText('H · Total de abonos')).toBeNull()
+    expect(screen.queryByText('S · Total de cargos')).toBeNull()
+  })
+
   it('la verificación visual dice claramente que no aplica', () => {
     render(<PanelVerificacion noAplica="La verificación visual compara los movimientos de un estado de cuenta; no aplica a Gastos médicos mayores." estado="listo" visible resultado={null} destino={null} onCancelarDestino={vi.fn()} mensaje={null} onCerrarMensaje={vi.fn()} filaPorAgregar={null} onAgregar={vi.fn()} onCancelarAgregar={vi.fn()} />)
     expect(screen.getByRole('note').textContent).toContain('no aplica a Gastos médicos mayores')
