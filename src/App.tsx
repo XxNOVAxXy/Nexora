@@ -7,10 +7,13 @@ import { validarContabilidad, type ValidacionContable } from './services/contabi
 import { crearControladorExtraccion, ejecutarExtraccion } from './services/extraccion'
 import { gmailApi, type CarpetaCorreo, type FiltroCorreo, type GmailAttachment, type GmailMessage, type GmailStatus } from './services/gmailApi'
 import { geminiApi, type GeminiExtractionResponse, type GeminiStatus } from './services/geminiApi'
-import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoResultadoIntento, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
+import { ejecutarEnvio, estadoEnServicio, motivoNoEliminar, savedataApi, textoOrigenAviso, textoResultadoIntento, type ResultadoEnvio, type VistaPreviaEnvio } from './services/savedataApi'
 import { useEliminacion } from './useEliminacion'
 import { ReenvioIntento } from './ReenvioIntento'
 import { ErrorBoundary } from './ErrorBoundary'
+import { SelectorSiniestro, usePlantillasSiniestro } from './SelectorSiniestro'
+import { elegirSiniestro, fueraDePlantilla } from './services/avisoSiniestro'
+import type { PlantillaSiniestro } from './services/tiposDocumentoApi'
 import { claveEstado, inboxStore, type EstadosExtraccion, type Listado, type MailFolder } from './services/inboxStore'
 import { automaticoApi, type AdjuntoAutomatico, type EstadoAutomatico } from './services/automaticoApi'
 import { contarPendientes, esPendiente, estaVisto, firmaCiclo, type Vistos } from './services/pendientesCorreo'
@@ -914,14 +917,37 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
   const validacion = useMemo(() => (contable ? validarContabilidad(documento.resumen ?? {}, transactions, documento.formato_numerico) : VALIDACION_NO_APLICA), [contable, documento.resumen, transactions, documento.formato_numerico])
   const alertas = useMemo(() => alertasPorFila(validacion), [validacion])
   const problemas = useMemo(() => contarProblemas(validacion, documento.resumen, transactions, contable), [validacion, documento.resumen, transactions, contable])
+  // Aviso de siniestro: sus campos son la plantilla del TIPO DE SINIESTRO (Colisión, Daños, GMM…), no los del tipo.
+  const esAviso = Boolean(tipoActual?.catalogo_siniestros)
+  const plantillasSiniestro = usePlantillasSiniestro(tipos.some((tipo) => tipo.catalogo_siniestros))
+  const siniestroDocumento = esAviso ? documento.tipo_documento?.siniestro ?? null : null
+  const plantillaDocumento = plantillasSiniestro.lista?.find((item) => item.id === siniestroDocumento?.id) ?? null
+  const camposFuera = useMemo(() => (esAviso ? fueraDePlantilla(documento.campos_extra, plantillaDocumento) : new Set<string>()), [esAviso, documento.campos_extra, plantillaDocumento])
+  /** Elegir el tipo de siniestro: carga los campos de su plantilla (ids sc-…) sin borrar lo capturado. */
+  const elegirTipoSiniestro = (plantilla: PlantillaSiniestro) => setLista((prev) => {
+    const base = prev.documentKey === documentKey ? prev : listaVacia(documentKey)
+    return { ...base, documento: { ...base.documento, estado: 'borrador', ...elegirSiniestro(base.documento, plantilla) } }
+  })
+  const plantillaSiniestroActualizada = async () => {
+    const lista = await plantillasSiniestro.recargar()
+    const nueva = lista.find((item) => item.id === siniestroDocumento?.id)
+    if (nueva) elegirTipoSiniestro(nueva)
+  }
   /** "Cambiar tipo": el documento queda con el tipo elegido y recibe sus campos vacíos (nunca se borra nada). */
   const cambiarTipo = (tipoId: string) => {
     const tipo = tipos.find((item) => item.id === tipoId)
     if (!tipo) return
     setLista((prev) => {
       const base = prev.documentKey === documentKey ? prev : listaVacia(documentKey)
+      const tipo_documento = deteccionManual(tipo, base.documento.tipo_documento)
+      if (tipo.catalogo_siniestros) {
+        // Aviso de siniestro: los campos los pone el tipo de siniestro (el que ya traía, o el que se elija en el selector).
+        const plantilla = plantillasSiniestro.lista?.find((item) => item.id === tipo_documento.siniestro?.id)
+        const documento = { ...base.documento, estado: 'borrador' as const, tipo_documento }
+        return { ...base, documento: plantilla ? { ...documento, ...elegirSiniestro(documento, plantilla) } : documento }
+      }
       const campos = aplicarPlantilla(base.documento.campos_extra, tipo.contable ? plantillaVigente.actual() : tipo.campos)
-      return { ...base, documento: { ...base.documento, estado: 'borrador', campos_extra: campos, tipo_documento: deteccionManual(tipo, base.documento.tipo_documento) } }
+      return { ...base, documento: { ...base.documento, estado: 'borrador', campos_extra: campos, tipo_documento } }
     })
   }
 
@@ -1460,6 +1486,12 @@ function ExtractionReviewWorkspace({ archivo, mode, onModeChange, barraPestanas 
           avisos: deEsteDocumento ? lista.avisosCampos : {},
           onCerrarAviso: cerrarAvisoCampo,
           menu: <MenuCampo campos={documento.campos_extra} sugerencias={documento.sugerencias_campos} huboExtraccionIa={huboExtraccion} onAplicar={elegirSugerencia} onAgregar={agregarCampo} solicitudAbrir={abrirMenuCampo} />,
+          ...(esAviso ? {
+            encabezadoDocumento: <SelectorSiniestro plantillas={plantillasSiniestro.lista} error={plantillasSiniestro.error} actual={siniestroDocumento} habilitado={cargaLista} onElegir={elegirTipoSiniestro}
+              fuera={documento.campos_extra.filter((campo) => camposFuera.has(campo.id)).map((campo) => campo.nombre)} onPlantillaActualizada={plantillaSiniestroActualizada} />,
+            fueraDePlantilla: camposFuera,
+            sinDatos: siniestroDocumento ? undefined : 'Elige el tipo de siniestro para cargar los campos de su plantilla, o agrégalos con «+ Campo».',
+          } : {}),
         }} alertas={alertas} onCambiar={cambiarCampo} onEliminar={eliminarTransaccion} onMover={moverMovimiento} sinRespaldo={sinRespaldo} resaltado={resaltado} destino={verificando && destino?.tipo === 'movimiento' ? destino : null} onEnfocar={enfocarCeldaMovimiento} /></div>}
         <div className="shrink-0 border-t border-slate-200 bg-slate-50/70 px-4 py-2.5 text-[11px] text-slate-400"><div className="flex flex-wrap items-center gap-1.5"><CircleHelp size={13} />{contable ? `${transactions.length} movimiento${transactions.length === 1 ? '' : 's'}.` : seccionTabla ? `${transactions.length} fila${transactions.length === 1 ? '' : 's'} en ${seccionTabla}.` : 'Este tipo no tiene sección repetible.'}{dudososCount > 0 && <span className="font-semibold text-amber-700">{dudososCount} importe{dudososCount === 1 ? '' : 's'} dudoso{dudososCount === 1 ? '' : 's'}: revísalo{dudososCount === 1 ? '' : 's'} contra el documento.</span>}</div></div>
       </section>
@@ -1641,6 +1673,11 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
           <label><span className="mb-1.5 block text-[11px] font-bold text-slate-500">Artículo (opcional)</span><input type="text" value={articulo} maxLength={50} onChange={(event) => setArticulo(event.target.value)} className="input" placeholder="Ej. 10000453" /></label>
         </div>
         <label className="mt-4 flex items-center gap-2 text-xs font-semibold text-slate-600"><input type="checkbox" checked={cargaInicial} onChange={(event) => setCargaInicial(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-coral focus:ring-coral" />CargaInicial</label>
+        {vista?.estructura && <div data-testid="envio-aviso" className={`mt-4 rounded-lg border px-3 py-2.5 text-xs ${vista.estructura.estructura === 'propia' && vista.siniestro ? 'border-slate-200 bg-slate-50 text-slate-700' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+          <div className="font-semibold">{textoOrigenAviso(vista.siniestro, vista.estructura, vista.conector?.nombre ?? null)}</div>
+          {!vista.siniestro && <div className="mt-0.5">Elige el tipo de siniestro en «Datos del documento» para enviar con su estructura.</div>}
+          {vista.siniestro && vista.estructura.estructura !== 'propia' && <div className="mt-0.5">{vista.siniestro.nombre} todavía no tiene estructura propia: se envía con el respaldo compartido.</div>}
+        </div>}
         {vista?.totales && <dl className="mt-4 grid grid-cols-2 gap-3"><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">H · Total de abonos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.abonos}</dd></div><div className="rounded-lg border border-slate-100 bg-slate-50/60 p-3"><dt className="text-[10px] font-bold uppercase tracking-wider text-slate-400">S · Total de cargos</dt><dd className="mt-1 text-sm font-semibold tabular-nums text-ink">{vista.totales.cargos}</dd></div></dl>}
         {motivos.length > 0 && <ul className="mt-4 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-900">{motivos.map((motivo) => <li key={motivo}>{motivo}</li>)}</ul>}
         {errorVista && <div role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">{errorVista}</div>}
@@ -1661,7 +1698,7 @@ function PanelEnvioSaveData({ messageId, partId, guardado, sinGuardar, modificad
         <div className="mb-2 flex items-center justify-between"><h3 className="text-sm font-bold text-ink">Vista previa del cuerpo exacto</h3><Code2 size={17} className="text-slate-400" /></div>
         <pre aria-label="Cuerpo exacto que se enviará a SaveData" className="scrollbar-thin min-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-xl bg-ink p-4 text-[11px] leading-5 text-slate-200">{vista ? vista.cuerpo : errorVista ? '—' : 'Generando vista previa…'}</pre>
         {vista && <details className="mt-2 text-xs text-slate-500"><summary className="cursor-pointer font-semibold">Ver el JSON interno con formato (solo lectura)</summary><pre className="scrollbar-thin mt-2 overflow-auto rounded-lg bg-slate-50 p-3 text-[11px] leading-5 text-slate-700">{JSON.stringify(vista.interno, null, 2)}</pre></details>}
-        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>{intento.sucursal != null && <>Sucursal {intento.sucursal} · </>}Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
+        <div className="mt-5"><h3 className="mb-2 text-sm font-bold text-ink">Historial de envíos</h3>{envios.length === 0 ? <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">Este documento aún no se ha enviado.</div> : <ul className="space-y-2">{envios.map((intento) => <li key={intento.id} className="rounded-lg border border-slate-100 p-3 text-xs"><div className="flex flex-wrap items-center justify-between gap-2"><span className="font-semibold text-slate-700">{fechaHora(intento.terminado_en ?? intento.iniciado_en)}{intento.accion === 'eliminar' ? ' · eliminación' : intento.reenvio_de ? (intento.modo_reenvio === 'regenerar' ? ' · reenvío regenerado' : ' · reenvío tal cual') : intento.agregado_de_nuevo ? ' · agregado de nuevo' : intento.reenvio && ' · actualización'}{intento.automatico && ' · envío automático'}</span><span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${etiquetaResultadoEnvio[intento.resultado].clase}`}>{textoResultadoIntento(intento, etiquetaResultadoEnvio)}</span></div><div className="mt-1 text-slate-500">{intento.accion === 'eliminar' ? 'Eliminación del registro en SaveData' : <>{intento.sucursal != null && <>Sucursal {intento.sucursal} · </>}Artículo {intento.articulo}{intento.totales && <> · H {intento.totales.abonos} · S {intento.totales.cargos}</>}</>}{intento.http_status ? ` · HTTP ${intento.http_status}` : ''}</div>{intento.error && <div className="mt-1 text-red-700">{intento.error}</div>}{intento.conector && <div className="mt-0.5 text-slate-400">{intento.estructura ? textoOrigenAviso(intento.siniestro, intento.estructura, intento.conector.nombre) : <>Conector: {intento.conector.nombre}{intento.version_cuerpo ? ` · estructura v${intento.version_cuerpo}` : ''}</>}</div>}<details className="mt-1"><summary className="cursor-pointer text-slate-400">Petición enviada y respuesta</summary>{intento.peticion && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{`${intento.peticion.metodo} ${intento.peticion.url}\n${Object.entries(intento.peticion.headers).map(([clave, valor]) => `${clave}: ${valor}`).join('\n')}`}</pre>}<pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.cuerpo}</pre>{intento.respuesta && <pre className="mt-1 overflow-auto whitespace-pre-wrap break-all rounded bg-slate-50 p-2 text-[10px]">{intento.respuesta}</pre>}</details>{partId && intento.accion !== 'eliminar' && intento.resultado !== 'en_curso' && <ReenvioIntento messageId={messageId} partId={partId} intento={intento} deshabilitado={enviando || eliminando || sinGuardar} onResultado={resultadoReenvio} />}</li>)}</ul>}</div>
       </div>
     </div>
   </section>
@@ -1720,6 +1757,12 @@ type ColumnasTabla = {
   /** Corrige el tipo del campo: una vez para todos ↔ en cada movimiento. */
   onCambiarAlcance: (id: string, alcance: AlcanceCampo) => void
   menu: React.ReactNode
+  /** Aviso de siniestro: el selector de tipo de siniestro, arriba de «Datos del documento». */
+  encabezadoDocumento?: React.ReactNode
+  /** Aviso de siniestro: datos del documento que no están en la plantilla de su tipo de siniestro. */
+  fueraDePlantilla?: Set<string>
+  /** Texto cuando no hay datos «Una vez» (en vez del general). */
+  sinDatos?: string
 }
 
 function TablaTransacciones({ transacciones, columnas, alertas, onCambiar, onEliminar, onMover, sinRespaldo, resaltado, destino, onEnfocar }: { transacciones: Transaccion[]; columnas: ColumnasTabla; alertas: Record<string, string[]>; onCambiar: (id: string, campo: CampoEditable, valor: string) => void; onEliminar: (id: string) => void; onMover: (id: string, numero: number) => void; sinRespaldo: Set<string>; resaltado: Resaltado | null; destino: { id: string; campo: CampoEditable } | null; onEnfocar: (id: string, campo: CampoEditable) => void }) {
@@ -1741,8 +1784,9 @@ function TablaTransacciones({ transacciones, columnas, alertas, onCambiar, onEli
   return <div ref={tabla} className="text-xs">
     {noEc && <section aria-label="Datos del documento" className="border-b border-slate-200 px-3 py-3">
       <div className="mb-2 flex items-center justify-between gap-2"><div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Datos del documento <span className="font-normal normal-case tracking-normal text-slate-400">· una vez</span></div>{!columnas.seccion && columnas.menu}</div>
-      {delDocumento.length === 0 && <p className="text-[11px] text-slate-400">Sin datos «Una vez». Agrégalos con «+ Campo» o en Configuración → Tipos de documento.</p>}
-      <div className="space-y-1.5">{delDocumento.map((campo) => <div key={campo.id} className="grid grid-cols-[minmax(8rem,14rem)_minmax(0,1fr)] items-start gap-2"><div data-campo={campo.id} className="min-w-0 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">{encabezado(campo)}</div>{entradaDocumento(campo)}</div>)}</div>
+      {columnas.encabezadoDocumento}
+      {delDocumento.length === 0 && <p className="text-[11px] text-slate-400">{columnas.sinDatos ?? 'Sin datos «Una vez». Agrégalos con «+ Campo» o en Configuración → Tipos de documento.'}</p>}
+      <div className="space-y-1.5">{delDocumento.map((campo) => <div key={campo.id} className="grid grid-cols-[minmax(8rem,14rem)_minmax(0,1fr)] items-start gap-2"><div data-campo={campo.id} className="min-w-0 pt-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">{encabezado(campo)}{columnas.fueraDePlantilla?.has(campo.id) && <span data-testid={`fuera-plantilla-${campo.id}`} className="mt-0.5 block text-[9px] font-semibold normal-case tracking-normal text-amber-700">No está en la plantilla</span>}</div>{entradaDocumento(campo)}</div>)}</div>
     </section>}
     {(!noEc || columnas.seccion) && <table aria-label={columnas.seccion ? `${columnas.seccion} del documento` : 'Movimientos del estado de cuenta'} style={{ width: anchoNombres + transacciones.length * 188, minWidth: noEc ? '100%' : undefined }} className="table-fixed border-collapse text-xs">
         <colgroup><col className={noEc ? 'w-44' : 'w-28'} />{transacciones.map((transaccion) => <col key={transaccion.id} className="w-[188px]" />)}</colgroup>

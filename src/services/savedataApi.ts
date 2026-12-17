@@ -46,6 +46,23 @@ export type VistaPreviaEnvio = {
   peticion?: { metodo: string; url: string; headers: Record<string, string>; cuerpo: string | null } | null
   /** Obligatorios de la estructura del cuerpo que el documento no tiene: no se envía. */
   faltantes?: string[]
+  /** Aviso de siniestro: el tipo de siniestro con que se manda (null si el documento no tiene uno). */
+  siniestro?: SiniestroEnvio | null
+  /** Aviso de siniestro: si la estructura y el conector son los del tipo de siniestro o el respaldo compartido. */
+  estructura?: OrigenCuerpoEnvio | null
+}
+
+export type SiniestroEnvio = { id: string; nombre: string }
+/** propia/propio: la del tipo de siniestro; respaldo: la compartida del Aviso de siniestro; ninguna: formato de siempre. */
+export type OrigenCuerpoEnvio = { estructura: 'propia' | 'respaldo' | 'ninguna'; conector: 'propio' | 'respaldo' | 'por_defecto'; version: number | null }
+
+/** «Tipo de siniestro · Estructura · Conector» del Aviso de siniestro, en palabras. */
+export function textoOrigenAviso(siniestro: SiniestroEnvio | null | undefined, origen: OrigenCuerpoEnvio, conector: string | null): string {
+  const version = origen.version ? ` v${origen.version}` : ''
+  const estructura = origen.estructura === 'propia' ? `propia de ${siniestro?.nombre ?? 'su tipo de siniestro'}${version}`
+    : origen.estructura === 'respaldo' ? `respaldo compartido del Aviso de siniestro${version}` : 'sin estructura (formato de siempre)'
+  const deConector = origen.conector === 'propio' ? 'propio' : origen.conector === 'respaldo' ? 'respaldo compartido' : 'por defecto'
+  return `Tipo de siniestro: ${siniestro?.nombre ?? 'sin elegir'} · Estructura: ${estructura} · Conector: ${conector ?? '—'} (${deConector})`
 }
 
 /** Un intento en el historial de envíos, con los campos que se mandaron vacíos. */

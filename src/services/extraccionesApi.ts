@@ -79,6 +79,9 @@ export type IntentoEnvio = {
   automatico?: boolean
   /** Conector al que se mandó (Fase C3); sin él, el SaveData de siempre. */
   conector?: { id: string; nombre: string; formato: 'json' | 'xml' } | null
+  /** Aviso de siniestro: el tipo de siniestro y el origen de la estructura con que se mandó. */
+  siniestro?: { id: string; nombre: string } | null
+  estructura?: { estructura: 'propia' | 'respaldo' | 'ninguna'; conector: 'propio' | 'respaldo' | 'por_defecto'; version: number | null } | null
   /** Versión de la estructura del cuerpo con que se armó (null: formato de siempre). */
   version_cuerpo?: number | null
   /** Petición enviada: método, URL y headers (los sensibles ocultos). */
