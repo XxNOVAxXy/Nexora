@@ -15,6 +15,8 @@ from typing import Any
 
 from backend.app import main
 from backend.app.acceso_http import PERMISOS
+from backend.app.conectores import ConectorRequest
+from backend.app.cuerpos import armar_cuerpo, llave_de
 from backend.app.siniestros import CLAVE_SIN_CLASIFICAR, detectar_plantilla
 from backend.tests.test_cuerpos_por_siniestro import EMAIL, GMM, Base, fijo, valor
 
@@ -110,6 +112,7 @@ class EnvioConSuEstructura(BaseAviso):
         vista = self.vista("m-ec")
         self.assertNotIn("siniestro", vista)
         self.assertNotIn("estructura", vista)
+        self.assertNotIn("agregados_auto", vista)
 
 
 class PlantillasParaElSelector(BaseAviso):
@@ -136,3 +139,58 @@ class ExtraccionPorReglas(BaseAviso):
         self.assertEqual([campo["id"] for campo in campos][0], "sc-numero-de-siniestro")
         siniestro, campos, _numero = detectar_plantilla(self.catalogo, EMAIL, asunto="Aviso", cuerpo="sin palabras")
         self.assertEqual((siniestro["id"], siniestro["metodo"], campos), (CLAVE_SIN_CLASIFICAR, "sin_coincidencia", []))
+
+
+class AgregadosAutomaticamente(BaseAviso):
+    """Requisito de Mike: lo capturado que la estructura no asigna va al final de la raíz, sin pisar nada."""
+
+    def test_campo_extra_va_al_final_con_su_llave_en_vista_previa_y_envio(self) -> None:
+        campos = [manual("Número de siniestro", "SIN-0001", "c-1"), manual("Color del vehículo", "Rojo", "c-2"), manual("Póliza", "POL-9", "c-3"),
+                  manual("Observación vacía", "", "c-4"), {**manual("Importe por movimiento", "", "c-5"), "alcance": "movimiento"}]
+        guardado = self.guardar("m-extra", campos, GMM_ELEGIDO).json()
+        vista = self.vista("m-extra")
+        cuerpo = json.loads(vista["cuerpo"])
+        self.assertEqual(list(cuerpo), ["numero_siniestro", "numero_poliza", "color_del_vehiculo"])
+        self.assertEqual(cuerpo["color_del_vehiculo"], "Rojo")
+        self.assertEqual(vista["agregados_auto"], [{"llave": "color_del_vehiculo", "campo": "c-2", "nombre": "Color del vehículo"}])
+
+        self.api.post("/api/extracciones/m-extra/cuerpo/enviar", json={"version_base": guardado["version"]})
+        self.assertEqual(self.servidor.recibidos[-1]["cuerpo"], vista["cuerpo"])
+        intento = self.api.get("/api/extracciones/m-extra/cuerpo").json()["envios"][-1]
+        self.assertEqual(intento["agregados_auto"], vista["agregados_auto"])
+
+    def test_llave_repetida_no_se_pisa_lleva_sufijo_y_advertencia(self) -> None:
+        ids = self.ids("sin-gmm")
+        self.api.put(self.ruta, params={"siniestro": "sin-gmm"}, json={"conector_id": self.gmm, "estructura": {"propiedades": [
+            valor("numero_siniestro", ids["Número de siniestro"]), fijo("color_del_vehiculo", "fijo")]}})
+        self.guardar("m-choque", [manual("Número de siniestro", "SIN-0001", "c-1"), manual("Color del vehículo", "Rojo", "c-2"), manual("Color del  vehiculo", "Azul", "c-3")], GMM_ELEGIDO)
+        vista = self.vista("m-choque")
+        cuerpo = json.loads(vista["cuerpo"])
+        self.assertEqual(cuerpo, {"numero_siniestro": "SIN-0001", "color_del_vehiculo": "fijo", "color_del_vehiculo_2": "Rojo", "color_del_vehiculo_3": "Azul"})
+        self.assertIn("«Color del vehículo» se agregó como «color_del_vehiculo_2» porque «color_del_vehiculo» ya existe en el cuerpo.", vista["advertencias"])
+
+    def test_en_xml_van_como_hijos_de_la_raiz(self) -> None:
+        xml = self.conectores.guardar(ConectorRequest(nombre="SaveData GMM XML", url=self.servidor.url + "/V3/Conector/GMMXML", formato="xml"))["id"]
+        ids = self.ids("sin-gmm")
+        self.api.put(self.ruta, params={"siniestro": "sin-gmm"}, json={"conector_id": xml, "raiz_xml": "Siniestro", "estructura": {"propiedades": [
+            valor("numero_siniestro", ids["Número de siniestro"])]}})
+        self.guardar("m-xml", [manual("Número de siniestro", "SIN-0001", "c-1"), manual("1er contacto", "Lunes", "c-2")], GMM_ELEGIDO)
+        cuerpo = self.vista("m-xml")["cuerpo"]
+        self.assertIn("<campo_1er_contacto>Lunes</campo_1er_contacto>", cuerpo)
+        self.assertLess(cuerpo.index("<numero_siniestro>"), cuerpo.index("<campo_1er_contacto>"))
+        self.assertLess(cuerpo.index("<campo_1er_contacto>"), cuerpo.index("</Siniestro>"))
+
+
+class LlaveYOpcion(BaseAviso):
+    def test_llave_de(self) -> None:
+        self.assertEqual(llave_de("Color del vehículo"), "color_del_vehiculo")
+        self.assertEqual(llave_de("  Núm. de póliza (Ñ) "), "num_de_poliza_n")
+        self.assertEqual(llave_de("1er contacto"), "campo_1er_contacto")
+        self.assertEqual(llave_de("¿?"), "campo")
+
+    def test_sin_la_opcion_no_se_agrega_nada(self) -> None:
+        documento = {"campos_extra": [manual("Extra", "valor", "c-1")]}
+        resultado = armar_cuerpo({"propiedades": [fijo("origen", "x")]}, documento, tipo={"contable": False}, campos=[], sistema={})
+        self.assertEqual((resultado["valor"], resultado["agregados"]), ({"origen": "x"}, []))
+        resultado = armar_cuerpo({"propiedades": [fijo("origen", "x")]}, documento, tipo={"contable": False}, campos=[], sistema={}, agregar_sin_asignar=True)
+        self.assertEqual(resultado["valor"], {"origen": "x", "extra": "valor"})

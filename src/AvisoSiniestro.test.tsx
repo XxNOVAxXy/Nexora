@@ -158,6 +158,33 @@ describe('Selector de tipo de siniestro', () => {
   })
 })
 
+describe('Agregados automáticamente', () => {
+  it('la vista previa marca los datos sin propiedad que van al final del cuerpo y las llaves con sufijo', async () => {
+    vi.stubGlobal('fetch', servidor({
+      cuerpo: '{"numero_siniestro":"SIN-0001","color_del_vehiculo":"Rojo"}', siniestro: { id: 'sin-gmm', nombre: 'GMM' },
+      estructura: { estructura: 'propia', conector: 'propio', version: 1 },
+      agregados_auto: [{ llave: 'color_del_vehiculo', campo: 'c-manual-2', nombre: 'Color del vehículo' }],
+      advertencias: ['«Color» se agregó como «color_2» porque «color» ya existe en el cuerpo.'],
+    }))
+    pintarAviso()
+    const caja = await screen.findByTestId('agregados-auto')
+    expect(caja.textContent).toContain('color_del_vehiculo ← Color del vehículo')
+    expect(caja.textContent).toContain('agregado automáticamente')
+    expect(screen.getByTestId('advertencias-cuerpo').textContent).toContain('color_2')
+  })
+
+  it('sin datos agregados no aparece la marca y el historial cuenta los agregados', async () => {
+    guardado = avisoGuardado({ envios: [{ id: 'i-1', iniciado_en: '2026-12-17T10:06:00Z', terminado_en: '2026-12-17T10:06:01Z', resultado: 'exito', url: 'https://servicio.example/api', cuerpo: '{}',
+      http_status: 200, respuesta: null, error: null, conector: { id: 'con-1', nombre: 'Servicio de prueba', formato: 'json' }, siniestro: { id: 'sin-gmm', nombre: 'GMM' },
+      estructura: { estructura: 'propia', conector: 'propio', version: 1 }, agregados_auto: [{ llave: 'a', campo: 'c-1', nombre: 'A' }, { llave: 'b', campo: 'c-2', nombre: 'B' }] } as never] })
+    vi.stubGlobal('fetch', servidor({ siniestro: { id: 'sin-gmm', nombre: 'GMM' }, estructura: { estructura: 'propia', conector: 'propio', version: 1 }, agregados_auto: [] }))
+    pintarAviso()
+    expect(await screen.findByText(/2 datos agregados automáticamente/)).toBeTruthy()
+    await screen.findByTestId('envio-aviso')
+    expect(screen.queryByTestId('agregados-auto')).toBeNull()
+  })
+})
+
 describe('elegirSiniestro', () => {
   const tipo_documento = avisoGuardado().tipo_documento!
   it('liga el campo manual al de la plantilla (id sc-…), agrega los que faltan y deja el tipo de siniestro elegido a mano', () => {
