@@ -188,19 +188,6 @@ class CatalogoSiniestros:
     def listar(self, email: str) -> list[dict[str, Any]]:
         return [publico(entrada) for entrada in self.leer(email)]
 
-    def plantillas(self, email: str) -> list[dict[str, Any]]:
-        """Para elegir el tipo de siniestro al capturar un aviso (lectura, sin permisos de administrador): los tipos
-        activos y «Sin clasificar», cada uno con los campos de su plantilla activa. Sin palabras clave ni versiones."""
-        salida = []
-        for entrada in sorted(self.leer(email), key=lambda item: (int(item.get("orden") or 0), str(item.get("nombre") or ""))):
-            if not entrada.get("activo", True) and not entrada.get("sistema"):
-                continue
-            campos, numero = campos_activos(entrada)
-            salida.append({"id": entrada["clave"], "nombre": entrada["nombre"], "sistema": bool(entrada.get("sistema")), "version": numero,
-                           "campos": [{"id": str(campo["id"]), "nombre": str(campo["nombre"]), "alcance": "documento", "origen": campo.get("origen") or "manual"}
-                                      for campo in campos]})
-        return salida
-
     def plantilla_de(self, email: str, clave: str) -> tuple[dict[str, Any], list[dict[str, Any]], int | None]:
         """(entrada, campos de su plantilla activa, número de versión) de un tipo de siniestro. KeyError si no existe."""
         entrada = self.obtener(email, clave)
@@ -267,6 +254,37 @@ class CatalogoSiniestros:
             self.repo.escribir(email, {**entrada, "version_activa": numero, "versiones": [*(entrada.get("versiones") or []), version]})
             return publico(self.obtener(email, clave))
 
+    def agregar_campos(self, email: str, clave: str, nombres: list[str], *, origen: str, nota: str) -> dict[str, Any]:
+        """Agrega a la plantilla activa del tipo de siniestro los campos REALMENTE nuevos (por nombre comparable) como la
+        versión siguiente. Sin ninguno nuevo no crea versión. Lo usan la captura manual («+ Campo» y guardar) y la IA (datos
+        con valor fuera de la plantilla); no exige administrador: lo decide el backend.
+
+        Devuelve ``{"nuevos": [campo con su id sc-…], "version": número activo, "omitidos": [nombre]}`` (``omitidos``: los
+        que no caben en la plantilla, que admite hasta MAX_CAMPOS)."""
+        with self._lock:
+            entrada = self.obtener(email, clave)
+            actuales, numero = campos_activos(entrada)
+            vistos = {comparable(campo["nombre"]) for campo in actuales}
+            agregar: list[str] = []
+            omitidos: list[str] = []
+            for nombre in nombres:
+                limpio = re.sub(r"\s+", " ", str(nombre or "")).strip().rstrip(":").strip()[:60]
+                clave_nombre = comparable(limpio)
+                if not clave_nombre or clave_nombre in vistos:
+                    continue
+                vistos.add(clave_nombre)
+                if len(actuales) + len(agregar) >= MAX_CAMPOS:
+                    omitidos.append(limpio)
+                    continue
+                agregar.append(limpio)
+            if not agregar:
+                return {"nuevos": [], "version": numero, "omitidos": omitidos}
+            publicado = self.nueva_version(email, clave, [*(campo["nombre"] for campo in actuales), *agregar], nota=nota, origen=origen)
+            nuevos_nombres = {comparable(nombre) for nombre in agregar}
+            nuevos = [dict(campo) for campo in publicado["campos"] if comparable(campo["nombre"]) in nuevos_nombres]
+            logger.info("Plantilla de tipo de siniestro %s: v%s con %d campo(s) nuevo(s) (origen=%s)", clave, publicado["version_activa"], len(nuevos), origen)
+            return {"nuevos": nuevos, "version": publicado["version_activa"], "omitidos": omitidos}
+
     def activar_version(self, email: str, clave: str, numero: int) -> dict[str, Any]:
         with self._lock:
             entrada = self.obtener(email, clave)
@@ -317,48 +335,108 @@ def detectar_plantilla(catalogo: CatalogoSiniestros, email: str, *, asunto: str,
     return siniestro, campos, numero
 
 
+def nuevos_de_la_ia(resultado: dict[str, Any], campos: list[dict[str, Any]], asignados: list[str]) -> list[dict[str, str]]:
+    """Datos que la IA leyó en el aviso, CON valor, que no están en la plantilla: ni por nombre (comparable) ni porque su
+    valor ya llenó un campo de la plantilla (la IA busca por significado: «No. Siniestro» puede ser «Número de reporte»).
+    Solo datos únicos del documento (no columnas de una tabla). Sin repetir nombre."""
+    nombres = {comparable(campo["nombre"]) for campo in campos}
+    valores = {comparable(valor) for valor in asignados if comparable(valor)}
+    nuevos: list[dict[str, str]] = []
+    for item in resultado.get("sugerencias_campos") or []:
+        nombre = re.sub(r"\s+", " ", str(item.get("nombre") or "")).strip().rstrip(":").strip()
+        valor = str(item.get("valor_documento") or "").strip()
+        if not comparable(nombre) or not valor or item.get("valores") or comparable(nombre) in nombres or comparable(valor) in valores:
+            continue
+        nombres.add(comparable(nombre))
+        nuevos.append({"nombre": nombre, "valor": valor})
+    return nuevos
+
+
+def texto_agregados(siniestro: str, agregado: dict[str, Any], mapeo: dict[str, Any] | None) -> str:
+    """Aviso legible de los campos que se agregaron a la configuración del tipo de siniestro."""
+    nombres = ", ".join(campo["nombre"] for campo in agregado["nuevos"])
+    texto = f"Campos nuevos agregados a la plantilla de {siniestro} (v{agregado['version']})"
+    if mapeo and mapeo.get("version"):
+        texto += f" y a su estructura del cuerpo (v{mapeo['version']})"
+    return f"{texto}: {nombres}."
+
+
 def extraer_aviso(catalogo: CatalogoSiniestros, email: str, tipo: dict[str, Any], deteccion: dict[str, Any], *, asunto: str, cuerpo: str,
-                  extraer: Callable[[list[str], dict[str, Any]], dict[str, Any]], version: int | None = None
+                  extraer: Callable[[list[str], dict[str, Any]], dict[str, Any]], version: int | None = None,
+                  mapear: Callable[[str, str, list[dict[str, Any]]], dict[str, Any]] | None = None
                   ) -> tuple[dict[str, Any], list[dict[str, Any]], int | None, dict[str, Any]]:
     """Extracción de un aviso de siniestro con el catálogo: detecta el tipo de siniestro, llena su plantilla por
     significado o, si no tiene, crea su v1 con las etiquetas del correo. ``extraer(nombres_campos, tipo_para_gemini)``
-    llama a Gemini. Devuelve (detección con el tipo de siniestro, campos de la plantilla, versión, resultado)."""
+    llama a Gemini. Devuelve (detección con el tipo de siniestro, campos de la plantilla, versión, resultado).
+
+    Los datos con valor que la IA encuentra fuera de la plantilla se agregan a ella (versión nueva, solo si hay alguno
+    realmente nuevo) y, con ``mapear(email, clave, campos)``, a la estructura del cuerpo de ese tipo de siniestro: el
+    documento se llena y se envía ya con ellos. Al reprocesar con una versión pedida (``version``) no se cambia nada."""
     from .gemini import clave_campo
 
     encontrado = catalogo.detectar(email, asunto=asunto, cuerpo=cuerpo)
     entrada = encontrado["entrada"]
     campos, numero = campos_activos(entrada, version)
     base = {"codigo": tipo["codigo"], "nombre": f"{tipo['nombre']} - {entrada['nombre']}", "seccion": None, "solo_texto": True}
+    agregado: dict[str, Any] | None = None
     if campos:
         resultado = extraer([campo["nombre"] for campo in campos], {**base, "por_significado": True})
-        # Solo los campos de la plantilla: lo que Gemini mande fuera de ella no se toma.
         por_clave = {clave_campo(str(item.get("nombre") or "")): item for item in resultado.get("resultados_campos") or []}
-        resultados = []
+        valores: dict[str, str] = {}
         for campo in campos:
-            item = por_clave.get(clave_campo(campo["nombre"])) or {}
-            valor = str(item.get("valor_documento") or "").strip()
-            resultados.append({"nombre": campo["nombre"], "clave": clave_campo(campo["nombre"]), "encontrado": bool(valor), "valores": [],
-                               **({"valor_documento": valor} if valor else {})})
-        resultado = {**resultado, "resultados_campos": resultados, "sugerencias_campos": []}
+            valor = str((por_clave.get(clave_campo(campo["nombre"])) or {}).get("valor_documento") or "").strip()
+            if valor:
+                valores[clave_campo(campo["nombre"])] = valor
+        nuevos = nuevos_de_la_ia(resultado, campos, list(valores.values())) if version is None else []
+        if nuevos:
+            agregado = catalogo.agregar_campos(email, entrada["clave"], [dato["nombre"] for dato in nuevos], origen="ia",
+                                               nota=f"Agregados por la IA desde un aviso: {', '.join(dato['nombre'] for dato in nuevos)}.")
+            if agregado["nuevos"]:
+                entrada = catalogo.obtener(email, entrada["clave"])
+                campos, numero = campos_activos(entrada)
+                valores.update({clave_campo(dato["nombre"]): dato["valor"] for dato in nuevos})
+            else:
+                agregado = None
     else:
         resultado = extraer([], {**base, "descubrir": True})
         datos = list(resultado.get("datos_descubiertos") or [])
         entrada = catalogo.crear_v1(email, entrada["clave"], [dato["nombre"] for dato in datos])
         campos, numero = campos_activos(entrada)
         valores = {clave_campo(dato["nombre"]): dato["valor"] for dato in datos if dato.get("valor")}
-        resultados = []
-        for campo in campos:
-            valor = valores.get(clave_campo(campo["nombre"]), "")
-            resultados.append({"nombre": campo["nombre"], "clave": clave_campo(campo["nombre"]), "encontrado": bool(valor), "valores": [],
-                               **({"valor_documento": valor} if valor else {})})
-        resultado = {**resultado, "resultados_campos": resultados, "sugerencias_campos": []}
-    resultado = {**resultado, "encontrados": sum(1 for item in resultado["resultados_campos"] if item["encontrado"]), "total_campos": len(campos)}
+        con_valor = [campo for campo in campos if valores.get(clave_campo(campo["nombre"]))]
+        if con_valor and version is None:
+            # v1 recién creada: sus campos con valor también son nuevos para la estructura del cuerpo.
+            agregado = {"nuevos": con_valor, "version": numero, "omitidos": []}
+    # Solo los campos de la plantilla (con los recién agregados): lo demás que mande la IA no se toma.
+    resultados = []
+    for campo in campos:
+        valor = valores.get(clave_campo(campo["nombre"]), "")
+        resultados.append({"nombre": campo["nombre"], "clave": clave_campo(campo["nombre"]), "encontrado": bool(valor), "valores": [],
+                           **({"valor_documento": valor} if valor else {})})
+    resultado = {**resultado, "resultados_campos": resultados, "sugerencias_campos": []}
+    avisos = list(resultado.get("warnings") or [])
+    if agregado is not None:
+        mapeo = None
+        if mapear is not None:
+            try:
+                mapeo = mapear(email, entrada["clave"], agregado["nuevos"])
+            except Exception:
+                logger.exception("No se pudieron agregar los campos nuevos a la estructura del tipo de siniestro %s", entrada["clave"])
+                mapeo = {"version": None, "advertencias": ["No se pudieron agregar los campos nuevos a la estructura del cuerpo: revísala en Tipos de documento."]}
+        avisos.append(texto_agregados(entrada["nombre"], agregado, mapeo))
+        avisos += list((mapeo or {}).get("advertencias") or [])
+        if agregado.get("omitidos"):
+            avisos.append(f"No caben en la plantilla (máximo {MAX_CAMPOS} campos): {', '.join(agregado['omitidos'])}.")
+        resultado["configuracion_aviso"] = {"siniestro": {"id": entrada["clave"], "nombre": entrada["nombre"]}, "campos": [campo["nombre"] for campo in agregado["nuevos"]],
+                                            "plantilla_version": agregado["version"], "estructura_version": (mapeo or {}).get("version"),
+                                            "advertencias": list((mapeo or {}).get("advertencias") or [])}
+    resultado = {**resultado, "warnings": avisos, "encontrados": sum(1 for item in resultado["resultados_campos"] if item["encontrado"]), "total_campos": len(campos)}
     siniestro = {"id": entrada["clave"], "nombre": entrada["nombre"], "metodo": encontrado["metodo"], "regla": encontrado["regla"], "version": numero}
     nueva = {**deteccion, "siniestro": siniestro, "version_campos": numero}
     if not campos:
         nueva.update(requiere_revision=True, motivo=f"El tipo de siniestro «{entrada['nombre']}» no tiene plantilla: no se encontraron etiquetas en el correo.")
     elif nueva.get("motivo") and "no tiene campos configurados" in str(nueva.get("motivo")):
         nueva.update(requiere_revision=False, motivo=None)
-    logger.info("Aviso de siniestro tipo_siniestro=%s metodo=%s version=%s llenos=%s/%s", entrada["clave"], encontrado["metodo"], numero,
-                resultado["encontrados"], len(campos))
+    logger.info("Aviso de siniestro tipo_siniestro=%s metodo=%s version=%s llenos=%s/%s agregados=%d", entrada["clave"], encontrado["metodo"], numero,
+                resultado["encontrados"], len(campos), len((agregado or {}).get("nuevos") or []))
     return nueva, campos, numero, resultado

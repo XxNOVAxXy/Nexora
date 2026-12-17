@@ -458,6 +458,8 @@ class ExtractorAutomatico:
         self.tipos = tipos or AlmacenTipos(raiz / "_sin_tipos", self.plantillas)
         # Catálogo de tipos de siniestro: la plantilla con que se llena cada aviso de siniestro.
         self.siniestros = siniestros or CatalogoSiniestros(SiniestrosJson(raiz / "_siniestros.json"), self.tipos)
+        # Aviso de siniestro con IA: agrega los campos nuevos a la estructura del cuerpo de su tipo de siniestro (main lo pone).
+        self.mapear_aviso: Callable[[str, str, list[dict[str, Any]]], dict[str, Any]] | None = None
         self.gmail = gmail
         self.gemini = gemini
         self.almacen = almacen
@@ -1328,7 +1330,8 @@ class ExtractorAutomatico:
             assert tipo is not None
             deteccion, campos, numero_version, resultado = extraer_aviso(
                 self.siniestros, email, tipo, deteccion, asunto=str(mensaje.get("subject") or ""), cuerpo=str(mensaje.get("body") or "") or texto_de(lectura),
-                extraer=lambda nombres, para: self.gemini.extract_document(data, media_type, filename, campos_solicitados=nombres, tipo=para), version=version)
+                extraer=lambda nombres, para: self.gemini.extract_document(data, media_type, filename, campos_solicitados=nombres, tipo=para), version=version,
+                mapear=self.mapear_aviso)
             resultado = {**resultado, "faltantes": []}
         elif modo == "ia":
             extraer = tipo_para_extraer(tipo)

@@ -528,12 +528,9 @@ class ServicioEnvio:
                 sistema["actualizacion"] = actualizacion
             ids = {str(campo["id"]) for campo in configurados}
             disponibles = [*configurados, *(campo for campo in self.campos_catalogo(email, tipo) if str(campo["id"]) not in ids)]
-            # Aviso de siniestro (``destino.info``): lo capturado que la estructura no asigna va al final de la raíz.
-            aviso = destino.info is not None
-            resultado = armar_cuerpo(destino.estructura, normalizado, tipo=tipo, campos=campos_disponibles(tipo, disponibles), sistema=sistema, agregar_sin_asignar=aviso)
+            resultado = armar_cuerpo(destino.estructura, normalizado, tipo=tipo, campos=campos_disponibles(tipo, disponibles), sistema=sistema)
             preparado = {"interno": resultado["valor"], "cuerpo": cuerpo_final(resultado["valor"], destino.conector or {}, destino.raiz_xml), "totales": totales,
-                         "faltantes": resultado["faltantes"], "vacios": resultado["vacios"], "advertencias": resultado["advertencias"], "actualizacion": sistema["actualizacion"],
-                         **({"agregados_auto": resultado["agregados"]} if aviso else {})}
+                         "faltantes": resultado["faltantes"], "vacios": resultado["vacios"], "advertencias": resultado["advertencias"], "actualizacion": sistema["actualizacion"]}
         if destino.conector is not None:
             peticion = armar_peticion(destino.conector, destino.url, preparado["cuerpo"], destino.headers)
             preparado["peticion"] = peticion
@@ -660,7 +657,6 @@ class ServicioEnvio:
                     "articulo": solicitud.articulo,
                     "carga_inicial": solicitud.carga_inicial,
                     "totales": preparado["totales"],
-                    **({"agregados_auto": preparado["agregados_auto"]} if "agregados_auto" in preparado else {}),
                     "version_extraccion": documento.get("version"),
                     "reenvio": previo is not None,
                     "actualizacion": bool(actualizacion),

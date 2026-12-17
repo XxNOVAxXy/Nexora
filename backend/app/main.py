@@ -44,6 +44,7 @@ from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, Pr
 from .repos.siniestros import FaltaMigracionSiniestros
 from .siniestros import CatalogoSiniestros, PlantillaSiniestroRequest, SiniestroInvalido, TipoSiniestroRequest, extraer_aviso, usa_catalogo
 from .siniestros import comparable as comparable_siniestro
+from .siniestros import MAX_CAMPOS as MAX_CAMPOS_SINIESTRO
 from .siniestros import campos_activos as campos_activos_siniestro
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
@@ -264,6 +265,86 @@ def _campos_aviso(email: str, documento: dict[str, Any], tipo: dict[str, Any] | 
     return salida
 
 
+def _usos_de_campos(nodos: list[dict[str, Any]], usados: set[str], ids: set[str]) -> None:
+    """Junta los campos que asigna una estructura (``origen.campo``) y los ids de sus nodos, en todo el árbol."""
+    for nodo in nodos:
+        ids.add(str(nodo.get("id") or ""))
+        origen = nodo.get("origen") or {}
+        if origen.get("tipo") == "campo" and origen.get("campo"):
+            usados.add(str(origen["campo"]))
+        _usos_de_campos(list(nodo.get("propiedades") or []), usados, ids)
+        _usos_de_campos(list(nodo.get("elementos") or []), usados, ids)
+
+
+def _mapear_en_estructura(email: str, clave: str, campos: list[dict[str, Any]]) -> dict[str, Any]:
+    """Aviso de siniestro: agrega los campos ``[{id, nombre}]`` (recién agregados a la plantilla del tipo de siniestro
+    ``clave``) al final del nodo principal de la estructura del cuerpo de ESE tipo de siniestro, como versión nueva.
+
+    - Nodo principal: el único objeto de la raíz si la raíz tiene solo ese; si no, la raíz.
+    - No pisa nada: un campo que la estructura ya asigna no se repite; si la llave ya existe se agrega con sufijo
+      (_2, _3…) y queda una advertencia.
+    - Si el tipo de siniestro aún no tiene estructura propia, parte de la compartida (respaldo) y la guarda como suya,
+      con su conector (o ninguno: sigue el del respaldo). Sin ninguna estructura no se crea una (se enviaría solo con
+      los campos nuevos): se envía con el formato de siempre y se avisa.
+
+    Devuelve ``{"version": número nuevo o None, "llaves": [{campo, llave}], "advertencias": [texto]}``."""
+    import copy
+
+    from .cuerpos import llave_de
+
+    tipo = next((item for item in tipos.leer(email) if usa_catalogo(item)), None)
+    if tipo is None:
+        return {"version": None, "llaves": [], "advertencias": ["No existe el tipo «Aviso de siniestro»: los campos nuevos no se agregaron a ninguna estructura."]}
+    tipo_id = tipo["id"]
+    propio = cuerpos.obtener(email, tipo_id, clave) if cuerpos.propio(email, tipo_id, clave) else None
+    if propio is not None and propio.get("version_activa") and (propio.get("estructura") or {}).get("propiedades"):
+        base = propio
+    else:
+        base = cuerpos.obtener(email, tipo_id)
+        if not (base.get("estructura") or {}).get("propiedades"):
+            return {"version": None, "llaves": [], "advertencias": ["El tipo de siniestro no tiene estructura del cuerpo: se envía con el formato de siempre (los campos nuevos van incluidos)."]}
+    estructura = copy.deepcopy(base["estructura"])
+    usados: set[str] = set()
+    ids: set[str] = set()
+    _usos_de_campos(estructura["propiedades"], usados, ids)
+    raiz = estructura["propiedades"]
+    principal = raiz[0]["propiedades"] if len(raiz) == 1 and raiz[0].get("tipo") == "objeto" else raiz
+    llaves: list[dict[str, str]] = []
+    advertencias: list[str] = []
+    for campo in campos:
+        campo_id = str(campo["id"])
+        if campo_id in usados:
+            continue
+        usados.add(campo_id)
+        existentes = {str(nodo.get("nombre") or "") for nodo in principal}
+        llave = inicial = llave_de(str(campo.get("nombre") or campo_id))
+        numero = 1
+        while llave in existentes:
+            numero += 1
+            llave = f"{inicial}_{numero}"
+        if llave != inicial:
+            advertencias.append(f"«{campo.get('nombre')}» se agregó a la estructura como «{llave}» porque «{inicial}» ya existe.")
+        nodo_id = base_id = f"auto-{llave}"[:36]
+        indice = 2
+        while nodo_id in ids:
+            nodo_id, indice = f"{base_id}-{indice}", indice + 1
+        ids.add(nodo_id)
+        principal.append({"id": nodo_id, "nombre": llave, "tipo": "valor", "origen": {"tipo": "campo", "campo": campo_id}, "obligatorio": False})
+        llaves.append({"campo": campo_id, "llave": llave})
+    if not llaves:
+        return {"version": None, "llaves": [], "advertencias": advertencias}
+    nota = f"Campos agregados automáticamente: {', '.join(str(campo.get('nombre')) for campo in campos if str(campo['id']) in {item['campo'] for item in llaves})}."[:300]
+    try:
+        # El conector propio se conserva; sin él, sigue el del respaldo. La raíz XML, la de la estructura de partida.
+        solicitud = CuerpoRequest(conector_id=(propio or {}).get("conector_id"), raiz_xml=base.get("raiz_xml") or "Documento", estructura=estructura, nota=nota)
+        guardado = cuerpos.guardar(email, tipo_id, solicitud, clave)
+    except (ValueError, CuerpoInvalido) as error:
+        logger.warning("No se pudo agregar a la estructura del tipo de siniestro %s: %s", clave, error)
+        return {"version": None, "llaves": [], "advertencias": [*advertencias, f"No se pudieron agregar a la estructura del cuerpo: {error}"]}
+    logger.info("Estructura del tipo de siniestro %s: v%s con %d campo(s) nuevo(s)", clave, guardado.get("version_nueva"), len(llaves))
+    return {"version": guardado.get("version_nueva") or guardado.get("version_activa"), "llaves": llaves, "advertencias": advertencias}
+
+
 def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
     """Conector y estructura del tipo del documento. Sin conector elegido: el «Por defecto» con el formato de siempre. Con
     conector pero sin estructura guardada: ese conector con el formato de siempre. Aviso de siniestro: los de su tipo de
@@ -320,6 +401,8 @@ comparaciones = AlmacenComparaciones(settings.comparaciones_path)
 siniestros = CatalogoSiniestros(repositorios.siniestros, tipos)
 automatico = ExtractorAutomatico(settings.automatico_path, correo, gemini, almacen, plantillas=plantillas, envios=envios, tipos=tipos,
                                  recepcion=recepcion, programacion=programacion, comparaciones=comparaciones, siniestros=siniestros)
+# Aviso de siniestro con IA en el ciclo: los campos nuevos que encuentre van también a la estructura de su tipo de siniestro.
+automatico.mapear_aviso = lambda email, clave, campos: _mapear_en_estructura(email, clave, campos)
 # Login (apagado por defecto). Los eventos de acceso van a la bitácora sin cuenta de correo.
 servicio_acceso = ServicioAcceso(repositorios.usuarios, repositorios.sesiones, ConfigAcceso(settings.acceso_path / "config.json"),
                                  registrar_evento=lambda *args, **kwargs: recepcion.eventos.registrar(*args, **kwargs),
@@ -689,7 +772,8 @@ def _extraer_con_tipo(payload: GeminiExtractionRequest, data: bytes, media_type:
         assert tipo is not None
         deteccion, campos_plantilla, numero, result = extraer_aviso(
             siniestros, email, tipo, deteccion, asunto=str(mensaje.get("subject") or ""), cuerpo=str(mensaje.get("body") or ""),
-            extraer=lambda nombres, para: gemini.extract_document(data, media_type, filename, forzar=payload.forzar, campos_solicitados=nombres, tipo=para))
+            extraer=lambda nombres, para: gemini.extract_document(data, media_type, filename, forzar=payload.forzar, campos_solicitados=nombres, tipo=para),
+            mapear=_mapear_en_estructura)
         if not deteccion.get("aseguradora") and result.get("aseguradora"):
             deteccion["aseguradora"] = result["aseguradora"]
         return {**result, "tipo_documento": deteccion, "campos_tipo": campos_plantilla}
@@ -1002,11 +1086,82 @@ def _validar_siniestro_guardado(email: str, payload: GuardarExtraccionRequest) -
         raise HTTPException(status_code=422, detail={"code": "siniestro_inexistente", "message": f"El tipo de siniestro «{siniestro.nombre}» ya no existe: elige otro."}) from error
 
 
+def _tipo_aviso_del_guardado(email: str, payload: GuardarExtraccionRequest) -> dict[str, Any] | None:
+    """El tipo «Aviso de siniestro» si el documento que se guarda es uno; None si no."""
+    tipo_id = payload.tipo_documento.tipo_id if payload.tipo_documento is not None else None
+    if not tipo_id:
+        return None
+    try:
+        tipo = tipos.obtener(email, tipo_id)
+    except Exception:
+        logger.exception("No se pudo leer el tipo %s al guardar", tipo_id)
+        return None
+    return tipo if usa_catalogo(tipo) else None
+
+
+def _detectar_siniestro_al_guardar(email: str, message_id: str, payload: GuardarExtraccionRequest) -> GuardarExtraccionRequest:
+    """Aviso de siniestro guardado sin tipo de siniestro (capturado a mano o cambiado a AS): se detecta como en la
+    extracción, por las palabras clave del asunto y el cuerpo del correo; sin coincidencia, «Sin clasificar»."""
+    from .extracciones import SiniestroGuardado
+
+    if payload.tipo_documento is None or payload.tipo_documento.siniestro is not None or _tipo_aviso_del_guardado(email, payload) is None:
+        return payload
+    asunto, cuerpo = "", ""
+    try:
+        mensaje = _cliente_de(message_id).get_message(message_id)
+        asunto, cuerpo = str(mensaje.get("subject") or ""), str(mensaje.get("body") or "")
+    except Exception:
+        logger.info("Aviso de siniestro sin correo legible al guardar message_id=%s: se detecta sin asunto ni cuerpo", message_id)
+    encontrado = siniestros.detectar(email, asunto=asunto, cuerpo=cuerpo)
+    entrada = encontrado["entrada"]
+    siniestro = SiniestroGuardado(id=entrada["clave"], nombre=entrada["nombre"], metodo=encontrado["metodo"], regla=encontrado["regla"],
+                                  version=campos_activos_siniestro(entrada)[1])
+    return payload.model_copy(update={"tipo_documento": payload.tipo_documento.model_copy(update={"siniestro": siniestro})})
+
+
+def _persistir_campos_manuales(email: str, payload: GuardarExtraccionRequest) -> dict[str, Any] | None:
+    """Aviso de siniestro guardado: los datos «una vez» CON valor que no están en la plantilla de su tipo de siniestro
+    (agregados con «+ Campo») se agregan a esa plantilla (versión nueva, solo si hay alguno realmente nuevo) y a la
+    estructura del cuerpo de ese tipo de siniestro. Lo escribe el backend aunque quien captura no sea administrador.
+    Devuelve lo que se agregó (para avisarlo) o None si no hubo nada nuevo."""
+    siniestro = payload.tipo_documento.siniestro if payload.tipo_documento is not None else None
+    if siniestro is None or _tipo_aviso_del_guardado(email, payload) is None:
+        return None
+    try:
+        entrada, campos_plantilla, _numero = siniestros.plantilla_de(email, siniestro.id)
+        ids = {str(campo["id"]) for campo in campos_plantilla}
+        nombres = {comparable_siniestro(str(campo["nombre"])) for campo in campos_plantilla}
+        nuevos: list[str] = []
+        for campo in payload.campos_extra:
+            nombre = comparable_siniestro(campo.nombre)
+            if (campo.alcance != "documento" or not (campo.valor or "").strip() or not nombre or nombre in nombres
+                    or (campo.plantilla_id or "") in ids or campo.id in ids):
+                continue
+            nombres.add(nombre)
+            nuevos.append(campo.nombre)
+        if not nuevos:
+            return None
+        agregado = siniestros.agregar_campos(email, siniestro.id, nuevos, origen="manual", nota=f"Agregados desde la captura de un aviso: {', '.join(nuevos)}."[:300])
+        if not agregado["nuevos"]:
+            return None
+        mapeo = _mapear_en_estructura(email, siniestro.id, agregado["nuevos"])
+    except Exception:
+        logger.exception("No se pudieron agregar los campos nuevos del aviso a la configuración del tipo de siniestro %s", siniestro.id)
+        return {"siniestro": {"id": siniestro.id, "nombre": siniestro.nombre}, "campos": [], "plantilla_version": None, "estructura_version": None,
+                "advertencias": ["No se pudieron agregar los campos nuevos a la plantilla ni a la estructura: revisa Tipos de documento."]}
+    advertencias = list(mapeo.get("advertencias") or [])
+    if agregado.get("omitidos"):
+        advertencias.append(f"No caben en la plantilla (máximo {MAX_CAMPOS_SINIESTRO} campos): {', '.join(agregado['omitidos'])}.")
+    return {"siniestro": {"id": entrada["clave"], "nombre": entrada["nombre"]}, "campos": [campo["nombre"] for campo in agregado["nuevos"]],
+            "plantilla_version": agregado["version"], "estructura_version": mapeo.get("version"), "advertencias": advertencias}
+
+
 @app.put("/api/extracciones/{message_id}/{part_id}")
 def guardar_extraccion(message_id: str, part_id: str, payload: GuardarExtraccionRequest) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
     email = _email_de(message_id, part_id)
     _validar_siniestro_guardado(email, payload)
+    payload = _detectar_siniestro_al_guardar(email, message_id, payload)
     try:
         documento = almacen.guardar(email, message_id, part_id, payload)
     except ConflictoVersion as conflicto:
@@ -1039,7 +1194,9 @@ def guardar_extraccion(message_id: str, part_id: str, payload: GuardarExtraccion
             recepcion.evento(email, "extraccion", "captura_manual", "Capturado a mano desde la bandeja.", message_id=message_id, part_id=part_id, origen="manual")
     except Exception:
         logger.exception("No se pudo actualizar la bandeja message_id=%s part_id=%s", message_id, part_id)
-    return documento
+    # Aviso de siniestro: los campos nuevos con valor quedan en la plantilla y la estructura de su tipo de siniestro.
+    configuracion = _persistir_campos_manuales(email, payload)
+    return {**documento, **({"configuracion_aviso": configuracion} if configuracion else {})}
 
 
 # --- Bandeja de captura manual y eventos -------------------------------------------------------
@@ -2152,17 +2309,6 @@ def _catalogo(trabajo: Any) -> dict[str, Any]:
     try:
         resultado = trabajo(email)
         return {**({"tipo_siniestro": resultado} if resultado is not None else {}), "tipos_siniestro": siniestros.listar(email)}
-    except (KeyError, SiniestroInvalido, FaltaMigracionSiniestros) as error:
-        raise _error_siniestros(error) from error
-
-
-@app.get("/api/siniestros/plantillas")
-def plantillas_siniestros() -> dict[str, Any]:
-    """Para capturar un aviso: los tipos de siniestro activos (y «Sin clasificar») con los campos de su plantilla.
-    Solo lectura; lo puede usar quien extrae o captura (el catálogo completo es de administradores)."""
-    email = _cuenta_actual()
-    try:
-        return {"tipos_siniestro": siniestros.plantillas(email)}
     except (KeyError, SiniestroInvalido, FaltaMigracionSiniestros) as error:
         raise _error_siniestros(error) from error
 
