@@ -26,7 +26,7 @@ export type VistaPreviaEnvio = {
     Transacciones: ({ fecha: string; concepto: string; referencia: string; cargo: string; abono: string; saldo: string } & Record<string, string | null>)[]
     Validacion: { cuadra: boolean | null; suma_cargos: string; suma_abonos: string }
   }
-  totales: { abonos: string; cargos: string }
+  totales: { abonos: string; cargos: string } | null
   version: number
   estado: string
   url_configurada: boolean
