@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import logging
@@ -42,6 +43,7 @@ from . import migracion_savedata
 from .conectores import AlmacenConectores, ConectorInvalido, ConectorRequest, PruebaRequest, cuerpo_final, probar as probar_conector
 from .repos.siniestros import FaltaMigracionSiniestros
 from .siniestros import CatalogoSiniestros, PlantillaSiniestroRequest, SiniestroInvalido, TipoSiniestroRequest, extraer_aviso, usa_catalogo
+from .siniestros import comparable as comparable_siniestro
 from .siniestros import campos_activos as campos_activos_siniestro
 from .cuerpos import DATOS_SISTEMA, AlmacenCuerpos, CuerpoInvalido, CuerpoRequest, Estructura, armar_cuerpo, campos_disponibles, datos_sistema
 from .seguridad import CredencialIlegible
@@ -204,15 +206,62 @@ def _siniestro_de(documento: dict[str, Any]) -> str:
 
 def _cuerpo_del_documento(email: str, tipo_id: str, tipo: dict[str, Any] | None, documento: dict[str, Any]) -> dict[str, Any]:
     """La configuración del cuerpo con que se manda el documento. Aviso de siniestro: la de su tipo de siniestro; lo que
-    ese tipo no tenga (conector o estructura) sale de la compartida del Aviso de siniestro (respaldo)."""
+    ese tipo no tenga (conector o estructura) sale de la compartida del Aviso de siniestro (respaldo). En el Aviso de
+    siniestro, ``_origen`` dice de dónde salió cada parte: {"estructura": "propia"|"respaldo", "conector": "propio"|"respaldo"}."""
     compartido = cuerpos.obtener(email, tipo_id)
     clave = _siniestro_de(documento)
-    if not clave or not usa_catalogo(tipo) or not cuerpos.propio(email, tipo_id, clave):
+    if not usa_catalogo(tipo):
         return compartido
+    if not clave or not cuerpos.propio(email, tipo_id, clave):
+        return {**compartido, "_origen": {"estructura": "respaldo", "conector": "respaldo"}}
     propio = cuerpos.obtener(email, tipo_id, clave)
     con_estructura = bool(propio.get("version_activa")) and bool((propio.get("estructura") or {}).get("propiedades"))
     elegido = propio if con_estructura else {**propio, **{llave: compartido[llave] for llave in ("estructura", "version_activa", "raiz_xml")}}
-    return {**elegido, "conector_id": propio.get("conector_id") or compartido.get("conector_id")}
+    origen = {"estructura": "propia" if con_estructura else "respaldo", "conector": "propio" if propio.get("conector_id") else "respaldo"}
+    return {**elegido, "conector_id": propio.get("conector_id") or compartido.get("conector_id"), "_origen": origen}
+
+
+def _siniestro_del_documento(email: str, documento: dict[str, Any]) -> dict[str, Any] | None:
+    """{id, nombre} del tipo de siniestro del aviso (el nombre actual del catálogo, o el guardado si ya no existe)."""
+    guardado = ((documento.get("tipo_documento") or {}).get("siniestro")) or {}
+    clave = str(guardado.get("id") or "")
+    if not clave:
+        return None
+    try:
+        nombre = siniestros.obtener(email, clave)["nombre"]
+    except Exception:
+        nombre = str(guardado.get("nombre") or clave)
+    return {"id": clave, "nombre": nombre}
+
+
+def _campos_aviso(email: str, documento: dict[str, Any], tipo: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """Aviso de siniestro: los campos con que se ligan los del documento al enviar. Primero la plantilla de SU tipo de
+    siniestro, luego los propios del tipo (de antes del catálogo) y al final los de las demás plantillas: así un campo
+    capturado a mano («Número de siniestro») queda ligado por nombre a su id sc-… y la estructura lo encuentra. None si
+    el tipo no es el Aviso de siniestro."""
+    if not usa_catalogo(tipo):
+        return None
+    assert tipo is not None
+    campos: list[dict[str, Any]] = []
+    clave = _siniestro_de(documento)
+    if clave:
+        try:
+            campos += siniestros.plantilla_de(email, clave)[1]
+        except Exception:
+            logger.warning("Aviso de siniestro: no se pudo leer la plantilla del tipo de siniestro %s", clave)
+    campos += list(tipo.get("campos") or [])
+    campos = _con_campos_catalogo(email, tipo, campos)
+    vistos_id: set[str] = set()
+    vistos_nombre: set[str] = set()
+    salida = []
+    for campo in campos:
+        nombre = comparable_siniestro(str(campo.get("nombre") or ""))
+        if str(campo["id"]) in vistos_id or nombre in vistos_nombre:
+            continue
+        vistos_id.add(str(campo["id"]))
+        vistos_nombre.add(nombre)
+        salida.append({**campo, "alcance": campo.get("alcance") or "documento"})
+    return salida
 
 
 def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
@@ -229,10 +278,23 @@ def destino_del_documento(email: str, documento: dict[str, Any]) -> Destino:
     clave = (cuerpo or {}).get("conector_id")
     if not clave:
         # Sin conector elegido para el tipo: el «Por defecto» o, si no hay, el único activo.
-        return _destino_por_defecto(tipo)
+        return _con_info_aviso(email, documento, tipo, cuerpo, _destino_por_defecto(tipo))
     activa = cuerpo.get("version_activa") if cuerpo else None
     estructura = cuerpo.get("estructura") if activa and (cuerpo.get("estructura") or {}).get("propiedades") else None
-    return _destino_conector(clave, tipo, estructura, cuerpo.get("raiz_xml") or "Documento", activa if estructura else None)
+    return _con_info_aviso(email, documento, tipo, cuerpo, _destino_conector(clave, tipo, estructura, cuerpo.get("raiz_xml") or "Documento", activa if estructura else None))
+
+
+def _con_info_aviso(email: str, documento: dict[str, Any], tipo: dict[str, Any] | None, cuerpo: dict[str, Any] | None, destino: Destino) -> Destino:
+    """Aviso de siniestro: anota con qué tipo de siniestro se manda y si el conector y la estructura son los suyos o el
+    respaldo compartido (la vista previa y el historial lo muestran)."""
+    if not usa_catalogo(tipo):
+        return destino
+    origen = dict((cuerpo or {}).get("_origen") or {"estructura": "respaldo", "conector": "respaldo"})
+    if destino.estructura is None:
+        origen["estructura"] = "ninguna"
+    if not (cuerpo or {}).get("conector_id"):
+        origen["conector"] = "por_defecto"
+    return replace(destino, info={"siniestro": _siniestro_del_documento(email, documento), "estructura": {**origen, "version": destino.version_cuerpo}})
 
 
 def _hay_destino() -> bool:
@@ -248,7 +310,8 @@ envios = ServicioEnvio(almacen, lambda: settings.savedata_url, configurados=lamb
                        registrar_evento=lambda *args, **kwargs: recepcion.evento(*args, **kwargs), destino=lambda email, documento: destino_del_documento(email, documento),
                        hay_destino=lambda: _hay_destino(),
                        destino_por_conector=lambda clave, documento: _destino_conector(clave, None),
-                       campos_catalogo=lambda email, tipo: _con_campos_catalogo(email, tipo, []))
+                       campos_catalogo=lambda email, tipo: _con_campos_catalogo(email, tipo, []),
+                       campos_aviso=lambda email, documento, tipo: _campos_aviso(email, documento, tipo))
 # Intervalo del ciclo: el guardado desde la pantalla o, si no hay, NEXORA_INTERVALO_MINUTOS (o 20).
 programacion = ProgramacionAutomatico(settings.programacion_path, intervalo_desde_entorno(settings.intervalo_minutos))
 # Comparación manual vs IA de cada documento (la del ciclo y la de «Comparar con IA»).
@@ -928,10 +991,22 @@ def obtener_extraccion(message_id: str, part_id: str) -> dict[str, Any]:
     return aplicar_plantilla(documento, campos_del_documento(email, documento))
 
 
+def _validar_siniestro_guardado(email: str, payload: GuardarExtraccionRequest) -> None:
+    """Un Aviso de siniestro se guarda con un tipo de siniestro que exista en el catálogo (o sin ninguno)."""
+    siniestro = payload.tipo_documento.siniestro if payload.tipo_documento is not None else None
+    if siniestro is None:
+        return
+    try:
+        siniestros.obtener(email, siniestro.id)
+    except KeyError as error:
+        raise HTTPException(status_code=422, detail={"code": "siniestro_inexistente", "message": f"El tipo de siniestro «{siniestro.nombre}» ya no existe: elige otro."}) from error
+
+
 @app.put("/api/extracciones/{message_id}/{part_id}")
 def guardar_extraccion(message_id: str, part_id: str, payload: GuardarExtraccionRequest) -> dict[str, Any]:
     _ids_validos(message_id, part_id)
     email = _email_de(message_id, part_id)
+    _validar_siniestro_guardado(email, payload)
     try:
         documento = almacen.guardar(email, message_id, part_id, payload)
     except ConflictoVersion as conflicto:
@@ -2077,6 +2152,17 @@ def _catalogo(trabajo: Any) -> dict[str, Any]:
     try:
         resultado = trabajo(email)
         return {**({"tipo_siniestro": resultado} if resultado is not None else {}), "tipos_siniestro": siniestros.listar(email)}
+    except (KeyError, SiniestroInvalido, FaltaMigracionSiniestros) as error:
+        raise _error_siniestros(error) from error
+
+
+@app.get("/api/siniestros/plantillas")
+def plantillas_siniestros() -> dict[str, Any]:
+    """Para capturar un aviso: los tipos de siniestro activos (y «Sin clasificar») con los campos de su plantilla.
+    Solo lectura; lo puede usar quien extrae o captura (el catálogo completo es de administradores)."""
+    email = _cuenta_actual()
+    try:
+        return {"tipos_siniestro": siniestros.plantillas(email)}
     except (KeyError, SiniestroInvalido, FaltaMigracionSiniestros) as error:
         raise _error_siniestros(error) from error
 

@@ -98,6 +98,18 @@ class Destino:
     version_cuerpo: int | None = None
     motivo: str | None = None
     tipo: dict[str, Any] | None = None
+    # Aviso de siniestro: el tipo de siniestro con que se manda y de dónde salieron el conector y la estructura
+    # ({"siniestro": {id, nombre} | None, "estructura": {"origen": "propia"|"respaldo", "conector": "propio"|"respaldo",
+    # "version": n}}). None en los demás tipos.
+    info: dict[str, Any] | None = None
+
+
+def _info_aviso(destino: Destino) -> dict[str, Any]:
+    """Aviso de siniestro: ``siniestro`` y ``estructura`` (origen del conector y de la estructura) para la vista previa y
+    el intento. Vacío en los demás tipos."""
+    if not destino.info:
+        return {}
+    return {"siniestro": destino.info.get("siniestro"), "estructura": destino.info.get("estructura")}
 
 
 def serializar_cuerpo(interno: dict[str, Any]) -> str:
@@ -450,8 +462,11 @@ class ServicioEnvio:
                  registrar_evento: Callable[..., Any] | None = None, destino: Callable[[str, dict[str, Any]], Destino] | None = None,
                  hay_destino: Callable[[], bool] | None = None, destino_por_conector: Callable[[str, dict[str, Any]], Destino | None] | None = None,
                  cliente_conector: Callable[..., Any] | None = None,
-                 campos_catalogo: Callable[[str, dict[str, Any]], list[dict[str, Any]]] = lambda _email, _tipo: []) -> None:
+                 campos_catalogo: Callable[[str, dict[str, Any]], list[dict[str, Any]]] = lambda _email, _tipo: [],
+                 campos_aviso: Callable[[str, dict[str, Any], dict[str, Any]], list[dict[str, Any]] | None] = lambda _email, _documento, _tipo: None) -> None:
         self.almacen = almacen
+        # Aviso de siniestro: los campos con que se liga el documento (la plantilla de SU tipo de siniestro); None: los del tipo.
+        self.campos_aviso = campos_aviso
         # Campos que la estructura del cuerpo también puede asignar (Aviso de siniestro: las plantillas del catálogo).
         self.campos_catalogo = campos_catalogo
         # Conectores (Fase C3). Sin ``destino``: SAVEDATA_URL y ``cliente`` como siempre.
@@ -539,7 +554,8 @@ class ServicioEnvio:
 
         if destino.conector is None:
             return {}
-        return {"conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
+        return {**_info_aviso(destino),
+                "conector": {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "formato": destino.conector.get("formato", "json")},
                 "peticion": preparado["peticion"].publica(), "version_cuerpo": destino.version_cuerpo, "interno": preparado["interno"],
                 "vacios": preparado.get("vacios"), "llamada": registro_llamada(destino.conector, destino.url, preparado["peticion"], destino.raiz_xml)}
 
@@ -548,6 +564,11 @@ class ServicioEnvio:
         tipo = self.tipo_de(email, documento)
         if tipo is None or tipo.get("contable"):
             return {"configurados": self.configurados(email), "tipo": tipo}
+        del_aviso = self.campos_aviso(email, documento, tipo)
+        if del_aviso is not None:
+            # Aviso de siniestro: un campo capturado a mano («Número de siniestro») se liga por nombre al de la plantilla
+            # de su tipo de siniestro (id sc-…), que es el que asigna la estructura del cuerpo.
+            return {"configurados": del_aviso, "tipo": {**tipo, "campos": del_aviso}}
         return {"configurados": list(tipo.get("campos") or []), "tipo": tipo}
 
     def vista_previa(self, email: str, message_id: str, part_id: str, *, articulo: str, carga_inicial: bool, sucursal: int | None = None) -> dict[str, Any]:
@@ -570,6 +591,7 @@ class ServicioEnvio:
             "conector": None if destino.conector is None else {"id": destino.conector.get("id"), "nombre": destino.conector.get("nombre"), "metodo": destino.conector.get("metodo"),
                                                                "formato": destino.conector.get("formato"), "url": destino.url, "version_cuerpo": destino.version_cuerpo},
             "peticion": None if peticion is None else peticion.publica(),
+            **_info_aviso(destino),
             "puede_enviar": not motivos,
             "motivos": motivos,
             "requiere_confirmar_reenvio": previo is not None,

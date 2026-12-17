@@ -188,6 +188,25 @@ class CatalogoSiniestros:
     def listar(self, email: str) -> list[dict[str, Any]]:
         return [publico(entrada) for entrada in self.leer(email)]
 
+    def plantillas(self, email: str) -> list[dict[str, Any]]:
+        """Para elegir el tipo de siniestro al capturar un aviso (lectura, sin permisos de administrador): los tipos
+        activos y «Sin clasificar», cada uno con los campos de su plantilla activa. Sin palabras clave ni versiones."""
+        salida = []
+        for entrada in sorted(self.leer(email), key=lambda item: (int(item.get("orden") or 0), str(item.get("nombre") or ""))):
+            if not entrada.get("activo", True) and not entrada.get("sistema"):
+                continue
+            campos, numero = campos_activos(entrada)
+            salida.append({"id": entrada["clave"], "nombre": entrada["nombre"], "sistema": bool(entrada.get("sistema")), "version": numero,
+                           "campos": [{"id": str(campo["id"]), "nombre": str(campo["nombre"]), "alcance": "documento", "origen": campo.get("origen") or "manual"}
+                                      for campo in campos]})
+        return salida
+
+    def plantilla_de(self, email: str, clave: str) -> tuple[dict[str, Any], list[dict[str, Any]], int | None]:
+        """(entrada, campos de su plantilla activa, número de versión) de un tipo de siniestro. KeyError si no existe."""
+        entrada = self.obtener(email, clave)
+        campos, numero = campos_activos(entrada)
+        return entrada, campos, numero
+
     def campos_plantillas(self, email: str) -> list[dict[str, Any]]:
         """Los campos de la plantilla activa de cada tipo de siniestro, sin repetir id (un campo con el mismo nombre en
         dos tipos ya comparte id). Es lo que la estructura del cuerpo del «Aviso de siniestro» puede asignar."""
@@ -285,6 +304,17 @@ class CatalogoSiniestros:
             self.nueva_version(email, clave, nombres, origen="ia", nota="Creada por la IA con las etiquetas del primer aviso de este tipo de siniestro.")
             logger.info("Plantilla v1 creada por la IA tipo_siniestro=%s", clave)
             return self.obtener(email, clave)
+
+
+def detectar_plantilla(catalogo: CatalogoSiniestros, email: str, *, asunto: str, cuerpo: str, version: int | None = None
+                       ) -> tuple[dict[str, Any], list[dict[str, Any]], int | None]:
+    """Sin IA (extracción por reglas): el tipo de siniestro por palabras clave y los campos de su plantilla.
+    Devuelve (siniestro para ``tipo_documento.siniestro``, campos, versión). Sin coincidencia: «Sin clasificar»."""
+    encontrado = catalogo.detectar(email, asunto=asunto, cuerpo=cuerpo)
+    entrada = encontrado["entrada"]
+    campos, numero = campos_activos(entrada, version)
+    siniestro = {"id": entrada["clave"], "nombre": entrada["nombre"], "metodo": encontrado["metodo"], "regla": encontrado["regla"], "version": numero}
+    return siniestro, campos, numero
 
 
 def extraer_aviso(catalogo: CatalogoSiniestros, email: str, tipo: dict[str, Any], deteccion: dict[str, Any], *, asunto: str, cuerpo: str,

@@ -72,7 +72,7 @@ from .recepcion import ServicioRecepcion
 from .reglas_extraccion import extraer_por_reglas, leer_documento, ocr_disponible, texto_de
 from .tiempos import medir_extraccion
 from .repos.siniestros import SiniestrosJson
-from .siniestros import CatalogoSiniestros, extraer_aviso, usa_catalogo
+from .siniestros import CatalogoSiniestros, detectar_plantilla, extraer_aviso, usa_catalogo
 from .tipos_documento import (AlmacenTipos, aplicar_estructura_inicial, campos_version, detectar_por_palabras_cuerpo, detectar_por_reglas, detectar_por_texto,
                               deteccion_manual, direccion, finalizar_deteccion, huella_documento, modo_predeterminado, para_clasificar,
                               resolver_clasificacion, tipo_para_extraer)
@@ -1341,6 +1341,16 @@ class ExtractorAutomatico:
             encontrados = sum(1 for item in resultado.get("resultados_campos") or [] if item.get("encontrado"))
             resultado = {**resultado, "encontrados": encontrados, "total_campos": len(campos), "faltantes": []}
         else:
+            if usa_catalogo(tipo):
+                # Aviso de siniestro sin IA: el tipo de siniestro por palabras clave (como con la IA) y los campos de SU
+                # plantilla, con sus ids sc-…, que son los que asigna la estructura del cuerpo de ese tipo de siniestro.
+                siniestro, campos, numero_version = detectar_plantilla(self.siniestros, email, asunto=str(mensaje.get("subject") or ""),
+                                                                       cuerpo=str(mensaje.get("body") or "") or texto_de(lectura), version=version)
+                deteccion = {**deteccion, "siniestro": siniestro}
+                if not campos:
+                    deteccion.update(requiere_revision=True, motivo=f"El tipo de siniestro «{siniestro['nombre']}» no tiene plantilla: agrega sus campos en el catálogo de tipos de siniestro.")
+                elif deteccion.get("motivo") and "no tiene campos configurados" in str(deteccion.get("motivo")):
+                    deteccion.update(requiere_revision=False, motivo=None)
             aseguradoras = [nombre for estructura in (tipo or {}).get("estructuras") or [] for nombre in [estructura.get("nombre") or "", *((estructura.get("reglas") or {}).get("aseguradoras") or [])]
                             if nombre and nombre != "Predeterminada"]
             resultado = extraer_por_reglas(data, media_type, filename, campos, seccion=((tipo or {}).get("seccion") or {}).get("nombre"), contable=bool((tipo or {}).get("contable")),
