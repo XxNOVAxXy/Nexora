@@ -283,8 +283,8 @@ GEMINI_API_KEY_MIN = 10
 
 
 # Proveedores de IA que se pueden elegir en Configuración de IA: uno solo activo a la vez.
-PROVEEDORES_IA = ("gemini", "anthropic")
-NOMBRES_PROVEEDOR_IA = {"gemini": "Gemini", "anthropic": "Anthropic"}
+PROVEEDORES_IA = ("gemini", "anthropic", "openai")
+NOMBRES_PROVEEDOR_IA = {"gemini": "Gemini", "anthropic": "Anthropic", "openai": "OpenAI"}
 
 
 class GeminiConfigRequest(BaseModel):
@@ -298,7 +298,7 @@ class GeminiConfigRequest(BaseModel):
 
 def _validar_proveedor(proveedor: str) -> str:
     if proveedor not in PROVEEDORES_IA:
-        raise HTTPException(status_code=422, detail="Proveedor de IA desconocido: elige Google Gemini o Claude (Anthropic).")
+        raise HTTPException(status_code=422, detail="Proveedor de IA desconocido: elige Google Gemini, Claude (Anthropic) u OpenAI.")
     return NOMBRES_PROVEEDOR_IA[proveedor]
 
 
@@ -1390,6 +1390,7 @@ ERRORES_ESTRUCTURA_IA = {
     "version_api": ("version_api", 502, "versión de API no aceptada", "Revisa ANTHROPIC_VERSION en el servidor."),
     "solicitud_rechazada": ("solicitud_rechazada", 502, "solicitud rechazada", "Revisa la cuenta del proveedor."),
     "facturacion": ("facturacion", 502, "facturación", "Revisa el pago en la consola del proveedor."),
+    "region_no_soportada": ("region_no_soportada", 502, "región no soportada", "El proveedor no atiende desde la ubicación del servidor; elige otro proveedor."),
     "estructura_invalida": ("respuesta_no_valida", 422, "respuesta no válida", ""),
     "invalid_response": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta de nuevo."),
     "respuesta_truncada": ("respuesta_no_valida", 502, "respuesta no válida", "Intenta con una imagen más pequeña."),

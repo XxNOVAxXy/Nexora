@@ -86,11 +86,12 @@ def _dormir(segundos: float) -> None:
 # Cambia esta versión cada vez que cambie el prompt o el esquema: invalida los resultados en caché.
 PROMPT_VERSION = "2026-11-20.1"
 PROVEEDOR = "gemini"
-# Proveedores de IA: un renglón (o archivo) por proveedor, uno solo activo. Gemini usa google-genai; Claude, HTTP directo
-# (``anthropic_ia``).
+# Proveedores de IA: un renglón (o archivo) por proveedor, uno solo activo. Gemini usa google-genai; Claude y OpenAI,
+# HTTP directo (``anthropic_ia`` y ``openai_ia``).
 PROVEEDOR_ANTHROPIC = "anthropic"
-PROVEEDORES = (PROVEEDOR, PROVEEDOR_ANTHROPIC)
-NOMBRES_PROVEEDOR = {PROVEEDOR: "Gemini", PROVEEDOR_ANTHROPIC: "Claude"}
+PROVEEDOR_OPENAI = "openai"
+PROVEEDORES = (PROVEEDOR, PROVEEDOR_ANTHROPIC, PROVEEDOR_OPENAI)
+NOMBRES_PROVEEDOR = {PROVEEDOR: "Gemini", PROVEEDOR_ANTHROPIC: "Claude", PROVEEDOR_OPENAI: "OpenAI"}
 CACHE_MAX_ITEMS = 16
 # Máximo de los modelos Flash actuales. Los tokens de razonamiento también cuentan contra este límite.
 MAX_OUTPUT_TOKENS_PREDETERMINADO = 65536
@@ -973,8 +974,8 @@ def _modelo_predeterminado(proveedor: str) -> str:
 
 
 def _verificado(proveedor: str, valores: dict[str, Any]) -> bool:
-    """Gemini ya se usa con llaves reales. Claude queda «Sin verificar con una llave real» hasta una prueba correcta
-    contra la API real (no el servidor simulado)."""
+    """Gemini ya se usa con llaves reales. Claude y OpenAI quedan «Sin verificar con una llave real» hasta una prueba
+    correcta contra la API real (no el servidor simulado)."""
     return proveedor == PROVEEDOR or bool(valores.get("verificadoReal"))
 
 
@@ -984,22 +985,41 @@ def _anthropic() -> Any:
     return anthropic_ia
 
 
+def _openai() -> Any:
+    from . import openai_ia
+
+    return openai_ia
+
+
+def _modulo_http(proveedor: str) -> Any:
+    """El módulo de un proveedor por HTTP directo (Claude u OpenAI); None para Gemini (google-genai)."""
+    if proveedor == PROVEEDOR_ANTHROPIC:
+        return _anthropic()
+    if proveedor == PROVEEDOR_OPENAI:
+        return _openai()
+    return None
+
+
 def _llamada_real(proveedor: str) -> bool:
-    return proveedor == PROVEEDOR_ANTHROPIC and _anthropic().es_url_oficial()
+    modulo = _modulo_http(proveedor)
+    return modulo is not None and modulo.es_url_oficial()
 
 
 def _llamar_ia(proveedor: str) -> Any:
     """La función que manda el documento al proveedor (misma firma que ``_call_gemini_sdk``)."""
-    return _anthropic().llamar if proveedor == PROVEEDOR_ANTHROPIC else _call_gemini_sdk
+    modulo = _modulo_http(proveedor)
+    return modulo.llamar if modulo is not None else _call_gemini_sdk
 
 
 def _listar_modelos_ia(proveedor: str, api_key: str, aptos: bool = True) -> list[dict[str, Any]]:
-    return _anthropic().listar_modelos(api_key, aptos=aptos) if proveedor == PROVEEDOR_ANTHROPIC else _listar_modelos_sdk(api_key)
+    modulo = _modulo_http(proveedor)
+    return modulo.listar_modelos(api_key, aptos=aptos) if modulo is not None else _listar_modelos_sdk(api_key)
 
 
 def _probar_ia(proveedor: str, api_key: str, modelo: str) -> None:
-    if proveedor == PROVEEDOR_ANTHROPIC:
-        _anthropic().probar(api_key, modelo)
+    modulo = _modulo_http(proveedor)
+    if modulo is not None:
+        modulo.probar(api_key, modelo)
     else:
         _probar_sdk(api_key, modelo)
 
@@ -1240,7 +1260,9 @@ def _ahora_iso() -> str:
 
 def _sin_clave(texto: str) -> str:
     texto = re.sub(r"AIza[0-9A-Za-z_\-]{10,}", "AIza***", texto)
-    return re.sub(r"sk-ant-[0-9A-Za-z_\-]{6,}", "sk-ant-***", texto)
+    texto = re.sub(r"sk-ant-[0-9A-Za-z_\-]{6,}", "sk-ant-***", texto)
+    # OpenAI no documenta el formato de sus llaves (sk-proj-…, sk-svcacct-…, sk-…): cualquier sk- largo se tapa.
+    return re.sub(r"sk-[0-9A-Za-z_\-]{16,}", "sk-***", texto)
 
 
 # Parámetros de la llamada que la versión instalada de google-genai (o el modelo) no acepta.
