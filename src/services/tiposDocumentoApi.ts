@@ -245,7 +245,7 @@ export function deteccionManual(tipo: TipoDocumento, anterior?: TipoDocumentoDet
     requiere_revision: sinCampos,
     motivo: sinCampos ? `El tipo «${tipo.nombre}» todavía no tiene campos configurados.` : null,
     detectado_en: new Date().toISOString(),
-    // Aviso de siniestro: el tipo de siniestro elegido o detectado se conserva (su estructura es la que se envía).
+    // Aviso de siniestro: el tipo de siniestro detectado se conserva (su estructura y su conector son los del envío).
     ...(tipo.catalogo_siniestros && anterior?.siniestro ? { siniestro: anterior.siniestro } : {}),
   }
 }
@@ -263,12 +263,4 @@ export const siniestrosApi = {
   editar: (id: string, datos: { nombre: string; palabras_clave: string[]; activo: boolean }) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}`, { method: 'PUT', body: json(datos) }),
   nuevaVersion: (id: string, campos: string[], nota: string | null) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}/versiones`, { method: 'POST', body: json({ campos, nota }) }),
   activarVersion: (id: string, version: number) => request<ListaSiniestros>(`/siniestros/${encodeURIComponent(id)}/version-activa`, { method: 'PUT', body: json({ version }) }),
-}
-
-/** Tipo de siniestro para elegirlo al capturar un aviso: su nombre y los campos de su plantilla activa (ids sc-…). */
-export type PlantillaSiniestro = { id: string; nombre: string; sistema: boolean; version: number | null; campos: CampoPlantilla[] }
-
-/** Solo lectura, para quien extrae o captura (el catálogo completo es de administradores). */
-export const plantillasSiniestroApi = {
-  listar: () => request<{ tipos_siniestro: PlantillaSiniestro[] }>('/siniestros/plantillas').then((respuesta) => respuesta.tipos_siniestro),
 }

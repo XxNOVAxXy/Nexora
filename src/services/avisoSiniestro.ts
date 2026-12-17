@@ -1,54 +1,36 @@
 /**
- * Aviso de siniestro (AS): sus campos no son los del tipo de documento sino la plantilla de cada TIPO DE SINIESTRO
- * (Colisión, Daños, GMM, Sin clasificar…), y el envío usa la estructura y el conector de ese tipo de siniestro.
+ * Aviso de siniestro (AS): el tipo de siniestro (GMM, Daños, Colisión, Sin clasificar…) lo decide la detección
+ * automática (palabras clave del correo, con o sin IA). No se elige a mano: solo se muestra.
  *
- * - `elegirSiniestro`: el documento queda con ese tipo de siniestro y recibe los campos de su plantilla con sus ids
- *   reales (sc-…), vacíos y listos para llenar. Nunca se borra nada: lo ya capturado se conserva y un campo con el mismo
- *   nombre queda ligado al de la plantilla.
- * - `fueraDePlantilla`: los datos del documento que la plantilla no tiene (agregados a mano o por la IA).
+ * Los datos nuevos con valor (agregados con «+ Campo» o encontrados por la IA) los agrega el backend a la plantilla y a
+ * la estructura del cuerpo de ese tipo de siniestro: `textoConfiguracionAviso` lo dice en palabras.
  */
-import type { CampoExtra } from '../types'
-import { nombreComparable } from './camposExtra'
-import { aplicarPlantilla } from './plantillaCampos'
-import type { PlantillaSiniestro, TipoDocumentoDetectado } from './tiposDocumentoApi'
+import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
 
-export type DocumentoAviso = { campos_extra: CampoExtra[]; tipo_documento?: TipoDocumentoDetectado }
+export const CLAVE_SIN_CLASIFICAR = 'sin-sin-clasificar'
 
-export function elegirSiniestro(documento: DocumentoAviso, plantilla: PlantillaSiniestro): DocumentoAviso {
-  const campos = aplicarPlantilla(documento.campos_extra, plantilla.campos.map((campo) => ({ ...campo, alcance: 'documento' as const })))
-  const anterior = documento.tipo_documento
-  if (!anterior) return { ...documento, campos_extra: campos }
-  const siniestro = { id: plantilla.id, nombre: plantilla.nombre, metodo: 'manual' as const, regla: null, version: plantilla.version }
-  const sinPlantilla = plantilla.campos.length === 0
-  return {
-    campos_extra: campos,
-    tipo_documento: {
-      ...anterior,
-      siniestro,
-      requiere_revision: sinPlantilla,
-      motivo: sinPlantilla ? `El tipo de siniestro «${plantilla.nombre}» no tiene plantilla: captura sus datos con «+ Campo».` : null,
-    },
-  }
+type Siniestro = NonNullable<TipoDocumentoDetectado['siniestro']>
+
+/** «Tipo de siniestro: GMM, detectado» · «Tipo de siniestro: Sin clasificar» · sin tipo aún: se detecta al guardar. */
+export function textoTipoSiniestro(siniestro: Pick<Siniestro, 'id' | 'nombre' | 'metodo'> | null | undefined): string {
+  if (!siniestro) return 'Tipo de siniestro: se detecta al guardar'
+  if (siniestro.id === CLAVE_SIN_CLASIFICAR || siniestro.metodo === 'sin_coincidencia') return 'Tipo de siniestro: Sin clasificar'
+  return `Tipo de siniestro: ${siniestro.nombre}, ${siniestro.metodo === 'manual' ? 'elegido a mano' : 'detectado'}`
 }
 
-/** Ids de los datos del documento que no están en la plantilla del tipo de siniestro (ni por vínculo ni por nombre). */
-export function fueraDePlantilla(campos: CampoExtra[], plantilla: PlantillaSiniestro | null): Set<string> {
-  if (!plantilla) return new Set()
-  const ids = new Set(plantilla.campos.map((campo) => campo.id))
-  const nombres = new Set(plantilla.campos.map((campo) => nombreComparable(campo.nombre)))
-  return new Set(campos.filter((campo) => campo.alcance === 'documento' && !ids.has(campo.plantilla_id ?? '') && !ids.has(campo.id) && !nombres.has(nombreComparable(campo.nombre)))
-    .map((campo) => campo.id))
+/** Lo que el backend agregó a la configuración del tipo de siniestro al guardar o extraer un aviso. */
+export type ConfiguracionAviso = {
+  siniestro: { id: string; nombre: string }
+  campos: string[]
+  plantilla_version: number | null
+  estructura_version: number | null
+  advertencias: string[]
 }
 
-/** Nombres de la plantilla más los nuevos (sin repetir): la siguiente versión de la plantilla del tipo de siniestro. */
-export function plantillaConNuevos(plantilla: PlantillaSiniestro, nuevos: string[]): string[] {
-  const salida = plantilla.campos.map((campo) => campo.nombre)
-  const vistos = new Set(salida.map(nombreComparable))
-  for (const nombre of nuevos) {
-    if (!vistos.has(nombreComparable(nombre))) {
-      vistos.add(nombreComparable(nombre))
-      salida.push(nombre)
-    }
-  }
-  return salida
+export function textoConfiguracionAviso(configuracion: ConfiguracionAviso): string {
+  if (configuracion.campos.length === 0) return configuracion.advertencias.join(' ')
+  const donde = [`la plantilla de ${configuracion.siniestro.nombre}${configuracion.plantilla_version ? ` (v${configuracion.plantilla_version})` : ''}`]
+  if (configuracion.estructura_version) donde.push(`su estructura del cuerpo (v${configuracion.estructura_version})`)
+  const campos = configuracion.campos.join(', ')
+  return [`${configuracion.campos.length === 1 ? 'Campo nuevo agregado' : 'Campos nuevos agregados'} a ${donde.join(' y a ')}: ${campos}.`, ...configuracion.advertencias].join(' ')
 }

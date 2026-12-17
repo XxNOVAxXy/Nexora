@@ -1,6 +1,7 @@
 import type { CampoExtra, Resumen, SugerenciaCampo, Transaccion } from '../types'
 import type { FormatoNumerico, ValidacionContable } from './contabilidad'
 import type { TipoDocumentoDetectado } from './tiposDocumentoApi'
+import type { ConfiguracionAviso } from './avisoSiniestro'
 import { automatica } from './sesionFetch'
 
 import { API_URL } from './apiBase'
@@ -45,6 +46,9 @@ export type ExtraccionGuardada = {
   problemas: ProblemasRevision
   /** Tipo de documento; ausente en documentos de antes de los tipos (son estados de cuenta). */
   tipo_documento?: TipoDocumentoDetectado
+  /** Solo en la respuesta de guardar un Aviso de siniestro: campos nuevos que el backend agregó a la plantilla y a la
+   * estructura del cuerpo de su tipo de siniestro. */
+  configuracion_aviso?: ConfiguracionAviso
 }
 
 /** no_existe: se actualizó un registro que alguien borró en SaveData. */
@@ -82,8 +86,6 @@ export type IntentoEnvio = {
   /** Aviso de siniestro: el tipo de siniestro y el origen de la estructura con que se mandó. */
   siniestro?: { id: string; nombre: string } | null
   estructura?: { estructura: 'propia' | 'respaldo' | 'ninguna'; conector: 'propio' | 'respaldo' | 'por_defecto'; version: number | null } | null
-  /** Aviso de siniestro: datos agregados automáticamente al final del cuerpo. */
-  agregados_auto?: { llave: string; campo: string; nombre: string }[]
   /** Versión de la estructura del cuerpo con que se armó (null: formato de siempre). */
   version_cuerpo?: number | null
   /** Petición enviada: método, URL y headers (los sensibles ocultos). */
