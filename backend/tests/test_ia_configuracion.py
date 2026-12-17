@@ -82,8 +82,8 @@ class BuscarModelosTests(_Base):
 
     def test_sin_key_y_proveedor_desconocido_dan_422(self) -> None:
         self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={}).status_code, 422)
-        self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={"proveedor": "openai", "apiKey": OTRA}).status_code, 422)
-        self.assertEqual(self.guardar(proveedor="openai").status_code, 422)
+        self.assertEqual(self.api.post("/api/gemini/modelos/buscar", json={"proveedor": "mistral", "apiKey": OTRA}).status_code, 422)
+        self.assertEqual(self.guardar(proveedor="mistral").status_code, 422)
 
 
 class PruebaAlElegirTests(_Base):
