@@ -272,15 +272,21 @@ class CicloConCuerpo(Base):
         self.assertEqual(len(catalogo["sin-sin-clasificar"]["versiones"]), 1)
         self.assertEqual(len(catalogo["sin-colision"]["versiones"]), 1)
 
-    def test_plantilla_configurada_se_respeta_y_no_entran_campos_de_fuera(self) -> None:
+    def test_plantilla_configurada_se_respeta_y_los_datos_nuevos_con_valor_se_agregan_al_final(self) -> None:
         self.extractor.siniestros.nueva_version(EMAIL, "sin-colision", ["Número de Reporte asignado", "Dato que el correo no trae"])
         self.correo.agregar("m1", "Aviso de Reporte de Siniestro 1", AVISO_HTML)
         self.extractor.ejecutar_ciclo()
         self.assertEqual(self.gemini.llamadas[0]["campos"], ["Número de Reporte asignado", "Dato que el correo no trae"])
         documento = self.guardado("m1")
+        nuevos = {etiqueta: valor for etiqueta, valor in ETIQUETAS.items() if etiqueta != "Número de Reporte asignado"}
+        # La plantilla va primero, tal cual; los datos con valor que no tenía se agregan después (el vacío no se toca).
         self.assertEqual({campo["nombre"]: campo.get("valor") or "" for campo in documento["campos_extra"]},
-                         {"Número de Reporte asignado": "0000000001", "Dato que el correo no trae": ""})
-        self.assertEqual((documento["tipo_documento"]["encontrados"], documento["tipo_documento"]["total_campos"]), (1, 2))
+                         {"Número de Reporte asignado": "0000000001", "Dato que el correo no trae": "", **nuevos})
+        self.assertEqual((documento["tipo_documento"]["encontrados"], documento["tipo_documento"]["total_campos"]), (1 + len(nuevos), 2 + len(nuevos)))
+        colision = self.extractor.siniestros.obtener(EMAIL, "sin-colision")
+        self.assertEqual((colision["version_activa"], [campo["nombre"] for campo in colision["versiones"][-1]["campos"]]),
+                         (2, ["Número de Reporte asignado", "Dato que el correo no trae", *nuevos]))
+        self.assertEqual(colision["versiones"][-1]["origen"], "ia")
         self.assertEqual(self.aviso()["campos"], [])
 
     def test_palabra_solo_en_el_cuerpo(self) -> None:

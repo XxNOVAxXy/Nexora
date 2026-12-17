@@ -185,9 +185,7 @@ class EnvioPorTipo(Base):
         self.assertEqual(vista["conector"]["nombre"], "SaveData siniestros")
         self.assertEqual(self.api.post("/api/extracciones/m-danos/cuerpo/enviar", json={"version_base": con_danos["version"]}).status_code, 200)
         recibido = self.servidor.recibidos[-1]
-        # Lo que la estructura compartida no asigna va al final de la raíz (agregado automáticamente).
-        self.assertEqual((recibido["ruta"], json.loads(recibido["cuerpo"])), ("/api/V3/Conector/Siniestro", {
-            "origen": "compartida", "poliza": "POL-DAN-2", "numero_de_siniestro": "SIN-DAN-002", "ubicacion": "Calle Ficticia 1"}))
+        self.assertEqual((recibido["ruta"], json.loads(recibido["cuerpo"])), ("/api/V3/Conector/Siniestro", {"origen": "compartida", "poliza": "POL-DAN-2"}))
         self.assertEqual(recibido["cuerpo"], vista["cuerpo"])
 
     def test_tipo_de_siniestro_con_conector_propio_sin_estructura_usa_la_estructura_compartida(self) -> None:
@@ -198,8 +196,7 @@ class EnvioPorTipo(Base):
         aviso = self.aviso_guardado("m-d2", "Aviso danos", "", DANOS)
         self.api.post("/api/extracciones/m-d2/cuerpo/enviar", json={"version_base": aviso["version"]})
         recibido = self.servidor.recibidos[-1]
-        self.assertEqual((recibido["ruta"], json.loads(recibido["cuerpo"])), ("/api/V3/Conector/Danos", {
-            "origen": "compartida", "numero_de_siniestro": "SIN-DAN-002", "poliza": "POL-DAN-2", "ubicacion": "Calle Ficticia 1"}))
+        self.assertEqual((recibido["ruta"], json.loads(recibido["cuerpo"])), ("/api/V3/Conector/Danos", {"origen": "compartida"}))
 
 
 class Migracion0016(unittest.TestCase):
