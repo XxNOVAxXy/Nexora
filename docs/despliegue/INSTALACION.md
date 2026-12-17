@@ -177,7 +177,10 @@ sudo -u nexora .venv/bin/python scripts/acceso_emergencia.py superadmin admin@em
 3. En **Usuarios**, agrega a los demás (se entra con el correo).
 4. En **Configuración → Configuración de IA**, guarda la API key y pulsa «Consultar modelos»: muestra qué modelos
    existen para esa key y marca los que no (esos ya no se intentan en cada documento). La espera máxima por intento
-   es `GEMINI_TIMEOUT_SEGUNDOS` (30 s por omisión).
+   es `GEMINI_TIMEOUT_SEGUNDOS` (30 s por omisión). El proveedor (Google Gemini, Claude u OpenAI) se elige ahí mismo;
+   la key de Claude u OpenAI se guarda cifrada con `NEXORA_LLAVE_CIFRADO` y nunca va en el `.env`. Para OpenAI se
+   sugiere `gpt-6-luna` con respaldo `gpt-6.2-sol`; un 403 de OpenAI significa que no atiende desde el país o región
+   del servidor (la key no se marca como inválida).
 5. Revisa el log del backend: no debe haber avisos `Configuración de producción: ...`.
 
 ### 9.3 Si alguien queda fuera
