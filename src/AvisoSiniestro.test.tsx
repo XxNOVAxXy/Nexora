@@ -132,7 +132,7 @@ describe('Selector de tipo de siniestro', () => {
   })
 
   it('cambiarlo carga los campos de su plantilla sin perder lo capturado y marca lo que no está en ella', async () => {
-    guardado = avisoGuardado({ campos_extra: [...avisoGuardado().campos_extra, { id: 'c-manual-2', nombre: 'Color del vehículo', origen: 'manual', alcance: 'documento', valor: 'Rojo' }] })
+    guardado = avisoGuardado({ campos_extra: [...(avisoGuardado().campos_extra ?? []), { id: 'c-manual-2', nombre: 'Color del vehículo', origen: 'manual', alcance: 'documento', valor: 'Rojo' }] })
     vi.stubGlobal('fetch', servidor())
     pintarAviso()
     const selector = await screen.findByLabelText('Tipo de siniestro') as HTMLSelectElement
@@ -161,7 +161,7 @@ describe('Selector de tipo de siniestro', () => {
 describe('elegirSiniestro', () => {
   const tipo_documento = avisoGuardado().tipo_documento!
   it('liga el campo manual al de la plantilla (id sc-…), agrega los que faltan y deja el tipo de siniestro elegido a mano', () => {
-    const resultado = elegirSiniestro({ campos_extra: avisoGuardado().campos_extra, tipo_documento }, PLANTILLAS[0])
+    const resultado = elegirSiniestro({ campos_extra: (avisoGuardado().campos_extra ?? []), tipo_documento }, PLANTILLAS[0])
     const numero = resultado.campos_extra.find((campo) => campo.nombre === 'Número de siniestro')!
     expect(numero.plantilla_id).toBe('sc-numero-de-siniestro')
     expect(numero.valor).toBe('SIN-0001')
@@ -171,14 +171,14 @@ describe('elegirSiniestro', () => {
   })
 
   it('«Sin clasificar» (sin plantilla) no borra nada y pide capturar a mano', () => {
-    const resultado = elegirSiniestro({ campos_extra: avisoGuardado().campos_extra, tipo_documento }, PLANTILLAS[2])
+    const resultado = elegirSiniestro({ campos_extra: (avisoGuardado().campos_extra ?? []), tipo_documento }, PLANTILLAS[2])
     expect(resultado.campos_extra.map((campo) => campo.valor)).toEqual(['SIN-0001'])
     expect(resultado.tipo_documento?.siniestro?.id).toBe('sin-sin-clasificar')
     expect(resultado.tipo_documento?.motivo).toMatch(/no tiene plantilla/)
   })
 
   it('fueraDePlantilla y plantillaConNuevos', () => {
-    const campos = [...avisoGuardado().campos_extra, { id: 'c-2', nombre: 'Color', origen: 'manual' as const, alcance: 'documento' as const, valor: 'Rojo' }]
+    const campos = [...(avisoGuardado().campos_extra ?? []), { id: 'c-2', nombre: 'Color', origen: 'manual' as const, alcance: 'documento' as const, valor: 'Rojo' }]
     expect([...fueraDePlantilla(campos, PLANTILLAS[0])]).toEqual(['c-2'])
     expect(fueraDePlantilla(campos, null).size).toBe(0)
     expect(plantillaConNuevos(PLANTILLAS[0], ['color', 'Poliza', 'Color'])).toEqual(['Número de siniestro', 'Póliza', 'color'])
