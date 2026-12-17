@@ -50,7 +50,14 @@ export type VistaPreviaEnvio = {
   siniestro?: SiniestroEnvio | null
   /** Aviso de siniestro: si la estructura y el conector son los del tipo de siniestro o el respaldo compartido. */
   estructura?: OrigenCuerpoEnvio | null
+  /** Aviso de siniestro: datos que ninguna propiedad de la estructura usa, agregados al final de la raíz. */
+  agregados_auto?: AgregadoAuto[]
+  /** Avisos al armar el cuerpo con la estructura (p. ej. una llave agregada con sufijo para no pisar otra). */
+  advertencias?: string[]
 }
+
+/** Dato agregado automáticamente al final del cuerpo: su llave en el cuerpo y el campo del documento de donde sale. */
+export type AgregadoAuto = { llave: string; campo: string; nombre: string }
 
 export type SiniestroEnvio = { id: string; nombre: string }
 /** propia/propio: la del tipo de siniestro; respaldo: la compartida del Aviso de siniestro; ninguna: formato de siempre. */

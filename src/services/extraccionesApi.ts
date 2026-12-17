@@ -82,6 +82,8 @@ export type IntentoEnvio = {
   /** Aviso de siniestro: el tipo de siniestro y el origen de la estructura con que se mandó. */
   siniestro?: { id: string; nombre: string } | null
   estructura?: { estructura: 'propia' | 'respaldo' | 'ninguna'; conector: 'propio' | 'respaldo' | 'por_defecto'; version: number | null } | null
+  /** Aviso de siniestro: datos agregados automáticamente al final del cuerpo. */
+  agregados_auto?: { llave: string; campo: string; nombre: string }[]
   /** Versión de la estructura del cuerpo con que se armó (null: formato de siempre). */
   version_cuerpo?: number | null
   /** Petición enviada: método, URL y headers (los sensibles ocultos). */

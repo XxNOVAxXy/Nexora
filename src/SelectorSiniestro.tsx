@@ -89,7 +89,7 @@ export function SelectorSiniestro({ plantillas, error, actual, habilitado, onEle
     {error && <p role="alert" className="mt-1 text-[11px] text-red-700">{error}</p>}
     {!actual && plantillas && <p className="mt-1 text-[11px] text-slate-500">Al elegirlo se cargan los campos de su plantilla y el envío usa su estructura y su conector.</p>}
     {fuera.length > 0 && plantilla && <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px] text-amber-800">
-      <span>{fuera.length === 1 ? '1 dato no está' : `${fuera.length} datos no están`} en la plantilla de {plantilla.nombre}.</span>
+      <span>{fuera.length === 1 ? '1 dato no está' : `${fuera.length} datos no están`} en la plantilla de {plantilla.nombre}: se envían al final del cuerpo, marcados «agregado automáticamente».</span>
       <button type="button" onClick={() => void agregarAPlantilla()} disabled={agregando || !habilitado} className="btn-soft px-2 py-1 text-[11px]">{agregando ? <Loader2 size={11} className="animate-spin" /> : <ListPlus size={11} />}Agregar a la plantilla</button>
     </div>}
     {aviso && <p role={aviso.tipo === 'error' ? 'alert' : 'status'} className={`mt-1 text-[11px] ${aviso.tipo === 'error' ? 'text-red-700' : 'text-emerald-700'}`}>{aviso.texto}</p>}
