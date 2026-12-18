@@ -141,12 +141,10 @@ type PropsEditor = {
   onGuardado?: (versionNueva: number | null) => void
   /** Aviso de siniestro: conector, estructura y versiones de ESTE tipo de siniestro (``?siniestro=``). */
   siniestro?: { id: string; nombre: string }
-  /** Aviso de siniestro: esta es la estructura compartida, de respaldo para los tipos de siniestro sin estructura propia. */
-  compartida?: boolean
 }
 
 /** Tipos de documento → «Envío»: el conector del tipo y la estructura del cuerpo que espera (mapeo manual), con versiones. */
-export function EditorCuerpo({ tipo, onNotice, onError, propuesta, conectorElegido, textoGuardar = 'Guardar estructura', onGuardado, siniestro, compartida = false }: PropsEditor) {
+export function EditorCuerpo({ tipo, onNotice, onError, propuesta, conectorElegido, textoGuardar = 'Guardar estructura', onGuardado, siniestro }: PropsEditor) {
   const claveSiniestro = siniestro?.id ?? null
   const nombreDestino = siniestro?.nombre ?? tipo.nombre
   const [datos, setDatos] = useState<CuerpoTipo | null>(null)
@@ -239,11 +237,9 @@ export function EditorCuerpo({ tipo, onNotice, onError, propuesta, conectorElegi
   const opciones = conectores.filter((item) => item.activo || item.id === conectorId)
   return <section className={siniestro ? 'rounded-xl border border-slate-200 p-4' : 'panel p-5'} aria-label={`Envío de ${nombreDestino}`}>
     <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-      <div><div className="text-sm font-bold text-ink">{siniestro ? `Envío de «${siniestro.nombre}»: conector y estructura del cuerpo` : compartida ? 'Envío compartido (respaldo): conector y estructura del cuerpo' : 'Envío: conector y estructura del cuerpo'}</div><p className="mt-0.5 max-w-2xl text-[11px] text-slate-500">{siniestro
+      <div><div className="text-sm font-bold text-ink">{siniestro ? `Envío de «${siniestro.nombre}»: conector y estructura del cuerpo` : 'Envío: conector y estructura del cuerpo'}</div><p className="mt-0.5 max-w-2xl text-[11px] text-slate-500">{siniestro
         ? `A dónde se mandan los avisos de «${siniestro.nombre}» y el cuerpo que espera ese servicio. Cada tipo de siniestro tiene los suyos; «Campo del documento» ofrece los campos de su plantilla.`
-        : compartida
-          ? 'Se usa para los tipos de siniestro que todavía no tienen conector o estructura propios (y para los avisos sin tipo de siniestro).'
-          : 'A dónde se mandan los documentos de este tipo y el cuerpo (JSON o XML) que espera ese servicio. Cada propiedad toma su valor de un campo extraído, un valor fijo o un dato del sistema.'}</p></div>
+        : 'A dónde se mandan los documentos de este tipo y el cuerpo (JSON o XML) que espera ese servicio. Cada propiedad toma su valor de un campo extraído, un valor fijo o un dato del sistema.'}</p></div>
       <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-600" data-testid="version-activa-cuerpo">{datos.version_activa ? `Versión activa: v${datos.version_activa}` : 'Sin estructura guardada'}</span>
     </div>
     <div className="mb-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_200px]">
